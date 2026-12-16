@@ -6,6 +6,8 @@ import {defineConfig} from 'vite';
 
 export default defineConfig(() => {
   return {
+    // GitHub Pages project site: https://akaks1299-ship-it.github.io/nas/
+    base: '/nas/',
     plugins: [
       react(),
       tailwindcss(),

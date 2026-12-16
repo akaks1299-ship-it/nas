@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { ArrowRight, FolderLock, GitBranch, HardDrive, ShieldCheck } from 'lucide-react';
 import { signInWithGooglePopup } from '../lib/firebase';
 
-const NAS_HERO_IMAGE = '/src/assets/images/nas_server_hardware_1797394317551.jpg';
+const NAS_HERO_IMAGE = `${import.meta.env.BASE_URL}src/assets/images/nas_server_hardware_1797394317551.jpg`;
 
 export function LoginView() {
   const [signingIn, setSigningIn] = useState(false);
