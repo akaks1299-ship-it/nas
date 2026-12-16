@@ -214,7 +214,11 @@ export async function uploadFileToR2(
   return { key, path: r2PathForNode(view.bucket, key), bucket: view.bucket, etag };
 }
 
-export async function downloadFileFromR2(config: GitHubStorageConfig, path: string, mimeType: string): Promise<Blob> {
+export async function downloadFileFromR2(
+  config: GitHubStorageConfig | null | undefined,
+  path: string,
+  mimeType: string
+): Promise<Blob> {
   const parsed = parseR2Path(path);
   if (!parsed) throw new Error('R2 객체 경로를 해석할 수 없습니다.');
   const view = readR2Config(config);
@@ -227,7 +231,10 @@ export async function downloadFileFromR2(config: GitHubStorageConfig, path: stri
   return mimeType ? new Blob([blob], { type: mimeType }) : blob;
 }
 
-export async function deleteFileFromR2(config: GitHubStorageConfig, path: string): Promise<void> {
+export async function deleteFileFromR2(
+  config: GitHubStorageConfig | null | undefined,
+  path: string
+): Promise<void> {
   const parsed = parseR2Path(path);
   if (!parsed) return;
   const view = readR2Config(config);

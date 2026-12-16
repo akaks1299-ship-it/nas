@@ -44,7 +44,7 @@ export function LoginView() {
             href="#top"
             className="text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
           >
-            TeamVault NAS
+            경남회관 NAS
           </a>
 
           <nav className="hidden md:flex items-center gap-7 text-sm font-medium text-slate-600">
@@ -156,7 +156,7 @@ export function LoginView() {
                 ) : (
                   <div className="w-full h-full bg-slate-100 flex flex-col items-center justify-center p-10 text-center">
                     <HardDrive className="w-12 h-12 text-slate-400 mb-3" />
-                    <p className="text-sm font-semibold text-slate-700">TeamVault NAS Storage</p>
+                    <p className="text-sm font-semibold text-slate-700">경남회관 NAS Storage</p>
                     <p className="text-xs text-slate-500 mt-1">Firebase + GitHub 하이브리드 아키텍처</p>
                   </div>
                 )}
@@ -208,7 +208,7 @@ export function LoginView() {
 
       <footer className="border-t border-slate-200 bg-white">
         <div className="max-w-6xl mx-auto px-6 py-5 flex items-center justify-between text-xs text-slate-500">
-          <span>TeamVault NAS</span>
+          <span>경남회관 NAS</span>
           <span>Firebase Spark + GitHub Free Tier Architecture</span>
         </div>
       </footer>

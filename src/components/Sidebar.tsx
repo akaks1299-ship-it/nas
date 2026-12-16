@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { useState } from 'react';
 import type { NavSection, StorageEngine, UserMembershipRef, Workspace, WorkspaceRole } from '../types/nas';
+import type { OneDriveQuota } from '../lib/onedriveStorage';
 import { formatBytes, getRoleLabel } from '../lib/validation';
 
 interface SidebarProps {
@@ -28,7 +29,13 @@ interface SidebarProps {
   onOpenNewWorkspace: () => void;
   onSignOut: () => void;
   storageEngine?: StorageEngine;
-  storageUsage?: { usedBytes: number; limitBytes: number; percent: number };
+  storageUsage?: {
+    usedBytes: number;
+    limitBytes: number;
+    percent: number;
+    remainingBytes?: number;
+    oneDriveDriveQuota?: OneDriveQuota | null;
+  };
   counts: {
     allFiles: number;
     starred: number;
@@ -58,7 +65,13 @@ export function Sidebar({
 }: SidebarProps) {
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const engineLabel =
-    storageEngine === 'r2' ? 'Cloudflare R2' : storageEngine === 'github' ? 'GitHub 연동됨' : '빠른 저장 모드';
+    storageEngine === 'onedrive'
+      ? 'Microsoft OneDrive'
+      : storageEngine === 'r2'
+        ? 'Cloudflare R2'
+        : storageEngine === 'github'
+          ? 'GitHub 연동됨'
+          : '빠른 저장 모드';
 
   const driveItems: { id: NavSection; label: string; icon: typeof FolderOpen; count?: number }[] = [
     { id: 'drive', label: '전체 파일', icon: FolderOpen, count: counts.allFiles },
@@ -78,7 +91,7 @@ export function Sidebar({
       {/* Brand Header */}
       <div className="h-14 px-5 border-b border-slate-200 flex items-center justify-between shrink-0">
         <span className="text-base font-bold tracking-tight text-slate-900 whitespace-nowrap">
-          TeamVault NAS
+          경남회관 NAS
         </span>
         <button
           type="button"
@@ -240,12 +253,14 @@ export function Sidebar({
               저장소 현황
             </span>
             <span className="font-mono tabular-nums text-slate-600">
-              {storageEngine === 'r2' && storageUsage
-                ? `${formatBytes(storageUsage.usedBytes)} / 9 GB`
-                : formatBytes(Math.max(0, activeWorkspace.totalBytes))}
+              {storageEngine === 'onedrive' && storageUsage
+                ? `${formatBytes(storageUsage.usedBytes)} / 100 GB`
+                : storageEngine === 'r2' && storageUsage
+                  ? `${formatBytes(storageUsage.usedBytes)} / 9 GB`
+                  : formatBytes(Math.max(0, activeWorkspace.totalBytes))}
             </span>
           </div>
-          {storageEngine === 'r2' && storageUsage && (
+          {(storageEngine === 'r2' || storageEngine === 'onedrive') && storageUsage && (
             <div className="h-1.5 w-full rounded-full bg-slate-200 overflow-hidden mb-1.5">
               <div
                 className={`h-full rounded-full transition-all ${
@@ -260,12 +275,22 @@ export function Sidebar({
             </div>
           )}
           <p className="text-[11px] text-slate-500 truncate">
-            {storageEngine === 'r2'
-              ? `R2 무료 상한 9GB · ${activeWorkspace.githubRepoLabel || 'teamvault-nas'}`
-              : activeWorkspace.githubConnected
-                ? `GitHub · ${activeWorkspace.githubRepoLabel}`
-                : 'Firebase 빠른 저장소 · 파일당 500KB'}
+            {storageEngine === 'onedrive'
+              ? `OneDrive 저장 상한 100GB · 남은 여유 ${formatBytes(
+                  storageUsage?.remainingBytes ?? Math.max(0, 100 * 1024 * 1024 * 1024 - (storageUsage?.usedBytes ?? 0))
+                )}`
+              : storageEngine === 'r2'
+                ? `R2 무료 상한 9GB · ${activeWorkspace.githubRepoLabel || 'teamvault-nas'}`
+                : activeWorkspace.githubConnected
+                  ? `GitHub · ${activeWorkspace.githubRepoLabel}`
+                  : 'Firebase 빠른 저장소 · 파일당 500KB'}
           </p>
+          {storageEngine === 'onedrive' && storageUsage?.oneDriveDriveQuota && (
+            <p className="text-[11px] text-slate-400 truncate mt-0.5">
+              OneDrive 전체 남은 용량 {formatBytes(storageUsage.oneDriveDriveQuota.remaining)} /{' '}
+              {formatBytes(storageUsage.oneDriveDriveQuota.total)}
+            </p>
+          )}
           {!activeWorkspace.githubConnected && (
             <button
               type="button"

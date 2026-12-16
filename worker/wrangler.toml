@@ -1,4 +1,4 @@
-# Cloudflare Worker: TeamVault NAS R2 presigned URL 발급기
+# Cloudflare Worker: TeamVault NAS 저장소 게이트웨이 (R2 Presigned URL + OneDrive Graph)
 # 배포:  npx wrangler deploy            (CLOUDFLARE_API_TOKEN 환경변수 필요)
 # 시크릿: npx wrangler secret put R2_SECRET_ACCESS_KEY  등으로 등록
 name = "teamvault-nas-r2"
@@ -13,3 +13,11 @@ R2_ACCOUNT_ID = "5c014815bf13b6251304376fee7cdc35"
 R2_BUCKET_NAME = "teamvault-nas"
 FIREBASE_PROJECT_ID = "brave-gate-dlhpf"
 ALLOWED_ORIGINS = "https://akaks1299-ship-it.github.io,http://localhost:3000,http://127.0.0.1:3000"
+# OneDrive 설정 (Client ID/Secret/Refresh Token은 시크릿·KV에만 저장)
+MS_TENANT = "consumers"
+ONEDRIVE_ROOT_FOLDER = "TeamVault-NAS"
+
+# OneDrive refresh token 자동 회전 저장용 KV (teamvault-onedrive-kv)
+[[kv_namespaces]]
+binding = "ONEDRIVE_KV"
+id = "300e23760d1b45789605c47f9e6df934"

@@ -53,6 +53,15 @@ import {
   r2QuotaState,
   r2UsageBytes,
 } from './lib/r2Storage';
+import {
+  assertOneDriveQuota,
+  fetchOneDriveStatus,
+  isOneDriveStorageConfig,
+  oneDriveQuotaState,
+  oneDriveUsageBytes,
+  readOneDriveConfig,
+  type OneDriveQuota,
+} from './lib/onedriveStorage';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { FileExplorer } from './components/FileExplorer';
 import { FileInspectorDrawer } from './components/FileInspectorDrawer';
@@ -92,6 +101,8 @@ function NasWorkspaceApp() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [uploadTasks, setUploadTasks] = useState<UploadTask[]>([]);
   const [toast, setToast] = useState<ToastState | null>(null);
+  // OneDrive 실제 드라이브 잔여 용량(참고 표시) — NAS 저장 상한(100GB)과 별개
+  const [oneDriveQuota, setOneDriveQuota] = useState<OneDriveQuota | null>(null);
 
   // Incoming URL share link (?ws=...&share=...)
   const [incomingShare, setIncomingShare] = useState<ShareLink | null>(null);
@@ -308,16 +319,47 @@ function NasWorkspaceApp() {
     };
   }, [nodes, shares, members]);
 
-  // R2 사용량 / 9GB 안전 상한 상태 (상단·사이드바·설정 화면 공통)
-  const storageUsage = useMemo(() => {
-    const usedBytes = r2UsageBytes(nodes);
-    return r2QuotaState(usedBytes, 0);
-  }, [nodes]);
-
   const storageEngine = useMemo<StorageEngine>(
-    () => (isR2StorageConfig(githubConfig) ? 'r2' : githubConfig ? 'github' : 'firebase_inline'),
+    () =>
+      isOneDriveStorageConfig(githubConfig)
+        ? 'onedrive'
+        : isR2StorageConfig(githubConfig)
+          ? 'r2'
+          : githubConfig
+            ? 'github'
+            : 'firebase_inline',
     [githubConfig]
   );
+
+  // OneDrive 모드일 때 실제 드라이브 용량(전체/사용/남음)을 Worker에서 가져옵니다(참고 표시용).
+  useEffect(() => {
+    if (storageEngine !== 'onedrive' || !githubConfig) {
+      setOneDriveQuota(null);
+      return;
+    }
+    let cancelled = false;
+    const view = readOneDriveConfig(githubConfig);
+    fetchOneDriveStatus(view.workerUrl)
+      .then((status) => {
+        if (!cancelled && status.connected && status.quota) setOneDriveQuota(status.quota);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [storageEngine, githubConfig]);
+
+  // 저장소 사용량 상태 (상단·사이드바·설정 화면 공통)
+  //   · R2      : 워크스페이스 R2 파일 합계 / 9GB 안전 상한
+  //   · OneDrive: 워크스페이스 OneDrive 파일 합계 / 100GB 저장 상한 (실제 드라이브 잔여는 참고 표시)
+  const storageUsage = useMemo(() => {
+    if (storageEngine === 'onedrive') {
+      const state = oneDriveQuotaState(oneDriveUsageBytes(nodes), 0);
+      return { ...state, oneDriveDriveQuota: oneDriveQuota };
+    }
+    const usedBytes = r2UsageBytes(nodes);
+    return r2QuotaState(usedBytes, 0);
+  }, [nodes, storageEngine, oneDriveQuota]);
 
   // Handlers
   const handleSelectWorkspace = (wsId: string) => {
@@ -333,11 +375,13 @@ function NasWorkspaceApp() {
     const preserveOriginal = Boolean(options?.preserveOriginal);
 
     const targetFolder = activeNav === 'drive' ? currentFolderId : 'root';
-    const engine: StorageEngine = isR2StorageConfig(githubConfig)
-      ? 'r2'
-      : githubConfig
-        ? 'github'
-        : 'firebase_inline';
+    const engine: StorageEngine = isOneDriveStorageConfig(githubConfig)
+      ? 'onedrive'
+      : isR2StorageConfig(githubConfig)
+        ? 'r2'
+        : githubConfig
+          ? 'github'
+          : 'firebase_inline';
 
     const newTasks: UploadTask[] = files.map((file) => ({
       id: generateSafeId('up'),
@@ -404,13 +448,14 @@ function NasWorkspaceApp() {
       preparedFiles.push(readyFile);
     }
 
-    // 9GB 안전 상한: 압축된 실제 업로드 크기 기준으로 R2 무료 용량을 넘는 업로드를 막습니다.
-    if (engine === 'r2') {
+    // 9GB(R2) / 100GB(OneDrive) 안전 상한: 압축된 실제 업로드 크기 기준으로 초과분을 막습니다.
+    if (engine === 'r2' || engine === 'onedrive') {
       const incomingBytes = preparedFiles.reduce((sum, file) => sum + file.size, 0);
       try {
-        assertR2Quota(nodes, incomingBytes);
+        if (engine === 'r2') assertR2Quota(nodes, incomingBytes);
+        else assertOneDriveQuota(nodes, incomingBytes);
       } catch (quotaErr) {
-        const msg = quotaErr instanceof Error ? quotaErr.message : 'R2 저장 용량 상한 초과';
+        const msg = quotaErr instanceof Error ? quotaErr.message : '저장 용량 상한 초과';
         showToast(msg, 'error');
         setUploadTasks((prev) =>
           prev.map((t) => (newTaskIds.has(t.id) ? { ...t, status: 'error', errorMessage: msg } : t))
@@ -505,7 +550,7 @@ function NasWorkspaceApp() {
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center gap-2.5 text-sm text-slate-600">
         <Loader2 className="w-4 h-4 animate-spin text-blue-600" />
-        TeamVault NAS 연결 중...
+        경남회관 NAS 연결 중...
       </div>
     );
   }
@@ -561,7 +606,7 @@ function NasWorkspaceApp() {
             <Menu className="w-5 h-5" />
           </button>
           <span className="text-sm font-bold text-slate-900 truncate">
-            {workspace?.name || 'TeamVault NAS'}
+            {workspace?.name || '경남회관 NAS'}
           </span>
           <div className="w-9" />
         </header>

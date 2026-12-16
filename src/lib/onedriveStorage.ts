@@ -1,0 +1,508 @@
+import type { GitHubStorageConfig, NasNode } from '../types/nas';
+import { auth } from './firebase';
+
+/**
+ * Microsoft OneDrive (1TB) 무료 저장소 클라이언트
+ * ------------------------------------------------------------------
+ * 파일 본문은 Worker가 아닌 Microsoft Graph와 브라우저가 직접 주고받습니다.
+ *   · 업로드: Worker(/onedrive/upload-session)가 Firebase 로그인 토큰을 검증한 뒤
+ *            Graph createUploadSession URL을 발급 → 브라우저가 청크(10MiB)로 직접 PUT.
+ *   · 다운로드/미리보기: Worker(/onedrive/download-url)가 받은 @microsoft.graph.downloadUrl로
+ *            브라우저가 직접 받고, CORS 등으로 막히면 Worker(/onedrive/content) 프록시로 대체.
+ *   · 삭제: Worker(/onedrive/delete)가 Graph DELETE 호출.
+ *
+ * [중요 · Firestore 규칙 호환]
+ * 배포된 Firestore 규칙은 storageConfig 문서를 `github` 한 종류만, 노드 storageProvider를
+ * `none | github | firebase_inline | external_link` 네 가지만 허용합니다. 규칙을 다시
+ * 배포하지 않고 OneDrive를 쓰기 위해 R2와 같은 방식으로 기존 문서에 마커를 넣습니다.
+ *   · 저장소 설정(workspaces/{wsId}/storageConfig/github):
+ *       owner = '__onedrive__', repo = OneDrive 루트 폴더명('TeamVault-NAS'),
+ *       branch = 'auto', accessToken = Worker URL, basePath = 'ws'
+ *   · 파일 노드: storageProvider = 'github', githubPath = 'onedrive://<itemId>'
+ *     githubRepo = OneDrive 루트 폴더명, githubSha = eTag/cTag
+ */
+
+export const ONEDRIVE_CONFIG_MARKER = '__onedrive__';
+export const DEFAULT_ONEDRIVE_WORKER_URL = 'https://teamvault-nas-r2.akaks1299.workers.dev';
+export const DEFAULT_ONEDRIVE_ROOT_FOLDER = 'TeamVault-NAS';
+export const ONEDRIVE_REGION = 'auto';
+
+/** Microsoft 365 개인 OneDrive 기본 용량 (참고 표시용) */
+export const ONEDRIVE_BASE_QUOTA_BYTES = 1024 * 1024 * 1024 * 1024; // 1TB
+/**
+ * NAS 저장 상한 — 도범님 요청으로 OneDrive 1TB 전체를 열지 않고 이 앱이 저장하는
+ * 워크스페이스 파일 합계가 100GB를 넘으면 업로드를 차단합니다. (R2의 9GB 안전 상한과 같은 방식)
+ */
+export const ONEDRIVE_SAFE_LIMIT_BYTES = 100 * 1024 * 1024 * 1024; // 100GB
+
+/** Graph 업로드 세션 청크 크기: 320KiB의 배수(10MiB = 320KiB × 32) */
+export const ONEDRIVE_CHUNK_BYTES = 10 * 1024 * 1024;
+
+export interface OneDriveConfigView {
+  workerUrl: string;
+  rootFolder: string;
+  basePath: string;
+}
+
+export interface OneDriveQuota {
+  total: number;
+  used: number;
+  remaining: number;
+  deleted?: number;
+}
+
+export interface OneDriveStatus {
+  ok: boolean;
+  configured: boolean;
+  connected: boolean;
+  needsAuth?: boolean;
+  rootFolder?: string;
+  ownerName?: string;
+  ownerEmail?: string;
+  quota?: OneDriveQuota | null;
+  error?: string;
+  code?: string;
+}
+
+export interface OneDriveUploadResult {
+  itemId: string;
+  path: string;
+  rootFolder: string;
+  etag: string;
+}
+
+export function isOneDriveStorageConfig(config: GitHubStorageConfig | null | undefined): boolean {
+  return Boolean(config && config.owner === ONEDRIVE_CONFIG_MARKER);
+}
+
+export function isOneDriveNode(
+  node: Pick<NasNode, 'storageProvider' | 'githubPath'> | null | undefined
+): boolean {
+  return Boolean(
+    node && node.storageProvider === 'github' && (node.githubPath || '').startsWith('onedrive://')
+  );
+}
+
+export function parseOneDrivePath(path: string): string | null {
+  if (!path || !path.startsWith('onedrive://')) return null;
+  const itemId = path.slice('onedrive://'.length).trim();
+  return itemId || null;
+}
+
+export function oneDrivePathForNode(itemId: string): string {
+  return `onedrive://${itemId}`;
+}
+
+export function readOneDriveConfig(
+  config: GitHubStorageConfig | null | undefined
+): OneDriveConfigView {
+  if (!isOneDriveStorageConfig(config) || !config) {
+    return {
+      workerUrl: DEFAULT_ONEDRIVE_WORKER_URL,
+      rootFolder: DEFAULT_ONEDRIVE_ROOT_FOLDER,
+      basePath: 'ws',
+    };
+  }
+  return {
+    workerUrl: (config.accessToken || DEFAULT_ONEDRIVE_WORKER_URL).trim().replace(/\/+$/, ''),
+    rootFolder: (config.repo || DEFAULT_ONEDRIVE_ROOT_FOLDER).trim() || DEFAULT_ONEDRIVE_ROOT_FOLDER,
+    basePath: (config.basePath || 'ws').replace(/^\/+|\/+$/g, '') || 'ws',
+  };
+}
+
+/**
+ * OneDrive 노드에 쓸 Worker URL — 현재 저장소 엔진이 OneDrive가 아니게 바뀌어도
+ * 기존 onedrive:// 파일을 계속 다운로드·미리보기·삭제할 수 있도록 기본 Worker를 사용합니다.
+ */
+export function resolveOneDriveWorkerUrl(
+  config: GitHubStorageConfig | null | undefined
+): string {
+  if (isOneDriveStorageConfig(config) && config?.accessToken) {
+    return config.accessToken.trim().replace(/\/+$/, '');
+  }
+  return DEFAULT_ONEDRIVE_WORKER_URL;
+}
+
+function sanitizeOneDriveFileName(fileName: string): string {
+  return (fileName || 'file')
+    .replace(/[\\/:*?"<>|#%{}^~[\]`]/g, '_')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 100) || 'file';
+}
+
+function monthSegment(): string {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+}
+
+export function buildOneDriveFolderPath(
+  keyPrefix: string,
+  workspaceId: string
+): string {
+  const prefix = (keyPrefix || 'ws').replace(/^\/+|\/+$/g, '');
+  return [prefix, workspaceId, monthSegment()].filter(Boolean).join('/');
+}
+
+/** 워크스페이스에서 OneDrive에 저장된(휴지통 제외) 파일 용량 합계 */
+export function oneDriveUsageBytes(nodes: NasNode[]): number {
+  return nodes.reduce((sum, node) => {
+    if (node.type !== 'file' || node.isTrashed) return sum;
+    return isOneDriveNode(node) ? sum + Math.max(0, node.size || 0) : sum;
+  }, 0);
+}
+
+export function oneDriveQuotaState(usedBytes: number, incomingBytes: number) {
+  const after = usedBytes + Math.max(0, incomingBytes);
+  return {
+    usedBytes,
+    after,
+    limitBytes: ONEDRIVE_SAFE_LIMIT_BYTES,
+    freeLimitBytes: ONEDRIVE_BASE_QUOTA_BYTES,
+    exceeded: after > ONEDRIVE_SAFE_LIMIT_BYTES,
+    remainingBytes: Math.max(0, ONEDRIVE_SAFE_LIMIT_BYTES - usedBytes),
+    percent: Math.min(100, (after / ONEDRIVE_SAFE_LIMIT_BYTES) * 100),
+  };
+}
+
+/** OneDrive 저장 상한 100GB 초과 시 업로드를 막고 사용자에게 보여줄 메시지를 만듭니다. */
+export function assertOneDriveQuota(nodes: NasNode[], incomingBytes: number): void {
+  const state = oneDriveQuotaState(oneDriveUsageBytes(nodes), incomingBytes);
+  if (!state.exceeded) return;
+  const usedGb = (state.usedBytes / (1024 * 1024 * 1024)).toFixed(2);
+  const incomingMb = (Math.max(0, incomingBytes) / (1024 * 1024)).toFixed(1);
+  throw new Error(
+    `OneDrive 저장 상한 100GB를 넘어 업로드를 차단했습니다. 현재 OneDrive 파일 ${usedGb}GB, 이번 파일 ${incomingMb}MB. ` +
+      `휴지통의 파일을 영구 삭제하면 용량이 다시 확보됩니다.`
+  );
+}
+
+async function requireIdToken(): Promise<string> {
+  const user = auth.currentUser;
+  if (!user) throw new Error('로그인이 필요합니다. 다시 로그인한 뒤 시도해 주세요.');
+  return user.getIdToken();
+}
+
+async function workerJson(
+  workerUrl: string,
+  path: string,
+  init: { method?: string; body?: unknown } = {}
+): Promise<{ res: Response; data: Record<string, unknown> | null }> {
+  const token = await requireIdToken();
+  const base = (workerUrl || DEFAULT_ONEDRIVE_WORKER_URL).trim().replace(/\/+$/, '');
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${token}`,
+  };
+  const requestInit: RequestInit = { method: init.method || 'GET', headers };
+  if (init.body !== undefined) {
+    headers['Content-Type'] = 'application/json';
+    requestInit.body = JSON.stringify(init.body);
+  }
+  const res = await fetch(`${base}${path}`, requestInit);
+  const data = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+  return { res, data };
+}
+
+export async function testOneDriveWorker(rawWorkerUrl: string): Promise<{
+  ok: boolean;
+  message: string;
+  workerUrl: string;
+  configured: boolean;
+  kvBound: boolean;
+  rootFolder: string;
+}> {
+  const workerUrl = (rawWorkerUrl || DEFAULT_ONEDRIVE_WORKER_URL).trim().replace(/\/+$/, '');
+  if (!/^https:\/\//i.test(workerUrl)) {
+    return {
+      ok: false,
+      message: 'Worker URL은 https:// 로 시작해야 합니다.',
+      workerUrl,
+      configured: false,
+      kvBound: false,
+      rootFolder: DEFAULT_ONEDRIVE_ROOT_FOLDER,
+    };
+  }
+  try {
+    const res = await fetch(`${workerUrl}/health`, { method: 'GET' });
+    if (!res.ok) {
+      return {
+        ok: false,
+        message: `Worker 응답 오류 (HTTP ${res.status})`,
+        workerUrl,
+        configured: false,
+        kvBound: false,
+        rootFolder: DEFAULT_ONEDRIVE_ROOT_FOLDER,
+      };
+    }
+    const data = await res.json().catch(() => null);
+    if (!data || data.ok !== true) {
+      return {
+        ok: false,
+        message: 'Worker가 TeamVault 저장소 Worker 형식의 응답을 주지 않았습니다.',
+        workerUrl,
+        configured: false,
+        kvBound: false,
+        rootFolder: DEFAULT_ONEDRIVE_ROOT_FOLDER,
+      };
+    }
+    const od = data.onedrive && typeof data.onedrive === 'object' ? data.onedrive : {};
+    const configured = Boolean(od.configured);
+    const kvBound = Boolean(od.kvBound);
+    const rootFolder = String(od.rootFolder || DEFAULT_ONEDRIVE_ROOT_FOLDER);
+    let message: string;
+    if (!configured) {
+      message = `Worker 연결 확인 · OneDrive 설정(MS_CLIENT_ID/MS_CLIENT_SECRET)이 아직 등록되지 않았습니다.`;
+    } else if (!kvBound) {
+      message = `Worker 연결 확인 · OneDrive 설정됨, KV 바인딩 없음(토큰 자동 저장 불가)`;
+    } else {
+      message = `Worker 연결 확인 · OneDrive 사용 가능 · 저장 폴더 ${rootFolder}`;
+    }
+    return { ok: true, message, workerUrl, configured, kvBound, rootFolder };
+  } catch (err) {
+    return {
+      ok: false,
+      message: err instanceof Error ? `Worker에 연결할 수 없습니다. (${err.message})` : 'Worker 연결 실패',
+      workerUrl,
+      configured: false,
+      kvBound: false,
+      rootFolder: DEFAULT_ONEDRIVE_ROOT_FOLDER,
+    };
+  }
+}
+
+export async function fetchOneDriveStatus(rawWorkerUrl: string): Promise<OneDriveStatus> {
+  const workerUrl = (rawWorkerUrl || DEFAULT_ONEDRIVE_WORKER_URL).trim().replace(/\/+$/, '');
+  try {
+    const { res, data } = await workerJson(workerUrl, '/onedrive/status', { method: 'GET' });
+    if (!data) {
+      return {
+        ok: false,
+        configured: false,
+        connected: false,
+        error: `Worker 응답을 해석할 수 없습니다. (HTTP ${res.status})`,
+      };
+    }
+    if (!res.ok || data.ok !== true) {
+      return {
+        ok: false,
+        configured: Boolean(data.configured),
+        connected: false,
+        error: typeof data.error === 'string' ? data.error : `HTTP ${res.status}`,
+      };
+    }
+    return data as unknown as OneDriveStatus;
+  } catch (err) {
+    return {
+      ok: false,
+      configured: false,
+      connected: false,
+      error: err instanceof Error ? `Worker에 연결할 수 없습니다. (${err.message})` : 'OneDrive 상태 확인 실패',
+    };
+  }
+}
+
+export async function fetchOneDriveAuthUrl(
+  rawWorkerUrl: string
+): Promise<{ ok: boolean; authUrl?: string; error?: string }> {
+  const workerUrl = (rawWorkerUrl || DEFAULT_ONEDRIVE_WORKER_URL).trim().replace(/\/+$/, '');
+  try {
+    const { res, data } = await workerJson(workerUrl, '/onedrive/auth-url', { method: 'POST' });
+    if (!res.ok || !data || data.ok !== true || typeof data.authUrl !== 'string') {
+      return {
+        ok: false,
+        error: data && typeof data.error === 'string' ? data.error : `HTTP ${res.status}`,
+      };
+    }
+    return { ok: true, authUrl: String(data.authUrl) };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'OneDrive 권한 승인 URL 생성 실패',
+    };
+  }
+}
+
+async function uploadOneDriveChunks(
+  uploadUrl: string,
+  file: File
+): Promise<Record<string, unknown>> {
+  const size = file.size;
+  const chunkSize = ONEDRIVE_CHUNK_BYTES;
+  let offset = 0;
+  let lastJson: Record<string, unknown> = {};
+
+  while (offset < size) {
+    const end = Math.min(offset + chunkSize, size) - 1;
+    const chunk = file.slice(offset, end + 1);
+    let res: Response;
+    try {
+      res = await fetch(uploadUrl, {
+        method: 'PUT',
+        headers: {
+          'Content-Range': `bytes ${offset}-${end}/${size}`,
+        },
+        body: chunk,
+      });
+    } catch (err) {
+      throw new Error(
+        `OneDrive 청크 업로드 실패 (브라우저에서 업로드 세션 호스트에 연결하지 못했습니다: ${
+          err instanceof Error ? err.message : 'network error'
+        })`
+      );
+    }
+
+    const text = await res.text().catch(() => '');
+    let parsed: Record<string, unknown> = {};
+    if (text) {
+      try {
+        parsed = JSON.parse(text) as Record<string, unknown>;
+      } catch {
+        parsed = {};
+      }
+    }
+    lastJson = parsed;
+
+    if (res.status === 200 || res.status === 201) {
+      if (parsed && typeof parsed.id === 'string') {
+        // 최종 응답 = 업로드된 DriveItem
+        return parsed;
+      }
+      // 일부 응답은 200 + nextExpectedRanges로 다음 청크를 안내합니다.
+      const ranges = Array.isArray(parsed.nextExpectedRanges) ? parsed.nextExpectedRanges : null;
+      if (ranges && ranges.length > 0 && typeof ranges[0] === 'string') {
+        const nextOffset = parseInt(String(ranges[0]).split('-')[0], 10);
+        if (Number.isFinite(nextOffset) && nextOffset > offset) {
+          offset = nextOffset;
+          continue;
+        }
+      }
+      offset = end + 1;
+      continue;
+    }
+
+    if (res.status === 202) {
+      offset = end + 1;
+      continue;
+    }
+
+    // 실패: 업로드 세션을 정리(취소)해 봅니다.
+    try {
+      await fetch(uploadUrl, { method: 'DELETE' });
+    } catch {
+      // ignore
+    }
+    const detail =
+      (parsed && (parsed.error as { message?: string } | undefined)?.message) ||
+      text.slice(0, 180) ||
+      `HTTP ${res.status}`;
+    throw new Error(`OneDrive 업로드 실패 (HTTP ${res.status}) ${detail}`);
+  }
+
+  return lastJson;
+}
+
+export async function uploadFileToOneDrive(
+  config: GitHubStorageConfig,
+  workspaceId: string,
+  file: File,
+  nodeId: string
+): Promise<OneDriveUploadResult> {
+  const view = readOneDriveConfig(config);
+  const fileName = `${nodeId}_${sanitizeOneDriveFileName(file.name)}`.slice(0, 180);
+  const folderPath = buildOneDriveFolderPath(view.basePath, workspaceId);
+
+  const { res, data } = await workerJson(view.workerUrl, '/onedrive/upload-session', {
+    method: 'POST',
+    body: { path: folderPath, fileName, fileSize: file.size },
+  });
+  if (!res.ok || !data || data.ok !== true) {
+    const detail = data && typeof data.error === 'string' ? data.error : `HTTP ${res.status}`;
+    throw new Error(`OneDrive 업로드 세션 발급 실패: ${detail}`);
+  }
+
+  if (data.done === true) {
+    const item = (data.item || {}) as Record<string, unknown>;
+    const itemId = String(item.id || '');
+    if (!itemId) throw new Error('OneDrive 빈 파일 업로드 응답에 항목 ID가 없습니다.');
+    return {
+      itemId,
+      path: oneDrivePathForNode(itemId),
+      rootFolder: view.rootFolder,
+      etag: String(item.eTag || item.cTag || ''),
+    };
+  }
+
+  const uploadUrl = String(data.uploadUrl || '');
+  if (!uploadUrl) throw new Error('OneDrive 업로드 세션 URL이 비어 있습니다.');
+
+  const item = await uploadOneDriveChunks(uploadUrl, file);
+  const itemId = typeof item.id === 'string' ? item.id : '';
+  if (!itemId) {
+    throw new Error('OneDrive 업로드가 완료되지 않았습니다. (항목 ID 없음)');
+  }
+  return {
+    itemId,
+    path: oneDrivePathForNode(itemId),
+    rootFolder: view.rootFolder,
+    etag: String(item.eTag || item.cTag || ''),
+  };
+}
+
+export async function downloadFileFromOneDrive(
+  config: GitHubStorageConfig | null | undefined,
+  path: string,
+  mimeType: string
+): Promise<Blob> {
+  const itemId = parseOneDrivePath(path);
+  if (!itemId) throw new Error('OneDrive 항목 경로를 해석할 수 없습니다.');
+  const workerUrl = resolveOneDriveWorkerUrl(config);
+
+  const { res, data } = await workerJson(workerUrl, '/onedrive/download-url', {
+    method: 'POST',
+    body: { itemId },
+  });
+  let blob: Blob | null = null;
+
+  if (res.ok && data && data.ok === true && typeof data.downloadUrl === 'string') {
+    try {
+      const direct = await fetch(String(data.downloadUrl), { method: 'GET' });
+      if (direct.ok) {
+        blob = await direct.blob();
+      }
+    } catch {
+      // CORS·네트워크로 직접 다운로드가 막히면 Worker 프록시로 대체합니다.
+    }
+  }
+
+  if (!blob) {
+    const token = await requireIdToken();
+    const proxy = await fetch(
+      `${workerUrl}/onedrive/content?itemId=${encodeURIComponent(itemId)}`,
+      { method: 'GET', headers: { Authorization: `Bearer ${token}` } }
+    );
+    if (!proxy.ok) {
+      const detail = data && typeof data.error === 'string' ? data.error : `HTTP ${proxy.status}`;
+      throw new Error(`OneDrive 다운로드 실패 (HTTP ${proxy.status}) ${detail}`.slice(0, 240));
+    }
+    blob = await proxy.blob();
+  }
+
+  return mimeType ? new Blob([blob], { type: mimeType }) : blob;
+}
+
+export async function deleteFileFromOneDrive(
+  config: GitHubStorageConfig | null | undefined,
+  path: string
+): Promise<void> {
+  const itemId = parseOneDrivePath(path);
+  if (!itemId) return;
+  const workerUrl = resolveOneDriveWorkerUrl(config);
+  const { res, data } = await workerJson(workerUrl, '/onedrive/delete', {
+    method: 'POST',
+    body: { itemId },
+  });
+  if (!res.ok || !data || data.ok !== true) {
+    const detail = data && typeof data.error === 'string' ? data.error : `HTTP ${res.status}`;
+    throw new Error(`OneDrive 삭제 실패: ${detail}`);
+  }
+}

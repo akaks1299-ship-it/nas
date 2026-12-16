@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import type { User } from 'firebase/auth';
 import {
   CheckCircle2,
+  Cloud,
   CloudUpload,
   Eye,
   EyeOff,
@@ -22,9 +23,11 @@ import type {
 import { testGitHubConnection } from '../lib/githubStorage';
 import {
   disconnectGitHubConfig,
+  disconnectOneDriveStorageConfig,
   disconnectR2StorageConfig,
   migrateInlineNodeToGitHub,
   saveGitHubConfig,
+  saveOneDriveStorageConfig,
   saveR2StorageConfig,
 } from '../lib/nasService';
 import {
@@ -37,6 +40,18 @@ import {
   R2_SAFE_LIMIT_BYTES,
   testR2Worker,
 } from '../lib/r2Storage';
+import {
+  DEFAULT_ONEDRIVE_ROOT_FOLDER,
+  DEFAULT_ONEDRIVE_WORKER_URL,
+  fetchOneDriveAuthUrl,
+  fetchOneDriveStatus,
+  isOneDriveNode,
+  isOneDriveStorageConfig,
+  oneDriveQuotaState,
+  oneDriveUsageBytes,
+  testOneDriveWorker,
+  type OneDriveStatus,
+} from '../lib/onedriveStorage';
 import { canAdminWorkspace, formatBytes, formatTimestamp } from '../lib/validation';
 
 interface StorageSettingsViewProps {
@@ -60,13 +75,27 @@ export function StorageSettingsView({
 }: StorageSettingsViewProps) {
   const isAdmin = canAdminWorkspace(currentRole);
   const r2Active = isR2StorageConfig(githubConfig);
-  const githubActive = Boolean(githubConfig) && !r2Active;
+  const oneDriveActive = isOneDriveStorageConfig(githubConfig);
+  const githubActive = Boolean(githubConfig) && !r2Active && !oneDriveActive;
 
   const [r2WorkerUrl, setR2WorkerUrl] = useState(githubConfig && r2Active ? githubConfig.accessToken : DEFAULT_R2_WORKER_URL);
   const [r2Bucket, setR2Bucket] = useState(githubConfig && r2Active ? githubConfig.repo : DEFAULT_R2_BUCKET);
   const [r2Testing, setR2Testing] = useState(false);
   const [r2Saving, setR2Saving] = useState(false);
   const [r2TestResult, setR2TestResult] = useState<{ ok: boolean; message: string } | null>(null);
+
+  const [odWorkerUrl, setOdWorkerUrl] = useState(
+    githubConfig && oneDriveActive ? githubConfig.accessToken : DEFAULT_ONEDRIVE_WORKER_URL
+  );
+  const [odRootFolder, setOdRootFolder] = useState(
+    githubConfig && oneDriveActive ? githubConfig.repo : DEFAULT_ONEDRIVE_ROOT_FOLDER
+  );
+  const [odTesting, setOdTesting] = useState(false);
+  const [odSaving, setOdSaving] = useState(false);
+  const [odAuthLoading, setOdAuthLoading] = useState(false);
+  const [odAuthUrl, setOdAuthUrl] = useState<string | null>(null);
+  const [odStatus, setOdStatus] = useState<OneDriveStatus | null>(null);
+  const [odTestResult, setOdTestResult] = useState<{ ok: boolean; message: string } | null>(null);
 
   const [owner, setOwner] = useState(githubConfig?.owner || '');
   const [repo, setRepo] = useState(githubConfig?.repo || '');
@@ -105,11 +134,37 @@ export function StorageSettingsView({
       setR2WorkerUrl(githubConfig.accessToken || DEFAULT_R2_WORKER_URL);
       setR2Bucket(githubConfig.repo || DEFAULT_R2_BUCKET);
     }
+    if (githubConfig && isOneDriveStorageConfig(githubConfig)) {
+      setOdWorkerUrl(githubConfig.accessToken || DEFAULT_ONEDRIVE_WORKER_URL);
+      setOdRootFolder(githubConfig.repo || DEFAULT_ONEDRIVE_ROOT_FOLDER);
+    }
   }, [githubConfig]);
+
+  // OneDrive 연결 상태(계정·실제 드라이브 용량)를 확인합니다.
+  useEffect(() => {
+    if (!isAdmin || !oneDriveActive) return;
+    let cancelled = false;
+    const workerUrl = (githubConfig?.accessToken || DEFAULT_ONEDRIVE_WORKER_URL).trim();
+    fetchOneDriveStatus(workerUrl).then((status) => {
+      if (!cancelled) setOdStatus(status);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isAdmin, oneDriveActive, githubConfig]);
 
   const r2Usage = r2QuotaState(r2UsageBytes(nodes), 0);
   const r2FileCount = activeFiles.filter(
     (n) => n.storageProvider === 'github' && (n.githubPath || '').startsWith('r2://')
+  ).length;
+  const odUsage = oneDriveQuotaState(oneDriveUsageBytes(nodes), 0);
+  const odFileCount = activeFiles.filter((n) => isOneDriveNode(n)).length;
+  const odDriveQuota = odStatus?.connected ? odStatus.quota : null;
+  const plainGithubFileCount = activeFiles.filter(
+    (n) =>
+      n.storageProvider === 'github' &&
+      !(n.githubPath || '').startsWith('onedrive://') &&
+      !(n.githubPath || '').startsWith('r2://')
   ).length;
   const workspaceFileBytes = activeFiles.reduce((sum, n) => sum + Math.max(0, n.size || 0), 0);
 
@@ -161,6 +216,92 @@ export function StorageSettingsView({
     } finally {
       setR2Saving(false);
     }
+  };
+
+  const handleTestOneDrive = async () => {
+    setOdTesting(true);
+    setOdTestResult(null);
+    const check = await testOneDriveWorker(odWorkerUrl);
+    if (!check.ok) {
+      setOdTesting(false);
+      setOdTestResult({ ok: false, message: check.message });
+      return;
+    }
+    const status = await fetchOneDriveStatus(odWorkerUrl);
+    setOdStatus(status);
+    setOdTesting(false);
+    if (!status.configured) {
+      setOdTestResult({ ok: false, message: check.message });
+      return;
+    }
+    if (!status.connected) {
+      setOdTestResult({
+        ok: false,
+        message: `Worker 연결 확인 · 다만 ${status.error || 'Microsoft 계정 권한 승인이 필요합니다.'}`,
+      });
+      return;
+    }
+    setOdTestResult({
+      ok: true,
+      message: `Microsoft OneDrive 연결 확인 · ${status.ownerName || status.ownerEmail || 'Microsoft 계정'} · 실제 남은 용량 ${formatBytes(
+        status.quota?.remaining || 0
+      )} / ${formatBytes(status.quota?.total || 0)} · 저장 폴더 ${status.rootFolder || odRootFolder}`,
+    });
+  };
+
+  const handleSaveOneDrive = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isAdmin) return;
+    setOdSaving(true);
+    try {
+      const check = await testOneDriveWorker(odWorkerUrl);
+      if (!check.ok) {
+        setOdTestResult({ ok: false, message: check.message });
+        setOdSaving(false);
+        return;
+      }
+      await saveOneDriveStorageConfig(
+        workspace.id,
+        { workerUrl: odWorkerUrl.trim(), rootFolder: (odRootFolder || DEFAULT_ONEDRIVE_ROOT_FOLDER).trim() },
+        user,
+        Boolean(githubConfig)
+      );
+      setOdTestResult({
+        ok: true,
+        message: `Microsoft OneDrive 연동 완료 · 저장 폴더 ${check.rootFolder} · NAS 저장 상한 100GB`,
+      });
+      onToast('Microsoft OneDrive 저장소가 연결되었습니다. NAS 저장 상한 100GB가 적용됩니다.');
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'OneDrive 설정 저장 실패', 'error');
+    } finally {
+      setOdSaving(false);
+    }
+  };
+
+  const handleDisconnectOneDrive = async () => {
+    if (!isAdmin) return;
+    setOdSaving(true);
+    try {
+      await disconnectOneDriveStorageConfig(workspace.id, user);
+      setOdTestResult(null);
+      setOdAuthUrl(null);
+      onToast('Microsoft OneDrive 연결이 해제되었습니다. (OneDrive에 있던 파일은 목록에 남습니다)');
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'OneDrive 연결 해제 실패', 'error');
+    } finally {
+      setOdSaving(false);
+    }
+  };
+
+  const handlePrepareOneDriveAuth = async () => {
+    setOdAuthLoading(true);
+    const res = await fetchOneDriveAuthUrl(odWorkerUrl);
+    setOdAuthLoading(false);
+    if (!res.ok || !res.authUrl) {
+      onToast(res.error || 'OneDrive 권한 승인 URL을 만들지 못했습니다.', 'error');
+      return;
+    }
+    setOdAuthUrl(res.authUrl);
   };
 
   const handleTest = async () => {
@@ -271,10 +412,10 @@ export function StorageSettingsView({
   return (
     <div className="flex-1 overflow-y-auto">
       <div className="px-6 py-5 bg-white border-b border-slate-200">
-        <h1 className="text-lg font-semibold text-slate-900">저장소 연동 (Cloudflare R2 · GitHub · Firebase)</h1>
+        <h1 className="text-lg font-semibold text-slate-900">저장소 연동 (Microsoft OneDrive · Cloudflare R2 · GitHub · Firebase)</h1>
         <p className="text-xs text-slate-500 mt-1">
-          Firebase는 메타데이터·권한·검색을 담당하고, 실제 파일은 Cloudflare R2 무료 저장소(10GB)나
-          무료 GitHub 비공개 리포지토리에 저장합니다.
+          Firebase는 메타데이터·권한·검색을 담당하고, 실제 파일은 Microsoft OneDrive(1TB · NAS 저장 상한 100GB),
+          Cloudflare R2 무료 저장소(10GB), 무료 GitHub 비공개 리포지토리 중 연결한 곳에 저장합니다.
         </p>
       </div>
 
@@ -284,7 +425,12 @@ export function StorageSettingsView({
           <div className="p-5">
             <p className="text-xs text-slate-500 mb-1">현재 파일 저장 엔진</p>
             <p className="text-base font-semibold text-slate-900 flex items-center gap-2">
-              {r2Active ? (
+              {oneDriveActive ? (
+                <>
+                  <Cloud className="w-4 h-4 text-indigo-600 shrink-0" />
+                  <span className="truncate">Microsoft OneDrive</span>
+                </>
+              ) : r2Active ? (
                 <>
                   <CloudUpload className="w-4 h-4 text-sky-600 shrink-0" />
                   <span className="truncate">Cloudflare R2</span>
@@ -302,11 +448,13 @@ export function StorageSettingsView({
               )}
             </p>
             <p className="text-xs text-slate-500 mt-1">
-              {r2Active
-                ? `버킷 ${githubConfig?.repo || DEFAULT_R2_BUCKET} · 파일당 최대 5GB`
-                : workspace.githubConnected
-                  ? '파일당 최대 24MB · 무료 GitHub API'
-                  : '파일당 최대 500KB · R2 또는 GitHub 연결 권장'}
+              {oneDriveActive
+                ? `저장 폴더 ${githubConfig?.repo || DEFAULT_ONEDRIVE_ROOT_FOLDER} · NAS 저장 상한 100GB`
+                : r2Active
+                  ? `버킷 ${githubConfig?.repo || DEFAULT_R2_BUCKET} · 파일당 최대 5GB`
+                  : workspace.githubConnected
+                    ? '파일당 최대 24MB · 무료 GitHub API'
+                    : '파일당 최대 500KB · OneDrive·R2·GitHub 연결 권장'}
             </p>
           </div>
 
@@ -316,26 +464,50 @@ export function StorageSettingsView({
               {activeFiles.length}개 · {formatBytes(Math.max(0, workspace.totalBytes))}
             </p>
             <p className="text-xs text-slate-500 mt-1 font-mono tabular-nums">
-              GitHub {githubFiles.length} · Firebase {inlineFiles.length} · 링크 {externalFiles.length}
+              OneDrive {odFileCount} · R2 {r2FileCount} · GitHub {plainGithubFileCount} · Firebase{' '}
+              {inlineFiles.length} · 링크 {externalFiles.length}
             </p>
           </div>
 
           <div className="p-5">
-            <p className="text-xs text-slate-500 mb-1">R2 사용량 · 무료 안전 상한</p>
-            <p className="text-xl font-bold font-mono tabular-nums text-slate-900">
-              {formatBytes(r2Usage.usedBytes)} / 9 GB
-            </p>
-            <div className="mt-2 h-1.5 w-full rounded-full bg-slate-200 overflow-hidden">
-              <div
-                className={`h-full rounded-full transition-all ${
-                  r2Usage.percent >= 100 ? 'bg-red-500' : r2Usage.percent >= 80 ? 'bg-amber-500' : 'bg-emerald-500'
-                }`}
-                style={{ width: `${Math.max(2, r2Usage.percent)}%` }}
-              />
-            </div>
-            <p className="text-xs text-slate-500 mt-1.5">
-              무료 {formatBytes(R2_FREE_LIMIT_BYTES)} 한도 · {formatBytes(R2_SAFE_LIMIT_BYTES)}에서 업로드 차단
-            </p>
+            {oneDriveActive ? (
+              <>
+                <p className="text-xs text-slate-500 mb-1">OneDrive NAS 저장 상한</p>
+                <p className="text-xl font-bold font-mono tabular-nums text-slate-900">
+                  {formatBytes(odUsage.usedBytes)} / 100 GB
+                </p>
+                <div className="mt-2 h-1.5 w-full rounded-full bg-slate-200 overflow-hidden">
+                  <div
+                    className={`h-full rounded-full transition-all ${
+                      odUsage.percent >= 100 ? 'bg-red-500' : odUsage.percent >= 80 ? 'bg-amber-500' : 'bg-emerald-500'
+                    }`}
+                    style={{ width: `${Math.max(2, odUsage.percent)}%` }}
+                  />
+                </div>
+                <p className="text-xs text-slate-500 mt-1.5">
+                  남은 여유 {formatBytes(odUsage.remainingBytes)} · 100GB에서 업로드 차단
+                  {odDriveQuota ? ` · OneDrive 실제 남은 ${formatBytes(odDriveQuota.remaining)}` : ''}
+                </p>
+              </>
+            ) : (
+              <>
+                <p className="text-xs text-slate-500 mb-1">R2 사용량 · 무료 안전 상한</p>
+                <p className="text-xl font-bold font-mono tabular-nums text-slate-900">
+                  {formatBytes(r2Usage.usedBytes)} / 9 GB
+                </p>
+                <div className="mt-2 h-1.5 w-full rounded-full bg-slate-200 overflow-hidden">
+                  <div
+                    className={`h-full rounded-full transition-all ${
+                      r2Usage.percent >= 100 ? 'bg-red-500' : r2Usage.percent >= 80 ? 'bg-amber-500' : 'bg-emerald-500'
+                    }`}
+                    style={{ width: `${Math.max(2, r2Usage.percent)}%` }}
+                  />
+                </div>
+                <p className="text-xs text-slate-500 mt-1.5">
+                  무료 {formatBytes(R2_FREE_LIMIT_BYTES)} 한도 · {formatBytes(R2_SAFE_LIMIT_BYTES)}에서 업로드 차단
+                </p>
+              </>
+            )}
           </div>
         </div>
 
@@ -527,10 +699,249 @@ export function StorageSettingsView({
                 </button>
               </div>
 
-              {githubActive && (
+              {(githubActive || oneDriveActive) && (
                 <p className="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
-                  지금은 GitHub 저장소가 연결되어 있습니다. R2로 바꾸려면 아래 GitHub 설정에서 [연결 해제] 후 R2를
-                  활성화해 주세요.
+                  지금은 {oneDriveActive ? 'Microsoft OneDrive' : 'GitHub 저장소'}가 연결되어 있습니다. R2로 바꾸려면
+                  해당 카드에서 [연결 해제] 후 R2를 활성화해 주세요.
+                </p>
+              )}
+            </form>
+          )}
+        </div>
+
+        {/* Microsoft OneDrive (1TB · NAS 저장 상한 100GB) */}
+        <div className="bg-white border border-slate-200 rounded-xl p-6">
+          <div className="flex flex-wrap items-start justify-between gap-3 mb-5">
+            <div>
+              <h2 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
+                <Cloud className="w-4 h-4 text-indigo-600" />
+                Microsoft OneDrive (1TB · NAS 저장 상한 100GB)
+                {oneDriveActive ? (
+                  <span className="px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded">
+                    연결됨
+                  </span>
+                ) : (
+                  <span className="px-1.5 py-0.5 text-[10px] font-semibold text-slate-600 bg-slate-100 border border-slate-200 rounded">
+                    미연결
+                  </span>
+                )}
+              </h2>
+              <p className="text-xs text-slate-500 mt-1">
+                Microsoft 계정의 OneDrive에 파일을 저장합니다. Worker가 로그인 토큰을 검증한 뒤 Graph 업로드
+                세션·다운로드 URL만 발급하고, Microsoft OAuth 토큰은 Worker에만 있습니다. NAS 저장 상한을{' '}
+                <strong className="text-slate-700">100GB</strong>로 제한해 초과분 업로드를 차단합니다.
+              </p>
+            </div>
+            {oneDriveActive && isAdmin && (
+              <button
+                type="button"
+                onClick={handleDisconnectOneDrive}
+                disabled={odSaving}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-red-600 hover:bg-red-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              >
+                <Unlink className="w-3.5 h-3.5" />
+                연결 해제
+              </button>
+            )}
+          </div>
+
+          <div className="mb-5">
+            {odStatus?.connected ? (
+              <div className="p-3 rounded-lg text-xs flex items-start gap-2 border bg-emerald-50 border-emerald-200 text-emerald-900">
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                <span>
+                  Microsoft OneDrive 연결됨 · {odStatus.ownerName || odStatus.ownerEmail || 'Microsoft 계정'}
+                  {odStatus.ownerEmail && odStatus.ownerName ? ` (${odStatus.ownerEmail})` : ''} · 실제 드라이브{' '}
+                  {formatBytes(odStatus.quota?.used || 0)} / {formatBytes(odStatus.quota?.total || 0)} 사용 · 남은{' '}
+                  {formatBytes(odStatus.quota?.remaining || 0)}
+                </span>
+              </div>
+            ) : odStatus && odStatus.configured ? (
+              <div className="p-3 rounded-lg text-xs flex items-start gap-2 border bg-amber-50 border-amber-200 text-amber-900">
+                <ShieldAlert className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                <span>
+                  Worker는 OneDrive 설정을 갖추고 있지만 Microsoft 계정 권한 승인이 아직 완료되지 않았습니다.{' '}
+                  {odStatus.error ? `(${odStatus.error})` : ''} 아래 [OneDrive 권한 승인]으로 Microsoft 로그인·동의를
+                  진행해 주세요.
+                </span>
+              </div>
+            ) : odStatus && !odStatus.configured ? (
+              <div className="p-3 rounded-lg text-xs flex items-start gap-2 border bg-slate-50 border-slate-200 text-slate-600">
+                <ShieldAlert className="w-4 h-4 text-slate-400 shrink-0 mt-0.5" />
+                <span>Worker에 OneDrive 앱 자격증명(MS_CLIENT_ID/MS_CLIENT_SECRET)이 아직 등록되지 않았습니다.</span>
+              </div>
+            ) : null}
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-5">
+            <div className="p-4 rounded-lg bg-slate-50 border border-slate-200">
+              <p className="text-[11px] text-slate-500 mb-1">NAS OneDrive 사용량</p>
+              <p className="text-lg font-bold font-mono tabular-nums text-slate-900">
+                {formatBytes(odUsage.usedBytes)} / 100 GB
+              </p>
+              <p className="text-[11px] text-slate-500 mt-0.5">OneDrive 파일 {odFileCount}개 (휴지통 제외)</p>
+            </div>
+            <div className="p-4 rounded-lg bg-slate-50 border border-slate-200">
+              <p className="text-[11px] text-slate-500 mb-1">NAS 저장 상한 · 남은 여유</p>
+              <p className="text-lg font-bold font-mono tabular-nums text-slate-900">
+                남은 여유 {formatBytes(odUsage.remainingBytes)}
+              </p>
+              <p className="text-[11px] text-slate-500 mt-0.5">100 GB에서 업로드 차단 (R2 9GB 상한과 동일 방식)</p>
+            </div>
+            <div className="p-4 rounded-lg bg-slate-50 border border-slate-200">
+              <p className="text-[11px] text-slate-500 mb-1">실제 OneDrive 전체 남은 용량 (참고)</p>
+              <p className="text-lg font-bold font-mono tabular-nums text-slate-900">
+                {odDriveQuota ? formatBytes(odDriveQuota.remaining) : '—'}
+              </p>
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                {odDriveQuota
+                  ? `${formatBytes(odDriveQuota.used)} / ${formatBytes(odDriveQuota.total)} 사용`
+                  : odStatus?.connected
+                    ? '용량을 불러오지 못했습니다'
+                    : 'OneDrive 연결 승인 후 표시'}
+              </p>
+            </div>
+          </div>
+
+          <div className="mb-5">
+            <div className="h-2 w-full rounded-full bg-slate-200 overflow-hidden">
+              <div
+                className={`h-full rounded-full transition-all ${
+                  odUsage.percent >= 100 ? 'bg-red-500' : odUsage.percent >= 80 ? 'bg-amber-500' : 'bg-indigo-500'
+                }`}
+                style={{ width: `${Math.max(2, odUsage.percent)}%` }}
+              />
+            </div>
+            <p className="text-[11px] text-slate-500 mt-1.5">
+              {formatBytes(odUsage.usedBytes)} / 100 GB 사용 중 · 남은 여유 {formatBytes(odUsage.remainingBytes)} · 이
+              상한을 넘는 업로드는 자동으로 차단됩니다.
+            </p>
+          </div>
+
+          {!isAdmin ? (
+            <div className="p-4 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-600 flex items-start gap-2.5">
+              <Lock className="w-4 h-4 text-slate-400 shrink-0 mt-0.5" />
+              <div>
+                <p className="font-medium text-slate-800">관리자 전용 설정 영역입니다</p>
+                <p className="mt-1">
+                  {oneDriveActive
+                    ? `현재 Microsoft OneDrive(${githubConfig?.repo || DEFAULT_ONEDRIVE_ROOT_FOLDER})에 연결되어 파일 업로드/다운로드가 활성화되어 있습니다.`
+                    : '소유자 또는 관리자가 OneDrive를 연결하면 1TB 저장소를 NAS 저장 상한 100GB로 나누어 쓸 수 있습니다.'}
+                </p>
+              </div>
+            </div>
+          ) : (
+            <form onSubmit={handleSaveOneDrive} className="space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                    Worker URL (OneDrive Graph 게이트웨이)
+                  </label>
+                  <input
+                    type="url"
+                    required
+                    value={odWorkerUrl}
+                    onChange={(e) => setOdWorkerUrl(e.target.value)}
+                    placeholder={DEFAULT_ONEDRIVE_WORKER_URL}
+                    className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg focus:outline-none focus:border-indigo-600"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                    OneDrive 저장 폴더 (루트 아래)
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={odRootFolder}
+                    onChange={(e) => setOdRootFolder(e.target.value)}
+                    placeholder={DEFAULT_ONEDRIVE_ROOT_FOLDER}
+                    className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg focus:outline-none focus:border-indigo-600"
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOdWorkerUrl(DEFAULT_ONEDRIVE_WORKER_URL);
+                    setOdRootFolder(DEFAULT_ONEDRIVE_ROOT_FOLDER);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg whitespace-nowrap"
+                >
+                  기본값(배포된 Worker) 채우기
+                </button>
+                <span className="text-[11px] text-slate-500 font-mono truncate">{DEFAULT_ONEDRIVE_WORKER_URL}</span>
+              </div>
+
+              {odTestResult && (
+                <div
+                  className={`p-3 rounded-lg text-xs flex items-start gap-2 border ${
+                    odTestResult.ok
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                      : 'bg-red-50 border-red-200 text-red-800'
+                  }`}
+                >
+                  {odTestResult.ok ? (
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                  ) : (
+                    <ShieldAlert className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                  )}
+                  <span>{odTestResult.message}</span>
+                </div>
+              )}
+
+              {odAuthUrl && (
+                <div className="p-3 rounded-lg text-xs bg-indigo-50 border border-indigo-200 text-indigo-900 space-y-1.5">
+                  <p className="font-medium">아래 링크를 눌러 Microsoft 계정으로 로그인하고 OneDrive 권한(파일 읽기·쓰기, 오프라인 액세스)을 승인해 주세요.</p>
+                  <a
+                    href={odAuthUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 font-semibold text-indigo-700 underline"
+                  >
+                    Microsoft 로그인 · OneDrive 권한 승인 열기 ↗
+                  </a>
+                  <p className="text-[11px] text-indigo-700/80">
+                    승인 후 돌아온 창에 "연결 완료"가 뜨면 이 화면에서 [연결 테스트]를 눌러 확인하세요.
+                  </p>
+                </div>
+              )}
+
+              <div className="pt-1 flex flex-wrap items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={handleTestOneDrive}
+                  disabled={odTesting || odSaving}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${odTesting ? 'animate-spin' : ''}`} />
+                  {odTesting ? '확인 중...' : '연결 테스트'}
+                </button>
+                <button
+                  type="button"
+                  onClick={handlePrepareOneDriveAuth}
+                  disabled={odAuthLoading || odSaving}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-indigo-700 bg-white border border-indigo-300 hover:bg-indigo-50 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap"
+                >
+                  <Cloud className="w-3.5 h-3.5" />
+                  {odAuthLoading ? '준비 중...' : 'OneDrive 권한 승인'}
+                </button>
+                <button
+                  type="submit"
+                  disabled={odSaving || odTesting}
+                  className="px-4 py-2 text-xs font-medium text-white bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap"
+                >
+                  {odSaving ? '저장 중...' : oneDriveActive ? 'OneDrive 설정 업데이트' : 'OneDrive 연결 활성화'}
+                </button>
+              </div>
+
+              {(r2Active || githubActive) && (
+                <p className="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+                  지금은 {r2Active ? 'Cloudflare R2' : 'GitHub 저장소'}가 연결되어 있습니다. OneDrive로 바꾸려면 해당
+                  카드에서 [연결 해제] 후 OneDrive를 활성화해 주세요. (이미 올린 r2:// 파일은 그대로 열고 삭제할 수
+                  있습니다)
                 </p>
               )}
             </form>
@@ -547,7 +958,7 @@ export function StorageSettingsView({
                   관리자가 한 번 연동하면 워크스페이스 팀원 전체가 별도 설정 없이 파일을 업로드·다운로드합니다.
                 </p>
               </div>
-              {workspace.githubConnected && isAdmin && !r2Active && (
+              {workspace.githubConnected && isAdmin && !r2Active && !oneDriveActive && (
                 <button
                   type="button"
                   onClick={handleDisconnect}
@@ -560,7 +971,19 @@ export function StorageSettingsView({
               )}
             </div>
 
-            {r2Active ? (
+            {oneDriveActive ? (
+              <div className="p-4 rounded-lg bg-indigo-50 border border-indigo-200 text-xs text-indigo-900 flex items-start gap-2.5">
+                <Cloud className="w-4 h-4 text-indigo-600 shrink-0 mt-0.5" />
+                <div>
+                  <p className="font-medium">지금은 Microsoft OneDrive가 파일 저장 엔진입니다</p>
+                  <p className="mt-1">
+                    OneDrive와 GitHub는 같은 저장소 설정을 공유하므로 동시에 쓸 수 없습니다. GitHub로 바꾸려면 위
+                    OneDrive 카드에서 [연결 해제]를 누른 뒤 아래에 GitHub 저장소를 연동하세요. (이미 OneDrive에
+                    올린 파일은 목록에 그대로 남습니다)
+                  </p>
+                </div>
+              </div>
+            ) : r2Active ? (
               <div className="p-4 rounded-lg bg-sky-50 border border-sky-200 text-xs text-sky-900 flex items-start gap-2.5">
                 <CloudUpload className="w-4 h-4 text-sky-600 shrink-0 mt-0.5" />
                 <div>

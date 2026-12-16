@@ -1,23 +1,38 @@
 /**
- * TeamVault NAS — Cloudflare R2 presigned URL Worker
- * ------------------------------------------------------------------
- * 브라우저가 파일 본문을 Worker로 보내지 않습니다. 이 Worker는 Firebase
- * 로그인 토큰을 검증한 뒤, R2(S3 호환) Presigned URL만 발급합니다.
- * 실제 업로드/다운로드/삭제는 브라우저가 R2와 직접 수행합니다.
+ * TeamVault-NAS Storage Worker — Cloudflare R2 presigned URL + Microsoft OneDrive
+ * -------------------------------------------------------------------------------
+ * 브라우저가 파일 본문을 Worker로 보내지 않는 것이 기본입니다.
+ *   · R2      : Worker가 Firebase 로그인 토큰을 검증한 뒤 R2 Presigned URL을 발급하고,
+ *               브라우저가 R2와 직접 PUT/GET/DELETE 합니다.
+ *   · OneDrive: Worker가 Firebase 로그인 토큰을 검증한 뒤 Microsoft Graph의 업로드 세션 /
+ *               다운로드 URL / 삭제 / 용량 조회를 대신 호출합니다. Microsoft OAuth 토큰
+ *               (refresh token 포함)은 Worker(KV + secret)에만 있고 앱 번들·저장소에 없습니다.
  *
  * 필요한 환경 변수 (Workers > Settings > Variables and Secrets)
- *   R2_ACCOUNT_ID        : Cloudflare 계정 ID                (text)
- *   R2_BUCKET_NAME       : teamvault-nas                     (text)
- *   FIREBASE_PROJECT_ID  : brave-gate-dlhpf                  (text)
- *   R2_ACCESS_KEY_ID     : R2 API 토큰 Access Key ID          (secret)
- *   R2_SECRET_ACCESS_KEY : R2 API 토큰 Secret Access Key      (secret)
- *   ALLOWED_ORIGINS      : (선택) 쉼표로 구분한 허용 오리진 목록
+ *   R2_ACCOUNT_ID         : Cloudflare 계정 ID                (text)
+ *   R2_BUCKET_NAME        : teamvault-nas                     (text)
+ *   FIREBASE_PROJECT_ID   : brave-gate-dlhpf                  (text)
+ *   R2_ACCESS_KEY_ID      : R2 API 토큰 Access Key ID          (secret)
+ *   R2_SECRET_ACCESS_KEY  : R2 API 토큰 Secret Access Key      (secret)
+ *   ALLOWED_ORIGINS       : (선택) 쉼표로 구분한 허용 오리진 목록
+ *   MS_CLIENT_ID          : Entra 앱 등록 Application (client) ID
+ *   MS_CLIENT_SECRET      : Entra 앱 등록 Client Secret          (secret)
+ *   MS_REFRESH_TOKEN      : 초기 Microsoft OAuth refresh token   (secret, 선택: KV가 없을 때만 사용)
+ *   MS_TENANT             : (선택) 기본 consumers (개인 계정)
+ *   ONEDRIVE_ROOT_FOLDER  : (선택) 기본 TeamVault-NAS
+ *   ONEDRIVE_KV           : (바인딩) 토큰 회전 저장용 KV 네임스페이스
  *
  * 엔드포인트
- *   GET  /health   : 인증 없이 동작 확인
- *   POST /presign  : Authorization: Bearer <Firebase ID Token> 필요
- *                    body { method: "PUT"|"GET"|"HEAD"|"DELETE", key: "ws/.../file.pdf", expiresIn?: 3600 }
- *                    응답 { ok: true, url, method, expiresIn, key }
+ *   GET  /health                     : 인증 없이 동작 확인
+ *   POST /presign                    : R2 S3 Presigned URL 발급 (Firebase ID Token 필요)
+ *   GET  /onedrive/callback          : Microsoft OAuth 리다이렉트 콜백 (state 검증)
+ *   POST /onedrive/auth-url          : Microsoft 계정 권한 승인 URL 생성 (ID Token 필요)
+ *   GET  /onedrive/status            : OneDrive 연결 상태 + 계정 + 드라이브 용량
+ *   GET  /onedrive/quota             : OneDrive 드라이브 용량(total/used/remaining)
+ *   POST /onedrive/upload-session    : { path, fileName, fileSize } → createUploadSession URL
+ *   POST /onedrive/download-url      : { itemId } → @microsoft.graph.downloadUrl
+ *   GET  /onedrive/content?itemId=   : (CORS 대비 프록시) 파일 본문 스트리밍
+ *   POST /onedrive/delete            : { itemId } → OneDrive 항목 삭제
  */
 
 const JWKS_URL =
@@ -32,6 +47,16 @@ const DEFAULT_ALLOWED_ORIGINS = [
 const ALLOWED_METHODS = new Set(['GET', 'PUT', 'HEAD', 'DELETE']);
 const MAX_EXPIRES = 3600;
 const KEY_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,511}$/;
+
+/* ------------------------- OneDrive constants ---------------------- */
+
+const MS_SCOPE = 'Files.ReadWrite offline_access User.Read';
+const MS_DEFAULT_TENANT = 'consumers';
+const ONEDRIVE_ROOT_DEFAULT = 'TeamVault-NAS';
+const ONEDRIVE_KV_TOKEN = 'onedrive:token';
+const ONEDRIVE_KV_REFRESH = 'onedrive:refresh_token';
+const ONEDRIVE_KV_STATE = 'onedrive:oauth_state';
+const MAX_CHUNK_SIZE = 60 * 1024 * 1024; // Graph upload session chunk limit (60 MiB)
 
 const enc = new TextEncoder();
 
@@ -111,6 +136,14 @@ function resolveOrigin(request, env) {
     }
   }
   return '';
+}
+
+function randomState() {
+  const bytes = new Uint8Array(24);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
 }
 
 /* -------------------------- Firebase JWT --------------------------- */
@@ -236,7 +269,630 @@ async function presignS3Url(env, { method, key, expiresIn }) {
   return `https://${host}${canonicalUri}?${canonicalQuery}&X-Amz-Signature=${signature}`;
 }
 
+/* ---------------------- OneDrive (Microsoft Graph) ---------------------- */
+
+function onedriveKv(env) {
+  return env.ONEDRIVE_KV || null;
+}
+
+async function kvGet(env, key) {
+  const kv = onedriveKv(env);
+  if (!kv) return null;
+  try {
+    return await kv.get(key);
+  } catch {
+    return null;
+  }
+}
+
+async function kvPut(env, key, value, options) {
+  const kv = onedriveKv(env);
+  if (!kv) return false;
+  try {
+    await kv.put(key, value, options);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function kvDelete(env, key) {
+  const kv = onedriveKv(env);
+  if (!kv) return;
+  try {
+    await kv.delete(key);
+  } catch {
+    // ignore
+  }
+}
+
+function msTenant(env) {
+  return String(env.MS_TENANT || MS_DEFAULT_TENANT).trim() || MS_DEFAULT_TENANT;
+}
+
+function msTokenEndpoint(env) {
+  return `https://login.microsoftonline.com/${msTenant(env)}/oauth2/v2.0/token`;
+}
+
+function msAuthorizeEndpoint(env) {
+  return `https://login.microsoftonline.com/${msTenant(env)}/oauth2/v2.0/authorize`;
+}
+
+function oneDriveRootFolder(env) {
+  return String(env.ONEDRIVE_ROOT_FOLDER || ONEDRIVE_ROOT_DEFAULT).trim() || ONEDRIVE_ROOT_DEFAULT;
+}
+
+function onedriveError(message, code, status = 500) {
+  const err = new Error(message);
+  err.code = code;
+  err.status = status;
+  return err;
+}
+
+function oneDriveConfigured(env) {
+  return Boolean(env.MS_CLIENT_ID && env.MS_CLIENT_SECRET);
+}
+
+async function hasOneDriveRefreshToken(env) {
+  if (env.MS_REFRESH_TOKEN) return true;
+  const stored = await kvGet(env, ONEDRIVE_KV_REFRESH);
+  return Boolean(stored);
+}
+
+/**
+ * Microsoft Graph용 access token을 반환합니다.
+ * KV의 캐시(만료 60초 전까지) → refresh token grant 순으로 갱신하며, Microsoft가
+ * 새 refresh token을 내려 주면 KV에 즉시 저장해 자동 회전을 따라갑니다.
+ */
+async function getMsAccessToken(env, { forceRefresh = false } = {}) {
+  if (!oneDriveConfigured(env)) {
+    throw onedriveError('Worker에 MS_CLIENT_ID / MS_CLIENT_SECRET이 설정되지 않았습니다.', 'onedrive_not_configured', 500);
+  }
+
+  if (!forceRefresh) {
+    const cachedRaw = await kvGet(env, ONEDRIVE_KV_TOKEN);
+    if (cachedRaw) {
+      try {
+        const cached = JSON.parse(cachedRaw);
+        if (cached.accessToken && cached.expiresAt && cached.expiresAt - Date.now() > 60 * 1000) {
+          return { accessToken: cached.accessToken, fromCache: true };
+        }
+      } catch {
+        // 캐시 손상 시 새로 발급
+      }
+    }
+  }
+
+  const refreshToken = (await kvGet(env, ONEDRIVE_KV_REFRESH)) || env.MS_REFRESH_TOKEN || '';
+  if (!refreshToken) {
+    throw onedriveError('OneDrive 권한 승인이 필요합니다. 저장소 설정에서 Microsoft 계정으로 연결해 주세요.', 'onedrive_not_connected', 409);
+  }
+
+  const body = new URLSearchParams();
+  body.set('client_id', env.MS_CLIENT_ID);
+  body.set('client_secret', env.MS_CLIENT_SECRET);
+  body.set('grant_type', 'refresh_token');
+  body.set('refresh_token', refreshToken);
+  body.set('scope', MS_SCOPE);
+
+  const res = await fetch(msTokenEndpoint(env), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: body.toString(),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data.access_token) {
+    const detail = String(data.error_description || data.error || `HTTP ${res.status}`).slice(0, 300);
+    const code = data.error === 'invalid_grant' ? 'onedrive_reauth_required' : 'onedrive_token_error';
+    throw onedriveError(`OneDrive 토큰 갱신 실패: ${detail}`, code, 502);
+  }
+
+  if (data.refresh_token && data.refresh_token !== refreshToken) {
+    await kvPut(env, ONEDRIVE_KV_REFRESH, String(data.refresh_token));
+  }
+
+  const expiresIn = Number(data.expires_in) || 3600;
+  const expiresAt = Date.now() + expiresIn * 1000;
+  await kvPut(env, ONEDRIVE_KV_TOKEN, JSON.stringify({ accessToken: data.access_token, expiresAt }), {
+    expirationTtl: Math.max(120, expiresIn),
+  });
+
+  return { accessToken: data.access_token, fromCache: false };
+}
+
+async function graphFetch(env, urlOrPath, init = {}, allowRetry = true) {
+  const { accessToken } = await getMsAccessToken(env);
+  const url = /^https:\/\//i.test(urlOrPath)
+    ? urlOrPath
+    : `https://graph.microsoft.com/v1.0${urlOrPath}`;
+  const headers = new Headers(init.headers || {});
+  headers.set('Authorization', `Bearer ${accessToken}`);
+  const res = await fetch(url, { ...init, headers });
+  if (res.status === 401 && allowRetry) {
+    await getMsAccessToken(env, { forceRefresh: true });
+    return graphFetch(env, url, init, false);
+  }
+  return res;
+}
+
+function sanitizeOneDriveSegment(segment) {
+  return (
+    String(segment || '')
+      .replace(/[\\/:*?"<>|#%{}^~[\]`]/g, '_')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 200) || 'file'
+  );
+}
+
+function normalizeOneDriveFolderPath(raw) {
+  const parts = String(raw || '')
+    .replace(/\\/g, '/')
+    .split('/')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (parts.some((p) => p === '.' || p === '..')) {
+    throw onedriveError('올바르지 않은 저장 경로입니다.', 'invalid_path', 400);
+  }
+  return parts.slice(0, 16).map(sanitizeOneDriveSegment).join('/');
+}
+
+function encodeGraphDrivePath(fullPath) {
+  return fullPath
+    .split('/')
+    .filter(Boolean)
+    .map((segment) => encodeURIComponent(segment))
+    .join('/');
+}
+
+function normalizeItemId(raw) {
+  const itemId = String(raw || '').trim();
+  if (!itemId || itemId.length > 400 || /[/\\?#\s]/.test(itemId)) {
+    throw onedriveError('올바르지 않은 OneDrive 항목 ID입니다.', 'invalid_item_id', 400);
+  }
+  return encodeURIComponent(itemId);
+}
+
+function htmlPage(title, message, ok) {
+  return `<!doctype html>
+<html lang="ko"><head><meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>${title}</title>
+<style>body{font-family:system-ui,-apple-system,'Noto Sans KR',sans-serif;background:#f8fafc;color:#0f172a;display:flex;min-height:100vh;align-items:center;justify-content:center;margin:0;padding:24px}
+.card{background:#fff;border:1px solid #e2e8f0;border-radius:16px;padding:28px 30px;max-width:460px;width:100%;box-shadow:0 10px 30px rgba(15,23,42,.06)}
+h1{font-size:18px;margin:0 0 10px}p{font-size:13px;line-height:1.6;color:#475569;margin:0 0 8px}
+.badge{display:inline-block;font-size:11px;font-weight:700;padding:3px 8px;border-radius:999px;margin-bottom:12px;background:${ok ? '#ecfdf5' : '#fef2f2'};color:${ok ? '#047857' : '#b91c1c'};border:1px solid ${ok ? '#a7f3d0' : '#fecaca'}}
+a.btn{display:inline-block;margin-top:12px;font-size:12px;font-weight:600;color:#fff;background:#2563eb;padding:8px 14px;border-radius:8px;text-decoration:none}
+</style></head>
+<body><div class="card"><span class="badge">${ok ? '연결 완료' : '연결 실패'}</span><h1>${title}</h1><p>${message}</p>
+<a class="btn" href="https://akaks1299-ship-it.github.io/nas/">경남회관 NAS 열기</a>
+<script>window.setTimeout(function(){try{window.close();}catch(e){}}, 1200);</script>
+</div></body></html>`;
+}
+
+async function handleOneDriveCallback(request, env, url) {
+  const code = url.searchParams.get('code') || '';
+  const state = url.searchParams.get('state') || '';
+  const oauthError = url.searchParams.get('error') || '';
+  const oauthErrorDesc = url.searchParams.get('error_description') || '';
+
+  if (oauthError) {
+    return new Response(
+      htmlPage('OneDrive 연결 실패', `Microsoft가 동의를 거부했거나 오류를 반환했습니다: ${oauthErrorDesc || oauthError}`, false),
+      { status: 400, headers: { 'Content-Type': 'text/html; charset=utf-8' } }
+    );
+  }
+  if (!code || !state) {
+    return new Response(htmlPage('OneDrive 연결 실패', '인증 코드 또는 state 값이 없습니다.', false), {
+      status: 400,
+      headers: { 'Content-Type': 'text/html; charset=utf-8' },
+    });
+  }
+
+  const expectedState = await kvGet(env, ONEDRIVE_KV_STATE);
+  if (!expectedState || expectedState !== state) {
+    return new Response(
+      htmlPage('OneDrive 연결 실패', '인증 요청 상태가 만료되었거나 일치하지 않습니다. 저장소 설정에서 다시 시도해 주세요.', false),
+      { status: 400, headers: { 'Content-Type': 'text/html; charset=utf-8' } }
+    );
+  }
+  await kvDelete(env, ONEDRIVE_KV_STATE);
+
+  if (!oneDriveConfigured(env)) {
+    return new Response(
+      htmlPage('OneDrive 연결 실패', 'Worker에 MS_CLIENT_ID / MS_CLIENT_SECRET이 설정되어 있지 않습니다.', false),
+      { status: 500, headers: { 'Content-Type': 'text/html; charset=utf-8' } }
+    );
+  }
+
+  const redirectUri = `${url.origin}/onedrive/callback`;
+  const body = new URLSearchParams();
+  body.set('client_id', env.MS_CLIENT_ID);
+  body.set('client_secret', env.MS_CLIENT_SECRET);
+  body.set('grant_type', 'authorization_code');
+  body.set('code', code);
+  body.set('redirect_uri', redirectUri);
+  body.set('scope', MS_SCOPE);
+
+  let data;
+  try {
+    const tokenRes = await fetch(msTokenEndpoint(env), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: body.toString(),
+    });
+    data = await tokenRes.json().catch(() => ({}));
+    if (!tokenRes.ok || !data.access_token || !data.refresh_token) {
+      const detail = String(data.error_description || data.error || `HTTP ${tokenRes.status}`).slice(0, 300);
+      return new Response(
+        htmlPage('OneDrive 연결 실패', `토큰 교환에 실패했습니다: ${detail}`, false),
+        { status: 502, headers: { 'Content-Type': 'text/html; charset=utf-8' } }
+      );
+    }
+  } catch (err) {
+    return new Response(
+      htmlPage('OneDrive 연결 실패', `토큰 교환 중 오류: ${err instanceof Error ? err.message : '알 수 없는 오류'}`, false),
+      { status: 502, headers: { 'Content-Type': 'text/html; charset=utf-8' } }
+    );
+  }
+
+  const stored = await kvPut(env, ONEDRIVE_KV_REFRESH, String(data.refresh_token));
+  if (!stored) {
+    return new Response(
+      htmlPage('OneDrive 연결 실패', 'Worker KV(ONEDRIVE_KV)에 refresh token을 저장하지 못했습니다. KV 바인딩을 확인해 주세요.', false),
+      { status: 500, headers: { 'Content-Type': 'text/html; charset=utf-8' } }
+    );
+  }
+  const expiresIn = Number(data.expires_in) || 3600;
+  await kvPut(
+    env,
+    ONEDRIVE_KV_TOKEN,
+    JSON.stringify({ accessToken: data.access_token, expiresAt: Date.now() + expiresIn * 1000 }),
+    { expirationTtl: Math.max(120, expiresIn) }
+  );
+
+  return new Response(
+    htmlPage(
+      'Microsoft OneDrive 연결이 완료되었습니다',
+      '이제 경남회관 NAS 저장소 설정으로 돌아가 [연결 테스트] 또는 [OneDrive 연결 활성화]를 진행하세요. 이 창은 곧 닫힙니다.',
+      true
+    ),
+    { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } }
+  );
+}
+
+async function getOneDriveDriveInfo(env) {
+  const res = await graphFetch(env, '/me/drive?select=id,driveType,quota,owner');
+  if (!res.ok) {
+    const text = await res.text().catch(() => '');
+    throw onedriveError(`OneDrive 드라이브 조회 실패 (HTTP ${res.status}) ${text.slice(0, 160)}`, 'onedrive_graph_error', 502);
+  }
+  const drive = await res.json();
+  const quota = drive.quota || {};
+  return {
+    driveId: drive.id || '',
+    driveType: drive.driveType || '',
+    ownerName: drive.owner?.user?.displayName || '',
+    ownerEmail: drive.owner?.user?.email || '',
+    quota: {
+      total: Number(quota.total) || 0,
+      used: Number(quota.used) || 0,
+      remaining: Number(quota.remaining) || 0,
+      deleted: Number(quota.deleted) || 0,
+    },
+  };
+}
+
+async function handleOneDriveApi(request, env, url, path, caller, cors) {
+  const method = request.method;
+
+  if (path === '/onedrive/status' && method === 'GET') {
+    const configured = oneDriveConfigured(env);
+    const rootFolder = oneDriveRootFolder(env);
+    if (!configured) {
+      return json(
+        { ok: true, configured: false, connected: false, rootFolder, error: 'Worker에 MS_CLIENT_ID / MS_CLIENT_SECRET이 설정되지 않았습니다.' },
+        200,
+        cors
+      );
+    }
+    const hasToken = await hasOneDriveRefreshToken(env);
+    if (!hasToken) {
+      return json(
+        { ok: true, configured: true, connected: false, needsAuth: true, rootFolder, error: 'Microsoft 계정 권한 승인이 필요합니다.' },
+        200,
+        cors
+      );
+    }
+    try {
+      const info = await getOneDriveDriveInfo(env);
+      return json(
+        { ok: true, configured: true, connected: true, rootFolder, ...info, uid: caller.uid },
+        200,
+        cors
+      );
+    } catch (err) {
+      const code = err && err.code ? err.code : 'onedrive_error';
+      return json(
+        {
+          ok: true,
+          configured: true,
+          connected: false,
+          needsAuth: code === 'onedrive_not_connected' || code === 'onedrive_reauth_required',
+          rootFolder,
+          error: err instanceof Error ? err.message : 'OneDrive 상태 확인 실패',
+          code,
+        },
+        200,
+        cors
+      );
+    }
+  }
+
+  if (path === '/onedrive/auth-url' && method === 'POST') {
+    if (!oneDriveConfigured(env)) {
+      return json({ ok: false, error: 'Worker에 MS_CLIENT_ID / MS_CLIENT_SECRET이 설정되지 않았습니다.' }, 500, cors);
+    }
+    if (!onedriveKv(env)) {
+      return json({ ok: false, error: 'Worker에 ONEDRIVE_KV 바인딩이 없어 OAuth state를 저장할 수 없습니다.' }, 500, cors);
+    }
+    const state = randomState();
+    await kvPut(env, ONEDRIVE_KV_STATE, state, { expirationTtl: 900 });
+    const redirectUri = `${url.origin}/onedrive/callback`;
+    const params = new URLSearchParams();
+    params.set('client_id', env.MS_CLIENT_ID);
+    params.set('response_type', 'code');
+    params.set('redirect_uri', redirectUri);
+    params.set('response_mode', 'query');
+    params.set('scope', MS_SCOPE);
+    params.set('state', state);
+    params.set('prompt', 'consent');
+    const authUrl = `${msAuthorizeEndpoint(env)}?${params.toString()}`;
+    return json({ ok: true, authUrl, redirectUri }, 200, cors);
+  }
+
+  if (path === '/onedrive/quota' && method === 'GET') {
+    try {
+      const info = await getOneDriveDriveInfo(env);
+      return json({ ok: true, ...info }, 200, cors);
+    } catch (err) {
+      const status = err && err.status ? err.status : 502;
+      return json(
+        { ok: false, error: err instanceof Error ? err.message : 'OneDrive 용량 조회 실패', code: err?.code || 'onedrive_error' },
+        status,
+        cors
+      );
+    }
+  }
+
+  if (path === '/onedrive/upload-session' && method === 'POST') {
+    let body;
+    try {
+      body = await request.json();
+    } catch {
+      return json({ ok: false, error: 'JSON 본문이 필요합니다.' }, 400, cors);
+    }
+
+    try {
+      const fileName = sanitizeOneDriveSegment(body.fileName || 'file');
+      const folderPath = normalizeOneDriveFolderPath(body.path || '');
+      const fileSize = Number(body.fileSize);
+      if (!Number.isFinite(fileSize) || fileSize < 0) {
+        return json({ ok: false, error: '올바른 fileSize가 필요합니다.' }, 400, cors);
+      }
+      const rootFolder = oneDriveRootFolder(env);
+      const fullPath = [rootFolder, folderPath, fileName].filter(Boolean).join('/');
+      const encodedPath = encodeGraphDrivePath(fullPath);
+      const itemPath = `/me/drive/root:/${encodedPath}:`;
+
+      // 0바이트 파일은 업로드 세션 대신 단순 PUT으로 바로 올립니다.
+      if (fileSize === 0) {
+        const putRes = await graphFetch(env, `${itemPath}/content`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/octet-stream' },
+          body: new Uint8Array(0),
+        });
+        const itemText = await putRes.text().catch(() => '');
+        if (!putRes.ok) {
+          return json(
+            { ok: false, error: `OneDrive 빈 파일 업로드 실패 (HTTP ${putRes.status}) ${itemText.slice(0, 160)}` },
+            502,
+            cors
+          );
+        }
+        let item = {};
+        try {
+          item = JSON.parse(itemText);
+        } catch {
+          // ignore
+        }
+        return json(
+          {
+            ok: true,
+            done: true,
+            item: {
+              id: item.id || '',
+              name: item.name || fileName,
+              size: Number(item.size) || 0,
+              eTag: item.eTag || '',
+              cTag: item.cTag || '',
+            },
+            path: fullPath,
+          },
+          200,
+          cors
+        );
+      }
+
+      const sessionRes = await graphFetch(env, `${itemPath}/createUploadSession`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ item: { '@microsoft.graph.conflictBehavior': 'rename' } }),
+      });
+      const sessionText = await sessionRes.text().catch(() => '');
+      if (!sessionRes.ok) {
+        return json(
+          { ok: false, error: `OneDrive 업로드 세션 생성 실패 (HTTP ${sessionRes.status}) ${sessionText.slice(0, 200)}` },
+          502,
+          cors
+        );
+      }
+      let session = {};
+      try {
+        session = JSON.parse(sessionText);
+      } catch {
+        // ignore
+      }
+      if (!session.uploadUrl) {
+        return json({ ok: false, error: 'OneDrive가 업로드 세션 URL을 반환하지 않았습니다.' }, 502, cors);
+      }
+      return json(
+        {
+          ok: true,
+          done: false,
+          uploadUrl: session.uploadUrl,
+          expirationDateTime: session.expirationDateTime || '',
+          path: fullPath,
+          maxChunkSize: MAX_CHUNK_SIZE,
+        },
+        200,
+        cors
+      );
+    } catch (err) {
+      const status = err && err.status ? err.status : 502;
+      return json(
+        { ok: false, error: err instanceof Error ? err.message : 'OneDrive 업로드 세션 생성 실패', code: err?.code || 'onedrive_error' },
+        status,
+        cors
+      );
+    }
+  }
+
+  if (path === '/onedrive/download-url' && method === 'POST') {
+    let body;
+    try {
+      body = await request.json();
+    } catch {
+      return json({ ok: false, error: 'JSON 본문이 필요합니다.' }, 400, cors);
+    }
+    try {
+      const itemId = normalizeItemId(body.itemId);
+      const res = await graphFetch(
+        env,
+        `/me/drive/items/${itemId}?select=id,name,size,eTag,cTag,lastModifiedDateTime,file,webUrl,@microsoft.graph.downloadUrl`
+      );
+      const text = await res.text().catch(() => '');
+      if (!res.ok) {
+        return json(
+          { ok: false, error: `OneDrive 다운로드 URL 발급 실패 (HTTP ${res.status}) ${text.slice(0, 160)}` },
+          res.status === 404 ? 404 : 502,
+          cors
+        );
+      }
+      const item = JSON.parse(text);
+      const downloadUrl = item['@microsoft.graph.downloadUrl'] || '';
+      if (!downloadUrl) {
+        return json({ ok: false, error: 'OneDrive가 다운로드 URL을 반환하지 않았습니다.' }, 502, cors);
+      }
+      return json(
+        {
+          ok: true,
+          downloadUrl,
+          item: {
+            id: item.id || '',
+            name: item.name || '',
+            size: Number(item.size) || 0,
+            eTag: item.eTag || '',
+            cTag: item.cTag || '',
+            mimeType: item.file?.mimeType || '',
+          },
+        },
+        200,
+        cors
+      );
+    } catch (err) {
+      const status = err && err.status ? err.status : 502;
+      return json(
+        { ok: false, error: err instanceof Error ? err.message : 'OneDrive 다운로드 URL 발급 실패', code: err?.code || 'onedrive_error' },
+        status,
+        cors
+      );
+    }
+  }
+
+  if (path === '/onedrive/content' && method === 'GET') {
+    const itemIdRaw = url.searchParams.get('itemId') || '';
+    try {
+      const itemId = normalizeItemId(itemIdRaw);
+      const res = await graphFetch(env, `/me/drive/items/${itemId}/content`, { redirect: 'follow' });
+      if (!res.ok) {
+        return json({ ok: false, error: `OneDrive 파일 본문 조회 실패 (HTTP ${res.status})` }, res.status === 404 ? 404 : 502, cors);
+      }
+      const headers = new Headers(cors);
+      headers.set('Content-Type', res.headers.get('Content-Type') || 'application/octet-stream');
+      const len = res.headers.get('Content-Length');
+      if (len) headers.set('Content-Length', len);
+      return new Response(res.body, { status: 200, headers });
+    } catch (err) {
+      const status = err && err.status ? err.status : 502;
+      return json(
+        { ok: false, error: err instanceof Error ? err.message : 'OneDrive 파일 본문 조회 실패', code: err?.code || 'onedrive_error' },
+        status,
+        cors
+      );
+    }
+  }
+
+  if (path === '/onedrive/delete' && method === 'POST') {
+    let body;
+    try {
+      body = await request.json();
+    } catch {
+      return json({ ok: false, error: 'JSON 본문이 필요합니다.' }, 400, cors);
+    }
+    try {
+      const itemId = normalizeItemId(body.itemId);
+      const res = await graphFetch(env, `/me/drive/items/${itemId}`, { method: 'DELETE' });
+      if (!res.ok && res.status !== 404) {
+        const text = await res.text().catch(() => '');
+        return json(
+          { ok: false, error: `OneDrive 삭제 실패 (HTTP ${res.status}) ${text.slice(0, 160)}` },
+          502,
+          cors
+        );
+      }
+      return json({ ok: true, deleted: true }, 200, cors);
+    } catch (err) {
+      const status = err && err.status ? err.status : 502;
+      return json(
+        { ok: false, error: err instanceof Error ? err.message : 'OneDrive 삭제 실패', code: err?.code || 'onedrive_error' },
+        status,
+        cors
+      );
+    }
+  }
+
+  return json({ ok: false, error: 'not_found' }, 404, cors);
+}
+
 /* ------------------------------ router ----------------------------- */
+
+async function authenticate(request, workerEnv, cors) {
+  const authHeader = request.headers.get('Authorization') || '';
+  const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  if (!bearer) {
+    return { response: json({ ok: false, error: '로그인이 필요합니다. (Authorization: Bearer <ID Token>)' }, 401, cors) };
+  }
+  const projectId = workerEnv.FIREBASE_PROJECT_ID || '';
+  if (!projectId) {
+    return { response: json({ ok: false, error: 'Worker에 FIREBASE_PROJECT_ID가 설정되지 않았습니다.' }, 500, cors) };
+  }
+  try {
+    const caller = await verifyFirebaseIdToken(bearer, projectId);
+    return { caller };
+  } catch (err) {
+    return { response: json({ ok: false, error: err instanceof Error ? err.message : '토큰 검증 실패' }, 401, cors) };
+  }
+}
 
 export default {
   async fetch(request, workerEnv) {
@@ -247,6 +903,7 @@ export default {
       Vary: 'Origin',
       'Access-Control-Allow-Methods': 'GET,POST,OPTIONS',
       'Access-Control-Allow-Headers': 'Authorization,Content-Type',
+      'Access-Control-Expose-Headers': 'Content-Length, Content-Type',
       'Access-Control-Max-Age': '3600',
     };
 
@@ -267,10 +924,39 @@ export default {
             .split(',')
             .map((s) => s.trim())
             .filter(Boolean),
+          onedrive: {
+            configured: oneDriveConfigured(workerEnv),
+            rootFolder: oneDriveRootFolder(workerEnv),
+            kvBound: Boolean(onedriveKv(workerEnv)),
+          },
         },
         200,
         cors
       );
+    }
+
+    // Microsoft OAuth 콜백: 브라우저 리다이렉트(인증 헤더 없음), state로 보호됩니다.
+    if (path === '/onedrive/callback') {
+      if (request.method !== 'GET') {
+        return json({ ok: false, error: 'GET 요청만 지원합니다.' }, 405, cors);
+      }
+      return handleOneDriveCallback(request, workerEnv, url);
+    }
+
+    // OneDrive API (Firebase ID Token 필요)
+    if (path === '/onedrive' || path.startsWith('/onedrive/')) {
+      const auth = await authenticate(request, workerEnv, cors);
+      if (auth.response) return auth.response;
+      try {
+        return await handleOneDriveApi(request, workerEnv, url, path, auth.caller, cors);
+      } catch (err) {
+        const status = err && err.status ? err.status : 500;
+        return json(
+          { ok: false, error: err instanceof Error ? err.message : 'OneDrive 요청 처리 실패' },
+          status,
+          cors
+        );
+      }
     }
 
     if (path !== '/presign' && path !== '/api/presign') {
@@ -281,23 +967,8 @@ export default {
       return json({ ok: false, error: 'POST 요청만 지원합니다.' }, 405, cors);
     }
 
-    const authHeader = request.headers.get('Authorization') || '';
-    const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
-    if (!bearer) {
-      return json({ ok: false, error: '로그인이 필요합니다. (Authorization: Bearer <ID Token>)' }, 401, cors);
-    }
-
-    const projectId = workerEnv.FIREBASE_PROJECT_ID || '';
-    if (!projectId) {
-      return json({ ok: false, error: 'Worker에 FIREBASE_PROJECT_ID가 설정되지 않았습니다.' }, 500, cors);
-    }
-
-    let caller;
-    try {
-      caller = await verifyFirebaseIdToken(bearer, projectId);
-    } catch (err) {
-      return json({ ok: false, error: err instanceof Error ? err.message : '토큰 검증 실패' }, 401, cors);
-    }
+    const auth = await authenticate(request, workerEnv, cors);
+    if (auth.response) return auth.response;
 
     let body;
     try {
@@ -327,7 +998,7 @@ export default {
 
     try {
       const signedUrl = await presignS3Url(workerEnv, { method, key, expiresIn });
-      return json({ ok: true, url: signedUrl, method, key, expiresIn, uid: caller.uid }, 200, cors);
+      return json({ ok: true, url: signedUrl, method, key, expiresIn, uid: auth.caller.uid }, 200, cors);
     } catch (err) {
       return json(
         { ok: false, error: err instanceof Error ? err.message : 'Presigned URL 발급 실패' },

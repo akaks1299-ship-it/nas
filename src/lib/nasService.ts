@@ -43,6 +43,17 @@ import {
   uploadFileToR2,
 } from './r2Storage';
 import {
+  DEFAULT_ONEDRIVE_ROOT_FOLDER,
+  DEFAULT_ONEDRIVE_WORKER_URL,
+  deleteFileFromOneDrive,
+  downloadFileFromOneDrive,
+  isOneDriveNode,
+  isOneDriveStorageConfig,
+  ONEDRIVE_CONFIG_MARKER,
+  ONEDRIVE_REGION,
+  uploadFileToOneDrive,
+} from './onedriveStorage';
+import {
   generateInviteCode,
   generateSafeId,
   isTextPreviewable,
@@ -346,6 +357,51 @@ export async function uploadNasFile(
   const cleanName = truncate(file.name, SCHEMA_LIMITS.NODE_NAME_MAX) || 'untitled';
   const cleanMime = truncate(file.type || 'application/octet-stream', SCHEMA_LIMITS.MIME_TYPE_MAX);
 
+  if (githubConfig && isOneDriveStorageConfig(githubConfig)) {
+    // Microsoft OneDrive 모드: Worker에서 업로드 세션 URL을 받아 브라우저가 Graph로 직접 청크 PUT 합니다.
+    const odResult = await uploadFileToOneDrive(githubConfig, workspaceId, file, nodeId);
+    const path = `workspaces/${workspaceId}/nodes/${nodeId}`;
+    try {
+      await setDoc(doc(db, 'workspaces', workspaceId, 'nodes', nodeId), {
+        id: nodeId,
+        workspaceId,
+        name: cleanName,
+        type: 'file',
+        parentId: parentId || 'root',
+        mimeType: cleanMime,
+        size: file.size,
+        // 배포된 Firestore 규칙의 enum을 유지하기 위해 provider는 github로 두고
+        // githubPath에 onedrive://<itemId> 형식으로 OneDrive 항목을 기록합니다.
+        storageProvider: 'github',
+        githubPath: truncate(odResult.path, SCHEMA_LIMITS.GITHUB_PATH_MAX),
+        githubSha: truncate(odResult.etag, SCHEMA_LIMITS.GITHUB_SHA_MAX),
+        githubRepo: truncate(odResult.rootFolder, SCHEMA_LIMITS.GITHUB_REPO_MAX),
+        externalUrl: '',
+        description: '',
+        tags: [],
+        isStarred: false,
+        isTrashed: false,
+        createdBy: user.uid,
+        createdByName: safeDisplayName(user),
+        updatedBy: user.uid,
+        updatedByName: safeDisplayName(user),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      await updateDoc(doc(db, 'workspaces', workspaceId), {
+        totalFiles: increment(1),
+        totalBytes: increment(file.size),
+        updatedAt: serverTimestamp(),
+      });
+
+      await logWorkspaceActivity(workspaceId, user, 'upload', cleanName, `Microsoft OneDrive 업로드 (${odResult.rootFolder})`);
+      return nodeId;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, path);
+    }
+  }
+
   if (githubConfig && isR2StorageConfig(githubConfig)) {
     // Cloudflare R2 모드: Worker에서 Presigned URL만 받아 브라우저가 R2로 직접 PUT 합니다.
     const r2Result = await uploadFileToR2(githubConfig, workspaceId, file, nodeId);
@@ -635,10 +691,12 @@ export async function permanentlyDeleteNode(
 ): Promise<void> {
   const path = `workspaces/${workspaceId}/nodes/${node.id}`;
   try {
-    if (node.type === 'file' && node.storageProvider === 'github' && (node.githubPath || '').startsWith('r2://')) {
-      if (githubConfig && isR2StorageConfig(githubConfig)) {
-        await deleteFileFromR2(githubConfig, node.githubPath);
-      }
+    if (node.type === 'file' && isOneDriveNode(node)) {
+      // 현재 저장 엔진이 바뀌었어도 기본 Worker가 OneDrive 항목을 삭제합니다.
+      await deleteFileFromOneDrive(githubConfig, node.githubPath);
+    } else if (node.type === 'file' && node.storageProvider === 'github' && (node.githubPath || '').startsWith('r2://')) {
+      // R2 호환: OneDrive/GitHub로 전환한 뒤에도 DEFAULT_R2_WORKER_URL로 기존 r2:// 객체를 삭제합니다.
+      await deleteFileFromR2(isR2StorageConfig(githubConfig) ? githubConfig : null, node.githubPath);
     } else if (node.type === 'file' && node.storageProvider === 'github' && githubConfig && node.githubPath && node.githubSha) {
       await deleteFileFromGitHub(githubConfig, node.githubPath, node.githubSha);
     }
@@ -670,11 +728,13 @@ export async function fetchFileContent(
 ): Promise<{ blob: Blob; objectUrl: string; textPreview: string | null }> {
   let blob: Blob;
 
-  if (node.storageProvider === 'github' && (node.githubPath || '').startsWith('r2://')) {
-    if (!githubConfig || !isR2StorageConfig(githubConfig)) {
-      throw new Error('Cloudflare R2 연결 정보가 없습니다. 관리자에게 저장소 연동을 요청해 주세요.');
-    }
-    blob = await downloadFileFromR2(githubConfig, node.githubPath, node.mimeType);
+  if (node.storageProvider === 'github' && (node.githubPath || '').startsWith('onedrive://')) {
+    // OneDrive·GitHub·R2 어느 엔진이 연결돼 있든 OneDrive 파일은 기본 Worker로 계속 열립니다.
+    blob = await downloadFileFromOneDrive(githubConfig, node.githubPath, node.mimeType);
+  } else if (node.storageProvider === 'github' && (node.githubPath || '').startsWith('r2://')) {
+    // R2 호환: 저장 엔진을 OneDrive로 바꾼 뒤에도 DEFAULT_R2_WORKER_URL을 통해 기존 r2:// 파일을
+    // 계속 다운로드·미리보기·삭제할 수 있도록 R2 설정이 없으면 기본 Worker를 사용합니다.
+    blob = await downloadFileFromR2(isR2StorageConfig(githubConfig) ? githubConfig : null, node.githubPath, node.mimeType);
   } else if (node.storageProvider === 'github') {
     if (!githubConfig) {
       throw new Error('GitHub 저장소 연결 정보가 없습니다. 관리자에게 저장소 연동을 요청해 주세요.');
@@ -885,6 +945,83 @@ export async function disconnectR2StorageConfig(workspaceId: string, user: User)
       updatedAt: serverTimestamp(),
     });
     await logWorkspaceActivity(workspaceId, user, 'connect_github', 'Cloudflare R2', 'R2 저장소 연결 해제');
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function saveOneDriveStorageConfig(
+  workspaceId: string,
+  input: { workerUrl: string; rootFolder: string },
+  user: User,
+  hasExistingConfig: boolean
+): Promise<void> {
+  const path = `workspaces/${workspaceId}/storageConfig/github`;
+  const workerUrl = truncate(input.workerUrl || DEFAULT_ONEDRIVE_WORKER_URL, 300);
+  const rootFolder =
+    truncate(input.rootFolder || DEFAULT_ONEDRIVE_ROOT_FOLDER, SCHEMA_LIMITS.GITHUB_OWNER_MAX) ||
+    DEFAULT_ONEDRIVE_ROOT_FOLDER;
+
+  try {
+    if (hasExistingConfig) {
+      await updateDoc(doc(db, 'workspaces', workspaceId, 'storageConfig', 'github'), {
+        provider: 'github',
+        owner: ONEDRIVE_CONFIG_MARKER,
+        repo: rootFolder,
+        branch: ONEDRIVE_REGION,
+        basePath: 'ws',
+        accessToken: workerUrl,
+        repoPrivate: true,
+        repoSizeKb: 0,
+        updatedBy: user.uid,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(doc(db, 'workspaces', workspaceId, 'storageConfig', 'github'), {
+        provider: 'github',
+        owner: ONEDRIVE_CONFIG_MARKER,
+        repo: rootFolder,
+        branch: ONEDRIVE_REGION,
+        basePath: 'ws',
+        accessToken: workerUrl,
+        repoPrivate: true,
+        repoSizeKb: 0,
+        updatedBy: user.uid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    await updateDoc(doc(db, 'workspaces', workspaceId), {
+      storageMode: 'github',
+      githubConnected: true,
+      githubRepoLabel: truncate(`OneDrive · ${rootFolder}`, SCHEMA_LIMITS.GITHUB_REPO_MAX),
+      updatedAt: serverTimestamp(),
+    });
+
+    await logWorkspaceActivity(
+      workspaceId,
+      user,
+      'connect_github',
+      `Microsoft OneDrive · ${rootFolder}`,
+      'OneDrive 무료 저장소 연동 (100GB 저장 상한, Worker Graph 프록시)'
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function disconnectOneDriveStorageConfig(workspaceId: string, user: User): Promise<void> {
+  const path = `workspaces/${workspaceId}/storageConfig/github`;
+  try {
+    await deleteDoc(doc(db, 'workspaces', workspaceId, 'storageConfig', 'github'));
+    await updateDoc(doc(db, 'workspaces', workspaceId), {
+      storageMode: 'firebase_inline',
+      githubConnected: false,
+      githubRepoLabel: '',
+      updatedAt: serverTimestamp(),
+    });
+    await logWorkspaceActivity(workspaceId, user, 'connect_github', 'Microsoft OneDrive', 'OneDrive 저장소 연결 해제');
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }

@@ -227,10 +227,12 @@ export function FileInspectorDrawer({
               {node.name}
             </h2>
             <p className="text-xs text-slate-500 mt-0.5 font-mono tabular-nums">
-              {node.storageProvider === 'github' && (node.githubPath || '').startsWith('r2://')
-                ? 'R2'
-                : node.storageProvider === 'github'
-                  ? 'GitHub'
+              {node.storageProvider === 'github' && (node.githubPath || '').startsWith('onedrive://')
+                ? 'OneDrive'
+                : node.storageProvider === 'github' && (node.githubPath || '').startsWith('r2://')
+                  ? 'R2'
+                  : node.storageProvider === 'github'
+                    ? 'GitHub'
                   : node.storageProvider === 'firebase_inline'
                     ? 'Firebase'
                     : node.storageProvider === 'external_link'
@@ -401,7 +403,11 @@ export function FileInspectorDrawer({
               <>
                 <div className="flex justify-between gap-4">
                   <dt className="text-slate-500">
-                    {(node.githubPath || '').startsWith('r2://') ? 'R2 버킷' : 'GitHub 저장소'}
+                    {(node.githubPath || '').startsWith('onedrive://')
+                      ? 'OneDrive 폴더'
+                      : (node.githubPath || '').startsWith('r2://')
+                        ? 'R2 버킷'
+                        : 'GitHub 저장소'}
                   </dt>
                   <dd className="text-slate-700 font-mono text-right truncate max-w-[210px]">
                     {node.githubRepo}
