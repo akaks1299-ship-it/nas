@@ -607,7 +607,7 @@ function NasWorkspaceApp() {
             <Menu className="w-5 h-5" />
           </button>
           <span className="text-sm font-bold text-slate-900 truncate">
-            {workspace?.name || '경남회관 NAS'}
+            경남회관 NAS
           </span>
           <div className="w-9" />
         </header>
@@ -637,6 +637,7 @@ function NasWorkspaceApp() {
                   currentUserId={user.uid}
                   githubConnected={workspace.githubConnected}
                   storageEngine={storageEngine}
+                  storageUsage={storageUsage}
                   uploadTasks={uploadTasks}
                   onClearUploadTasks={() => setUploadTasks([])}
                   onUploadFiles={handleUploadFiles}

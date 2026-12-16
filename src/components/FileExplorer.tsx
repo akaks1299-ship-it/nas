@@ -12,7 +12,6 @@ import {
   Folder,
   FolderPlus,
   LayoutGrid,
-  Link2,
   List,
   Pencil,
   RotateCcw,
@@ -59,6 +58,11 @@ interface FileExplorerProps {
   currentUserId: string;
   githubConnected: boolean;
   storageEngine?: StorageEngine;
+  storageUsage?: {
+    usedBytes: number;
+    limitBytes: number;
+    percent: number;
+  };
   uploadTasks: UploadTask[];
   onClearUploadTasks: () => void;
   onUploadFiles: (files: FileList | File[], options?: UploadOptions) => void;
@@ -113,6 +117,7 @@ export function FileExplorer({
   currentUserId,
   githubConnected,
   storageEngine = githubConnected ? 'github' : 'firebase_inline',
+  storageUsage,
   uploadTasks,
   onClearUploadTasks,
   onUploadFiles,
@@ -156,6 +161,12 @@ export function FileExplorer({
 
   const canEdit = canEditWorkspace(currentRole);
   const isAdmin = canAdminWorkspace(currentRole);
+  // 저장소 안내 배너는 평소 숨기고, 저장 상한의 80% 이상 사용 중일 때만 표시합니다.
+  const showStorageBanner = Boolean(
+    storageUsage &&
+      storageUsage.limitBytes > 0 &&
+      storageUsage.usedBytes / storageUsage.limitBytes >= 0.8
+  );
 
   // Build folder breadcrumb chain
   const breadcrumbs = useMemo(() => {
@@ -435,7 +446,7 @@ export function FileExplorer({
       )}
 
       {/* Action & Breadcrumb Header */}
-      <div className="px-6 py-4 bg-white border-b border-slate-200 flex flex-wrap items-center justify-between gap-4">
+      <div className="px-4 sm:px-6 py-3 sm:py-4 bg-white border-b border-slate-200 flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-2 sm:gap-4">
         <div className="flex items-center gap-1.5 min-w-0 text-sm">
           <button
             type="button"
@@ -467,47 +478,38 @@ export function FileExplorer({
         </div>
 
         {mode !== 'trash' && canEdit && (
-          <div className="flex flex-wrap items-center justify-end gap-2 shrink-0 max-w-full">
+          <div
+            className={`grid w-full gap-1.5 sm:flex sm:w-auto sm:flex-nowrap sm:items-center sm:justify-end sm:gap-2 sm:shrink-0 ${
+              mode === 'drive' ? 'grid-cols-3' : 'grid-cols-2'
+            }`}
+          >
             {mode === 'drive' && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setModalError(null);
-                    setNewFolderOpen(true);
-                  }}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
-                >
-                  <FolderPlus className="w-3.5 h-3.5" />
-                  새 폴더
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setModalError(null);
-                    setLinkModalOpen(true);
-                  }}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
-                >
-                  <Link2 className="w-3.5 h-3.5" />
-                  외부 링크
-                </button>
-              </>
+              <button
+                type="button"
+                onClick={() => {
+                  setModalError(null);
+                  setNewFolderOpen(true);
+                }}
+                className="inline-flex items-center justify-center gap-1 sm:gap-1.5 px-2 sm:px-3 py-1.5 sm:py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap min-w-0"
+              >
+                <FolderPlus className="w-3.5 h-3.5 shrink-0" />
+                새 폴더
+              </button>
             )}
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex items-center justify-center gap-1 sm:gap-1.5 px-2 sm:px-3.5 py-1.5 sm:py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors whitespace-nowrap min-w-0"
             >
-              <Upload className="w-3.5 h-3.5" />
+              <Upload className="w-3.5 h-3.5 shrink-0" />
               파일 업로드
             </button>
             <button
               type="button"
               onClick={() => photoInputRef.current?.click()}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-blue-700 bg-blue-50 border border-blue-200 hover:bg-blue-100 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex items-center justify-center gap-1 sm:gap-1.5 px-2 sm:px-3.5 py-1.5 sm:py-2 text-xs font-medium text-blue-700 bg-blue-50 border border-blue-200 hover:bg-blue-100 rounded-lg transition-colors whitespace-nowrap min-w-0"
             >
-              <FileImage className="w-3.5 h-3.5" />
+              <FileImage className="w-3.5 h-3.5 shrink-0" />
               사진 여러 장
             </button>
           </div>
@@ -516,28 +518,28 @@ export function FileExplorer({
 
       {/* Upload Quality Option: 기본은 사진 자동 압축, 체크 시에만 원본 화질 업로드 */}
       {mode !== 'trash' && canEdit && (
-        <div className="px-4 sm:px-6 py-2 bg-white border-b border-slate-200 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-xs min-w-0">
-          <label className="inline-flex flex-wrap items-center gap-2 cursor-pointer select-none text-slate-800 min-w-0">
+        <div className="px-4 sm:px-6 py-2 bg-white border-b border-slate-200 flex items-center justify-between gap-2 text-[11px] sm:text-xs whitespace-nowrap min-w-0">
+          <label
+            className="inline-flex items-center gap-1.5 cursor-pointer select-none text-slate-800 min-w-0"
+            title="체크하면 사진 자동 압축 없이 원본 그대로 업로드합니다"
+          >
             <input
               type="checkbox"
               checked={preserveOriginal}
               onChange={(e) => setPreserveOriginal(e.target.checked)}
               aria-label="원본 화질로 올리기"
-              className="h-4 w-4 rounded border-slate-300 accent-blue-600 cursor-pointer shrink-0"
+              className="h-3.5 w-3.5 sm:h-4 sm:w-4 rounded border-slate-300 accent-blue-600 cursor-pointer shrink-0"
             />
             <span className="font-medium">원본 화질로 올리기</span>
-            <span className="text-slate-400">(선택 시에만 원본 그대로 업로드)</span>
           </label>
-          <span className={`font-medium min-w-0 break-words ${preserveOriginal ? 'text-amber-700' : 'text-emerald-700'}`}>
-            {preserveOriginal
-              ? '원본 화질로 업로드합니다 (사진 자동 압축 안 함)'
-              : '기본: 사진 자동 압축 (긴 변 최대 1920px · 품질 80%)'}
+          <span className={`font-medium shrink-0 ${preserveOriginal ? 'text-amber-700' : 'text-emerald-700'}`}>
+            {preserveOriginal ? '원본 그대로 업로드' : '기본 자동 압축'}
           </span>
         </div>
       )}
 
-      {/* Storage Engine Banner (OneDrive / R2 usage) */}
-      {mode === 'drive' && storageEngine === 'onedrive' && (
+      {/* Storage Engine Banner (OneDrive / R2 usage) — 저장 상한의 80% 이상일 때만 표시 */}
+      {mode === 'drive' && storageEngine === 'onedrive' && showStorageBanner && (
         <div className="px-6 py-2.5 bg-indigo-50 border-b border-indigo-200 flex flex-wrap items-center justify-between gap-2 text-xs">
           <p className="text-indigo-900">
             <span className="font-semibold">Microsoft OneDrive</span>에 저장됩니다. NAS 저장 상한{' '}
@@ -552,7 +554,7 @@ export function FileExplorer({
           </button>
         </div>
       )}
-      {mode === 'drive' && storageEngine === 'r2' && (
+      {mode === 'drive' && storageEngine === 'r2' && showStorageBanner && (
         <div className="px-6 py-2.5 bg-sky-50 border-b border-sky-200 flex flex-wrap items-center justify-between gap-2 text-xs">
           <p className="text-sky-900">
             <span className="font-semibold">Cloudflare R2 무료 저장소</span>에 저장됩니다. 무료 한도 과금을 막기 위해{' '}
@@ -1148,7 +1150,7 @@ export function FileExplorer({
                   className="h-4 w-4 rounded border-slate-300 accent-blue-600 cursor-pointer"
                 />
                 <span className="font-medium">원본 화질로 올리기</span>
-                <span className="text-slate-400">(체크 안 하면 사진 자동 압축)</span>
+                <span className="text-slate-400">(기본 자동 압축)</span>
               </label>
               <div className="max-h-24 overflow-y-auto rounded-lg bg-slate-50 border border-slate-200 px-3 py-2 text-[11px] text-slate-600 space-y-0.5">
                 {pendingPhotoFiles.slice(0, 8).map((file, idx) => (
