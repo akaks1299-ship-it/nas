@@ -134,7 +134,7 @@ export function FileExplorer({
   const photoInputRef = useRef<HTMLInputElement | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [category, setCategory] = useState<FileCategory>('all');
-  const [viewMode, setViewMode] = useState<'list' | 'grid'>('grid');
+  const [viewMode, setViewMode] = useState<'list' | 'grid'>('list');
   const [sortField, setSortField] = useState<SortField>('updatedAt');
   const [sortDir, setSortDir] = useState<SortDirection>('desc');
   const [isDraggingOver, setIsDraggingOver] = useState(false);
