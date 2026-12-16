@@ -117,6 +117,7 @@ export function FileExplorer({
   onOpenStorageSetup,
 }: FileExplorerProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const photoInputRef = useRef<HTMLInputElement | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [category, setCategory] = useState<FileCategory>('all');
   const [viewMode, setViewMode] = useState<'list' | 'grid'>('list');
@@ -321,6 +322,21 @@ export function FileExplorer({
         }}
       />
 
+      {/* Hidden Photo Input: 안드로이드에서 갤러리 포토 피커(체크박스 다중 선택)를 바로 엽니다 */}
+      <input
+        ref={photoInputRef}
+        type="file"
+        accept="image/*"
+        multiple
+        className="hidden"
+        onChange={(e) => {
+          if (e.target.files && e.target.files.length > 0) {
+            onUploadFiles(e.target.files, { preserveOriginal });
+            e.target.value = '';
+          }
+        }}
+      />
+
       {/* Drag & Drop Overlay */}
       {isDraggingOver && (
         <div
@@ -375,7 +391,7 @@ export function FileExplorer({
         </div>
 
         {mode !== 'trash' && canEdit && (
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center justify-end gap-2 shrink-0 max-w-full">
             {mode === 'drive' && (
               <>
                 <button
@@ -409,6 +425,14 @@ export function FileExplorer({
             >
               <Upload className="w-3.5 h-3.5" />
               파일 업로드
+            </button>
+            <button
+              type="button"
+              onClick={() => photoInputRef.current?.click()}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-blue-700 bg-blue-50 border border-blue-200 hover:bg-blue-100 rounded-lg transition-colors whitespace-nowrap shrink-0"
+            >
+              <FileImage className="w-3.5 h-3.5" />
+              사진 여러 장
             </button>
           </div>
         )}
