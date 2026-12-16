@@ -161,11 +161,27 @@ export interface ShareLink {
   updatedAt: Timestamp;
 }
 
+export interface UploadOptions {
+  /** true면 사진 자동 압축 없이 원본 화질 그대로 업로드합니다. (기본값 false = 자동 압축) */
+  preserveOriginal?: boolean;
+}
+
 export interface UploadTask {
   id: string;
   fileName: string;
+  /** 실제 업로드된(압축 후) 크기 */
   size: number;
-  status: 'uploading' | 'done' | 'error';
+  /** 자동 압축 전 원본 크기 */
+  originalSize?: number;
+  /** 변환 후 확장자가 바뀐 경우 원본 파일명 */
+  originalName?: string;
+  /** 자동 압축 적용 여부 */
+  compressed?: boolean;
+  /** 예: "3000×2000" */
+  originalDimensions?: string;
+  /** 예: "1920×1280" */
+  finalDimensions?: string;
+  status: 'compressing' | 'uploading' | 'done' | 'error';
   progress: number;
   provider: StorageEngine;
   errorMessage?: string;

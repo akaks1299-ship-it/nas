@@ -28,6 +28,7 @@ import type {
   SortDirection,
   SortField,
   StorageEngine,
+  UploadOptions,
   UploadTask,
   WorkspaceRole,
 } from '../types/nas';
@@ -54,7 +55,7 @@ interface FileExplorerProps {
   storageEngine?: StorageEngine;
   uploadTasks: UploadTask[];
   onClearUploadTasks: () => void;
-  onUploadFiles: (files: FileList | File[]) => void;
+  onUploadFiles: (files: FileList | File[], options?: UploadOptions) => void;
   onCreateFolder: (name: string) => Promise<void>;
   onAddExternalLink: (name: string, url: string, description: string) => Promise<void>;
   onToggleStar: (node: NasNode) => void;
@@ -122,6 +123,8 @@ export function FileExplorer({
   const [sortField, setSortField] = useState<SortField>('updatedAt');
   const [sortDir, setSortDir] = useState<SortDirection>('desc');
   const [isDraggingOver, setIsDraggingOver] = useState(false);
+  // 기본값 OFF = 사진 자동 압축 업로드, 사용자가 직접 체크해야만 원본 화질로 업로드합니다.
+  const [preserveOriginal, setPreserveOriginal] = useState(false);
 
   // Modals
   const [newFolderOpen, setNewFolderOpen] = useState(false);
@@ -222,7 +225,7 @@ export function FileExplorer({
     setIsDraggingOver(false);
     if (!canEdit || mode === 'trash') return;
     if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-      onUploadFiles(e.dataTransfer.files);
+      onUploadFiles(e.dataTransfer.files, { preserveOriginal });
     }
   };
 
@@ -312,7 +315,7 @@ export function FileExplorer({
         className="hidden"
         onChange={(e) => {
           if (e.target.files && e.target.files.length > 0) {
-            onUploadFiles(e.target.files);
+            onUploadFiles(e.target.files, { preserveOriginal });
             e.target.value = '';
           }
         }}
@@ -329,6 +332,7 @@ export function FileExplorer({
             여기에 파일을 놓아 현재 폴더에 업로드하세요
           </p>
           <p className="text-xs text-blue-700 mt-1">
+            {preserveOriginal ? '원본 화질 모드 · ' : '사진 자동 압축 모드 · '}
             {storageEngine === 'r2'
               ? 'Cloudflare R2 무료 저장소로 업로드됩니다 (파일당 최대 5GB · 9GB 안전 상한)'
               : githubConnected
@@ -409,6 +413,28 @@ export function FileExplorer({
           </div>
         )}
       </div>
+
+      {/* Upload Quality Option: 기본은 사진 자동 압축, 체크 시에만 원본 화질 업로드 */}
+      {mode !== 'trash' && canEdit && (
+        <div className="px-6 py-2 bg-white border-b border-slate-200 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-xs">
+          <label className="inline-flex items-center gap-2 cursor-pointer select-none text-slate-800">
+            <input
+              type="checkbox"
+              checked={preserveOriginal}
+              onChange={(e) => setPreserveOriginal(e.target.checked)}
+              aria-label="원본 화질로 올리기"
+              className="h-4 w-4 rounded border-slate-300 accent-blue-600 cursor-pointer"
+            />
+            <span className="font-medium">원본 화질로 올리기</span>
+            <span className="text-slate-400">(선택 시에만 원본 그대로 업로드)</span>
+          </label>
+          <span className={`font-medium ${preserveOriginal ? 'text-amber-700' : 'text-emerald-700'}`}>
+            {preserveOriginal
+              ? '원본 화질로 업로드합니다 (사진 자동 압축 안 함)'
+              : '기본: 사진 자동 압축 (긴 변 최대 1920px · 품질 80%)'}
+          </span>
+        </div>
+      )}
 
       {/* Storage Engine Banner (R2 usage / not yet connected) */}
       {mode === 'drive' && storageEngine === 'r2' && (
@@ -823,13 +849,28 @@ export function FileExplorer({
                       ? '완료'
                       : task.status === 'error'
                         ? '실패'
-                        : '전송 중...'}
+                        : task.status === 'compressing'
+                          ? '압축 중...'
+                          : '전송 중...'}
                   </span>
                 </div>
                 <div className="text-[11px] text-slate-500 mt-0.5 font-mono tabular-nums">
                   {task.provider === 'r2' ? 'R2' : task.provider === 'github' ? 'GitHub' : 'Firebase'} ·{' '}
                   {formatBytes(task.size)}
                 </div>
+                {task.compressed && task.originalSize ? (
+                  <div className="text-[11px] text-emerald-700 mt-0.5 font-mono tabular-nums">
+                    자동 압축 {formatBytes(task.originalSize)} → {formatBytes(task.size)}
+                    {task.originalDimensions && task.finalDimensions
+                      ? ` · ${task.originalDimensions} → ${task.finalDimensions}`
+                      : ''}
+                  </div>
+                ) : null}
+                {task.originalName && task.originalName !== task.fileName ? (
+                  <div className="text-[11px] text-slate-400 mt-0.5 truncate">
+                    원본 파일명: {task.originalName}
+                  </div>
+                ) : null}
                 {task.errorMessage && (
                   <p className="text-[11px] text-red-600 mt-1 leading-snug">{task.errorMessage}</p>
                 )}

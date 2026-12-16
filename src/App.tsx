@@ -17,6 +17,7 @@ import type {
   NavSection,
   ShareLink,
   StorageEngine,
+  UploadOptions,
   UploadTask,
   UserMembershipRef,
   Workspace,
@@ -44,7 +45,8 @@ import {
   updateNasNodeMeta,
   uploadNasFile,
 } from './lib/nasService';
-import { generateSafeId } from './lib/validation';
+import { formatBytes, generateSafeId } from './lib/validation';
+import { compressImageForUpload, isCompressibleImage } from './lib/imageCompression';
 import {
   assertR2Quota,
   isR2StorageConfig,
@@ -324,10 +326,11 @@ function NasWorkspaceApp() {
     if (uid) void updateDefaultWorkspace(uid, wsId);
   };
 
-  const handleUploadFiles = async (fileList: FileList | File[]) => {
+  const handleUploadFiles = async (fileList: FileList | File[], options?: UploadOptions) => {
     if (!user || !activeWorkspaceId) return;
     const files = Array.from(fileList);
     if (files.length === 0) return;
+    const preserveOriginal = Boolean(options?.preserveOriginal);
 
     const targetFolder = activeNav === 'drive' ? currentFolderId : 'root';
     const engine: StorageEngine = isR2StorageConfig(githubConfig)
@@ -336,30 +339,88 @@ function NasWorkspaceApp() {
         ? 'github'
         : 'firebase_inline';
 
-    // 9GB 안전 상한: R2 무료 용량을 넘어 과금되는 일을 막기 위해 업로드 전에 차단합니다.
-    if (engine === 'r2') {
-      const incomingBytes = files.reduce((sum, file) => sum + file.size, 0);
-      try {
-        assertR2Quota(nodes, incomingBytes);
-      } catch (quotaErr) {
-        showToast(quotaErr instanceof Error ? quotaErr.message : 'R2 저장 용량 상한 초과', 'error');
-        return;
-      }
-    }
-
     const newTasks: UploadTask[] = files.map((file) => ({
       id: generateSafeId('up'),
       fileName: file.name,
       size: file.size,
-      status: 'uploading',
-      progress: 30,
+      status: !preserveOriginal && isCompressibleImage(file) ? 'compressing' : 'uploading',
+      progress: 10,
       provider: engine,
     }));
 
     setUploadTasks((prev) => [...newTasks, ...prev].slice(0, 12));
+    const newTaskIds = new Set(newTasks.map((t) => t.id));
+
+    // 1) 원본 화질 옵션이 꾸져 있으면 사진을 먼저 자동 압축합니다.
+    //    9GB 상한 검사와 업로드는 압축된 실제 크기를 기준으로 합니다.
+    const preparedFiles: File[] = [];
+    let compressedCount = 0;
+    let compressedBefore = 0;
+    let compressedAfter = 0;
 
     for (let i = 0; i < files.length; i++) {
-      const file = files[i];
+      const originalFile = files[i];
+      const taskId = newTasks[i].id;
+      let readyFile = originalFile;
+
+      if (!preserveOriginal && isCompressibleImage(originalFile)) {
+        try {
+          const result = await compressImageForUpload(originalFile);
+          readyFile = result.file;
+          if (result.compressed) {
+            compressedCount++;
+            compressedBefore += result.originalSize;
+            compressedAfter += result.file.size;
+            setUploadTasks((prev) =>
+              prev.map((t) =>
+                t.id === taskId
+                  ? {
+                      ...t,
+                      fileName: result.file.name,
+                      originalName: originalFile.name,
+                      originalSize: result.originalSize,
+                      size: result.file.size,
+                      compressed: true,
+                      originalDimensions: `${result.originalWidth}×${result.originalHeight}`,
+                      finalDimensions: `${result.width}×${result.height}`,
+                      status: 'uploading',
+                      progress: 30,
+                    }
+                  : t
+              )
+            );
+          } else {
+            setUploadTasks((prev) =>
+              prev.map((t) => (t.id === taskId ? { ...t, status: 'uploading', progress: 30 } : t))
+            );
+          }
+        } catch (compressErr) {
+          console.warn('Image compression skipped:', originalFile.name, compressErr);
+          setUploadTasks((prev) =>
+            prev.map((t) => (t.id === taskId ? { ...t, status: 'uploading', progress: 30 } : t))
+          );
+        }
+      }
+      preparedFiles.push(readyFile);
+    }
+
+    // 9GB 안전 상한: 압축된 실제 업로드 크기 기준으로 R2 무료 용량을 넘는 업로드를 막습니다.
+    if (engine === 'r2') {
+      const incomingBytes = preparedFiles.reduce((sum, file) => sum + file.size, 0);
+      try {
+        assertR2Quota(nodes, incomingBytes);
+      } catch (quotaErr) {
+        const msg = quotaErr instanceof Error ? quotaErr.message : 'R2 저장 용량 상한 초과';
+        showToast(msg, 'error');
+        setUploadTasks((prev) =>
+          prev.map((t) => (newTaskIds.has(t.id) ? { ...t, status: 'error', errorMessage: msg } : t))
+        );
+        return;
+      }
+    }
+
+    for (let i = 0; i < preparedFiles.length; i++) {
+      const file = preparedFiles[i];
       const taskId = newTasks[i].id;
       try {
         await uploadNasFile(activeWorkspaceId, targetFolder, file, user, githubConfig);
@@ -373,6 +434,12 @@ function NasWorkspaceApp() {
         );
         showToast(msg, 'error');
       }
+    }
+
+    if (compressedCount > 0) {
+      showToast(
+        `사진 ${compressedCount}장을 자동 압축해 업로드했습니다 (${formatBytes(compressedBefore)} → ${formatBytes(compressedAfter)}).`
+      );
     }
   };
 
