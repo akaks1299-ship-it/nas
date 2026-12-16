@@ -134,8 +134,14 @@ async function verifyFirebaseIdToken(token, projectId) {
   if (parts.length !== 3) throw new Error('ID 토큰 형식이 올바르지 않습니다.');
 
   const [rawHeader, rawPayload, rawSignature] = parts;
-  const header = JSON.parse(b64urlToString(rawHeader));
-  const payload = JSON.parse(b64urlToString(rawPayload));
+  let header;
+  let payload;
+  try {
+    header = JSON.parse(b64urlToString(rawHeader));
+    payload = JSON.parse(b64urlToString(rawPayload));
+  } catch {
+    throw new Error('ID 토큰을 해석할 수 없습니다. 다시 로그인해 주세요.');
+  }
 
   if (header.alg !== 'RS256') throw new Error('지원하지 않는 토큰 알고리즘입니다.');
 
