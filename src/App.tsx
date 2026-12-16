@@ -9,7 +9,7 @@ import {
   query,
   where,
 } from 'firebase/firestore';
-import { Loader2, Menu, X } from 'lucide-react';
+import { Loader2, Menu, X, Zap } from 'lucide-react';
 import type {
   ActivityLog,
   GitHubStorageConfig,
@@ -71,6 +71,9 @@ import { SharedLinkModal, ShareLinksView } from './components/ShareLinksView';
 import { Sidebar } from './components/Sidebar';
 import { StorageSettingsView } from './components/StorageSettingsView';
 import { TeamManagementView } from './components/TeamManagementView';
+
+// 검침앱(GUNCHIM)으로 이동하는 링크 (같은 탭 이동)
+const GUNCHIM_URL = 'https://akaks1299-ship-it.github.io/GUNCHIM/';
 
 interface ToastState {
   id: number;
@@ -597,19 +600,26 @@ function NasWorkspaceApp() {
 
       <div className="flex-1 flex flex-col min-w-0 h-screen overflow-hidden">
         {/* Mobile Top Header */}
-        <header className="lg:hidden h-14 px-4 bg-white border-b border-slate-200 flex items-center justify-between shrink-0">
+        <header className="lg:hidden h-14 px-4 bg-white border-b border-slate-200 flex items-center justify-between gap-2 shrink-0">
           <button
             type="button"
             onClick={() => setMobileMenuOpen(true)}
             aria-label="메뉴 열기"
-            className="p-2 -ml-2 text-slate-600 hover:text-slate-900 rounded-md"
+            className="p-2 -ml-2 text-slate-600 hover:text-slate-900 rounded-md shrink-0"
           >
             <Menu className="w-5 h-5" />
           </button>
-          <span className="text-sm font-bold text-slate-900 truncate">
+          <span className="min-w-0 flex-1 text-center text-sm font-bold text-slate-900 truncate">
             경남회관 NAS
           </span>
-          <div className="w-9" />
+          <a
+            href={GUNCHIM_URL}
+            title="검침앱(GUNCHIM)으로 이동"
+            className="shrink-0 flex items-center gap-1 h-8 px-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-extrabold transition-colors"
+          >
+            <Zap className="w-3.5 h-3.5" />
+            검침앱
+          </a>
         </header>
 
         {/* Main Workspace Split (Content + Inspector Drawer) */}

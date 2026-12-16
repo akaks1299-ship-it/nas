@@ -12,6 +12,7 @@ import {
   Trash2,
   Users,
   X,
+  Zap,
 } from 'lucide-react';
 import { useState } from 'react';
 import type { NavSection, StorageEngine, UserMembershipRef, Workspace, WorkspaceRole } from '../types/nas';
@@ -46,6 +47,9 @@ interface SidebarProps {
   mobileOpen: boolean;
   onCloseMobile: () => void;
 }
+
+// 검침앱(GUNCHIM)으로 이동하는 링크 (같은 탭 이동)
+const GUNCHIM_URL = 'https://akaks1299-ship-it.github.io/GUNCHIM/';
 
 export function Sidebar({
   user,
@@ -89,18 +93,28 @@ export function Sidebar({
   const content = (
     <aside className="w-[264px] h-full bg-white border-r border-slate-200 flex flex-col select-none">
       {/* Brand Header */}
-      <div className="h-14 px-5 border-b border-slate-200 flex items-center justify-between shrink-0">
+      <div className="h-14 px-4 border-b border-slate-200 flex items-center justify-between gap-2 shrink-0">
         <span className="text-base font-bold tracking-tight text-slate-900 whitespace-nowrap">
           경남회관 NAS
         </span>
-        <button
-          type="button"
-          onClick={onCloseMobile}
-          aria-label="메뉴 닫기"
-          className="lg:hidden p-1.5 text-slate-500 hover:text-slate-900 rounded-md"
-        >
-          <X className="w-4 h-4" />
-        </button>
+        <div className="flex items-center gap-1 shrink-0">
+          <a
+            href={GUNCHIM_URL}
+            title="검침앱(GUNCHIM)으로 이동"
+            className="flex items-center gap-1 h-7 px-2 rounded-lg bg-blue-50 text-blue-700 hover:bg-blue-100 text-[11px] font-bold transition-colors"
+          >
+            <Zap className="w-3.5 h-3.5" />
+            검침앱
+          </a>
+          <button
+            type="button"
+            onClick={onCloseMobile}
+            aria-label="메뉴 닫기"
+            className="lg:hidden p-1.5 text-slate-500 hover:text-slate-900 rounded-md"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
       </div>
 
       {/* Workspace Switcher */}
