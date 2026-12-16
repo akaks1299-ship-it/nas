@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { ArrowRight, FolderLock, GitBranch, HardDrive, ShieldCheck } from 'lucide-react';
-import { signInWithGooglePopup } from '../lib/firebase';
+import { signInWithGooglePopup, signInWithGoogleRedirect } from '../lib/firebase';
 
 const NAS_HERO_IMAGE = `${import.meta.env.BASE_URL}src/assets/images/nas_server_hardware_1797394317551.jpg`;
 
@@ -124,6 +124,19 @@ export function LoginView() {
                   {error}
                 </p>
               )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  setError(null);
+                  setSigningIn(true);
+                  void signInWithGoogleRedirect();
+                }}
+                disabled={signingIn}
+                className="mt-2 text-xs font-medium text-slate-500 hover:text-slate-800 underline disabled:opacity-60"
+              >
+                팝업이 뜨지 않으면 같은 화면 이동 방식으로 로그인
+              </button>
 
               <p className="text-xs text-slate-500 mt-4">
                 초대 코드를 받으신 팀원도 Google 로그인 후 코드를 입력하면 바로 사내 드라이브에 합류합니다.

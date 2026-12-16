@@ -24,6 +24,11 @@ export async function signInWithGooglePopup() {
   }
 }
 
+/** 팝업을 쓸 수 없는 환경(사내망·웹뷰 등)을 위한 같은 화면 이동 방식 로그인 */
+export async function signInWithGoogleRedirect() {
+  return signInWithRedirect(auth, googleProvider);
+}
+
 /** 리다이렉트 로그인으로 돌아온 경우 결과를 정리합니다. (없으면 조용히 넘어갑니다) */
 export async function completeRedirectSignIn(): Promise<void> {
   try {
