@@ -24,13 +24,31 @@ export async function signInWithGooglePopup() {
   }
 }
 
+const REDIRECT_FLAG = 'teamvault:auth-redirect-pending';
+
 /** 팝업을 쓸 수 없는 환경(사내망·웹뷰 등)을 위한 같은 화면 이동 방식 로그인 */
 export async function signInWithGoogleRedirect() {
+  try {
+    window.localStorage.setItem(REDIRECT_FLAG, '1');
+  } catch {
+    // 저장소를 못 쓰는 브라우저는 그냥 진행합니다.
+  }
   return signInWithRedirect(auth, googleProvider);
 }
 
-/** 리다이렉트 로그인으로 돌아온 경우 결과를 정리합니다. (없으면 조용히 넘어갑니다) */
+/**
+ * 리다이렉트 로그인으로 돌아온 경우에만 결과를 정리합니다.
+ * (리다이렉트를 시작한 적이 없으면 호출하지 않아, 인증 초기화가 붙잡히는 일을 막습니다)
+ */
 export async function completeRedirectSignIn(): Promise<void> {
+  let pending = false;
+  try {
+    pending = window.localStorage.getItem(REDIRECT_FLAG) === '1';
+    if (pending) window.localStorage.removeItem(REDIRECT_FLAG);
+  } catch {
+    return;
+  }
+  if (!pending) return;
   try {
     await getRedirectResult(auth);
   } catch (err) {
