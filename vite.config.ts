@@ -27,9 +27,33 @@ export default defineConfig(() => {
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
           }
+          // Vite entry is app.html so the repository-root index.html can serve
+          // the prebuilt legacy GitHub Pages site. Emit the bundle as dist/index.html.
+          const appHtml = path.join(distDir, 'app.html');
+          const indexHtml = path.join(distDir, 'index.html');
+          if (fs.existsSync(appHtml)) {
+            fs.renameSync(appHtml, indexHtml);
+          }
+        },
+      },
+      {
+        name: 'serve-app-html-in-dev',
+        apply: 'serve',
+        configureServer(server) {
+          server.middlewares.use((req, _res, next) => {
+            if (req.url === '/') {
+              req.url = '/app.html';
+            }
+            next();
+          });
         },
       },
     ],
+    build: {
+      rollupOptions: {
+        input: path.resolve(__dirname, 'app.html'),
+      },
+    },
     // Pre-bundle pre-installed React hook libraries at boot so lazy discovery
     // with HMR disabled cannot split React across mismatched .vite/deps hashes.
     optimizeDeps: {
