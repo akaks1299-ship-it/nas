@@ -1,0 +1,689 @@
+{
+  "entities": {
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Global application administrator grant document.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["userId", "createdAt"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user account profile containing isolated PII (email).",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 254
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "defaultWorkspaceId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "displayName", "email", "photoURL", "defaultWorkspaceId", "createdAt", "updatedAt"]
+    },
+    "UserMembershipRef": {
+      "title": "UserMembershipRef",
+      "description": "Private index of workspaces that a user belongs to.",
+      "type": "object",
+      "properties": {
+        "workspaceId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "workspaceName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "role": {
+          "type": "string",
+          "enum": ["owner", "admin", "editor", "viewer"]
+        },
+        "joinedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["workspaceId", "workspaceName", "role", "joinedAt"]
+    },
+    "Workspace": {
+      "title": "Workspace",
+      "description": "Company NAS workspace container and storage metadata.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "ownerId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "storageMode": {
+          "type": "string",
+          "enum": ["firebase_inline", "github"]
+        },
+        "githubConnected": {
+          "type": "boolean"
+        },
+        "githubRepoLabel": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "totalFiles": {
+          "type": "number"
+        },
+        "totalBytes": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "description",
+        "ownerId",
+        "storageMode",
+        "githubConnected",
+        "githubRepoLabel",
+        "totalFiles",
+        "totalBytes",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "WorkspaceMember": {
+      "title": "WorkspaceMember",
+      "description": "Non-PII team membership and RBAC role inside a NAS workspace.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "workspaceId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "department": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "role": {
+          "type": "string",
+          "enum": ["owner", "admin", "editor", "viewer"]
+        },
+        "inviteCodeUsed": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "joinedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "workspaceId",
+        "displayName",
+        "photoURL",
+        "department",
+        "role",
+        "inviteCodeUsed",
+        "joinedAt",
+        "updatedAt"
+      ]
+    },
+    "WorkspaceInvite": {
+      "title": "WorkspaceInvite",
+      "description": "Reusable invite code to onboard colleagues into a company NAS workspace.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "minLength": 6,
+          "maxLength": 32
+        },
+        "workspaceId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "workspaceName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin", "editor", "viewer"]
+        },
+        "createdBy": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["code", "workspaceId", "workspaceName", "role", "createdBy", "active", "createdAt", "updatedAt"]
+    },
+    "GitHubStorageConfig": {
+      "title": "GitHubStorageConfig",
+      "description": "Connected GitHub repository credentials and path prefix for free file storage.",
+      "type": "object",
+      "properties": {
+        "provider": {
+          "type": "string",
+          "enum": ["github"]
+        },
+        "owner": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "repo": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "branch": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "basePath": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "accessToken": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 300
+        },
+        "repoPrivate": {
+          "type": "boolean"
+        },
+        "repoSizeKb": {
+          "type": "number"
+        },
+        "updatedBy": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "provider",
+        "owner",
+        "repo",
+        "branch",
+        "basePath",
+        "accessToken",
+        "repoPrivate",
+        "repoSizeKb",
+        "updatedBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "NasNode": {
+      "title": "NasNode",
+      "description": "File or folder metadata entry inside a workspace drive.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "workspaceId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "type": {
+          "type": "string",
+          "enum": ["folder", "file"]
+        },
+        "parentId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "mimeType": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "size": {
+          "type": "number"
+        },
+        "storageProvider": {
+          "type": "string",
+          "enum": ["none", "github", "firebase_inline", "external_link"]
+        },
+        "githubPath": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "githubSha": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "githubRepo": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "externalUrl": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "tags": {
+          "type": "array"
+        },
+        "isStarred": {
+          "type": "boolean"
+        },
+        "isTrashed": {
+          "type": "boolean"
+        },
+        "createdBy": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "createdByName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "updatedBy": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "updatedByName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "workspaceId",
+        "name",
+        "type",
+        "parentId",
+        "mimeType",
+        "size",
+        "storageProvider",
+        "githubPath",
+        "githubSha",
+        "githubRepo",
+        "externalUrl",
+        "description",
+        "tags",
+        "isStarred",
+        "isTrashed",
+        "createdBy",
+        "createdByName",
+        "updatedBy",
+        "updatedByName",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "InlineFileBlob": {
+      "title": "InlineFileBlob",
+      "description": "Write-once small file payload stored in Firestore when GitHub is not yet connected.",
+      "type": "object",
+      "properties": {
+        "nodeId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "workspaceId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "mimeType": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "contentBase64": {
+          "type": "string",
+          "maxLength": 750000
+        },
+        "createdBy": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["nodeId", "workspaceId", "mimeType", "contentBase64", "createdBy", "createdAt"]
+    },
+    "FileComment": {
+      "title": "FileComment",
+      "description": "Team comment attached to a NAS file.",
+      "type": "object",
+      "properties": {
+        "nodeId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "workspaceId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "authorId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "authorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "authorPhoto": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "body": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["nodeId", "workspaceId", "authorId", "authorName", "authorPhoto", "body", "createdAt"]
+    },
+    "ActivityLog": {
+      "title": "ActivityLog",
+      "description": "Append-only workspace audit event.",
+      "type": "object",
+      "properties": {
+        "workspaceId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "actorId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "actorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "action": {
+          "type": "string",
+          "enum": ["upload", "create_folder", "rename", "trash", "restore", "delete", "share", "connect_github", "join_team"]
+        },
+        "targetName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "details": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["workspaceId", "actorId", "actorName", "action", "targetName", "details", "createdAt"]
+    },
+    "ShareLink": {
+      "title": "ShareLink",
+      "description": "Shareable download/preview link referencing a workspace file.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "workspaceId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "nodeId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "fileName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "fileSize": {
+          "type": "number"
+        },
+        "mimeType": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "storageProvider": {
+          "type": "string",
+          "enum": ["github", "firebase_inline", "external_link"]
+        },
+        "externalUrl": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "createdBy": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "createdByName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "workspaceId",
+        "nodeId",
+        "fileName",
+        "fileSize",
+        "mimeType",
+        "storageProvider",
+        "externalUrl",
+        "createdBy",
+        "createdByName",
+        "active",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Global application administrator registry."
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user account profile isolating email PII."
+    },
+    "/users/{userId}/memberships/{workspaceId}": {
+      "schema": { "$ref": "#/entities/UserMembershipRef" },
+      "description": "User's private index of joined NAS workspaces."
+    },
+    "/workspaces/{workspaceId}": {
+      "schema": { "$ref": "#/entities/Workspace" },
+      "description": "Company NAS workspace root metadata."
+    },
+    "/workspaces/{workspaceId}/members/{memberId}": {
+      "schema": { "$ref": "#/entities/WorkspaceMember" },
+      "description": "Master RBAC membership table for each workspace."
+    },
+    "/workspaces/{workspaceId}/storageConfig/{configId}": {
+      "schema": { "$ref": "#/entities/GitHubStorageConfig" },
+      "description": "GitHub repository storage credentials per workspace."
+    },
+    "/workspaces/{workspaceId}/nodes/{nodeId}": {
+      "schema": { "$ref": "#/entities/NasNode" },
+      "description": "Hierarchical folders and files inside the workspace NAS."
+    },
+    "/workspaces/{workspaceId}/blobs/{nodeId}": {
+      "schema": { "$ref": "#/entities/InlineFileBlob" },
+      "description": "Write-once small file payload stored in Firestore."
+    },
+    "/workspaces/{workspaceId}/nodes/{nodeId}/comments/{commentId}": {
+      "schema": { "$ref": "#/entities/FileComment" },
+      "description": "Team collaboration comments on NAS files."
+    },
+    "/workspaces/{workspaceId}/activities/{activityId}": {
+      "schema": { "$ref": "#/entities/ActivityLog" },
+      "description": "Append-only workspace activity audit logs."
+    },
+    "/workspaces/{workspaceId}/invites/{inviteCode}": {
+      "schema": { "$ref": "#/entities/WorkspaceInvite" },
+      "description": "Workspace-scoped listable index of active and revoked invite codes."
+    },
+    "/workspaces/{workspaceId}/shares/{shareId}": {
+      "schema": { "$ref": "#/entities/ShareLink" },
+      "description": "Workspace-scoped shareable file links."
+    },
+    "/workspaceInvites/{inviteCode}": {
+      "schema": { "$ref": "#/entities/WorkspaceInvite" },
+      "description": "Direct-lookup invite code registry (get-only, no list)."
+    }
+  }
+}

@@ -1,0 +1,164 @@
+import type { Timestamp } from 'firebase/firestore';
+import type { FileCategory, WorkspaceRole } from '../types/nas';
+
+// Verbatim schema boundaries synchronized with firebase-blueprint.json & firestore.rules
+export const SCHEMA_LIMITS = {
+  ID_PATTERN: /^[a-zA-Z0-9_\-]+$/,
+  ID_MAX: 128,
+  DISPLAY_NAME_MAX: 80,
+  EMAIL_MAX: 254,
+  PHOTO_URL_MAX: 500,
+  WORKSPACE_NAME_MAX: 80,
+  WORKSPACE_DESC_MAX: 300,
+  DEPARTMENT_MAX: 60,
+  NODE_NAME_MAX: 200,
+  MIME_TYPE_MAX: 120,
+  GITHUB_PATH_MAX: 500,
+  GITHUB_SHA_MAX: 100,
+  GITHUB_REPO_MAX: 160,
+  EXTERNAL_URL_MAX: 1000,
+  NODE_DESC_MAX: 500,
+  TAGS_MAX_COUNT: 8,
+  TAG_MAX_LEN: 32,
+  COMMENT_BODY_MAX: 1000,
+  ACTIVITY_TARGET_MAX: 200,
+  ACTIVITY_DETAILS_MAX: 300,
+  INVITE_CODE_MIN: 6,
+  INVITE_CODE_MAX: 32,
+  GITHUB_OWNER_MAX: 100,
+  GITHUB_TOKEN_MAX: 300,
+  INLINE_MAX_RAW_BYTES: 500 * 1024, // 500 KB raw -> ~680 KB base64 (< 750KB rule cap)
+  GITHUB_MAX_RAW_BYTES: 24 * 1024 * 1024, // 24 MB safe ceiling for GitHub Contents API
+} as const;
+
+export function truncate(value: string, maxLength: number): string {
+  const clean = (value || '').trim();
+  return clean.length > maxLength ? clean.slice(0, maxLength) : clean;
+}
+
+export function sanitizeTags(tags: string[]): string[] {
+  return tags
+    .map((t) => truncate(t, SCHEMA_LIMITS.TAG_MAX_LEN))
+    .filter((t) => t.length > 0)
+    .slice(0, SCHEMA_LIMITS.TAGS_MAX_COUNT);
+}
+
+export function isValidSafeId(id: string): boolean {
+  return id.length >= 1 && id.length <= SCHEMA_LIMITS.ID_MAX && SCHEMA_LIMITS.ID_PATTERN.test(id);
+}
+
+export function generateSafeId(prefix: string): string {
+  const randomPart =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID().replace(/-/g, '').slice(0, 16)
+      : Math.random().toString(36).slice(2, 14) + Date.now().toString(36);
+  return `${prefix}_${randomPart}`;
+}
+
+export function generateInviteCode(): string {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let result = 'TV-';
+  for (let i = 0; i < 8; i++) {
+    result += chars.charAt(Math.floor(Math.random() * chars.length));
+  }
+  return result;
+}
+
+export function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  const idx = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
+  const val = bytes / Math.pow(1024, idx);
+  return `${val >= 100 || idx === 0 ? val.toFixed(0) : val.toFixed(1)} ${units[idx]}`;
+}
+
+export function formatTimestamp(ts?: Timestamp | null): string {
+  if (!ts || typeof ts.toDate !== 'function') return '방금 전';
+  const date = ts.toDate();
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  const hh = String(date.getHours()).padStart(2, '0');
+  const mm = String(date.getMinutes()).padStart(2, '0');
+  return `${y}.${m}.${d} ${hh}:${mm}`;
+}
+
+export function getFileCategory(type: 'folder' | 'file', mimeType: string, name: string): FileCategory {
+  if (type === 'folder') return 'folder';
+  const lowerMime = (mimeType || '').toLowerCase();
+  const ext = (name.split('.').pop() || '').toLowerCase();
+
+  if (lowerMime.startsWith('image/') || ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp', 'ico'].includes(ext)) {
+    return 'image';
+  }
+  if (
+    lowerMime.includes('pdf') ||
+    lowerMime.includes('word') ||
+    lowerMime.includes('document') ||
+    lowerMime.includes('spreadsheet') ||
+    lowerMime.includes('presentation') ||
+    ['pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'hwp', 'hwpx', 'txt', 'md', 'csv', 'rtf'].includes(ext)
+  ) {
+    return 'document';
+  }
+  if (
+    lowerMime.includes('javascript') ||
+    lowerMime.includes('json') ||
+    lowerMime.includes('xml') ||
+    lowerMime.includes('html') ||
+    ['ts', 'tsx', 'js', 'jsx', 'json', 'py', 'java', 'go', 'rs', 'sql', 'yml', 'yaml', 'sh', 'css', 'html', 'xml', 'env'].includes(ext)
+  ) {
+    return 'code';
+  }
+  if (
+    lowerMime.includes('zip') ||
+    lowerMime.includes('tar') ||
+    lowerMime.includes('gzip') ||
+    lowerMime.includes('compressed') ||
+    ['zip', 'tar', 'gz', '7z', 'rar', 'dmg', 'pkg'].includes(ext)
+  ) {
+    return 'archive';
+  }
+  return 'other';
+}
+
+export function isTextPreviewable(mimeType: string, name: string): boolean {
+  const lowerMime = (mimeType || '').toLowerCase();
+  const ext = (name.split('.').pop() || '').toLowerCase();
+  return (
+    lowerMime.startsWith('text/') ||
+    lowerMime.includes('json') ||
+    lowerMime.includes('xml') ||
+    lowerMime.includes('javascript') ||
+    ['txt', 'md', 'json', 'csv', 'ts', 'tsx', 'js', 'jsx', 'css', 'html', 'yml', 'yaml', 'xml', 'sql', 'py', 'sh', 'log', 'ini'].includes(ext)
+  );
+}
+
+export function isImagePreviewable(mimeType: string, name: string): boolean {
+  return getFileCategory('file', mimeType, name) === 'image';
+}
+
+export function isPdfPreviewable(mimeType: string, name: string): boolean {
+  return (mimeType || '').toLowerCase().includes('pdf') || name.toLowerCase().endsWith('.pdf');
+}
+
+export function getRoleLabel(role: WorkspaceRole): string {
+  switch (role) {
+    case 'owner':
+      return '소유자';
+    case 'admin':
+      return '관리자';
+    case 'editor':
+      return '편집자';
+    case 'viewer':
+      return '열람자';
+  }
+}
+
+export function canEditWorkspace(role?: WorkspaceRole | null): boolean {
+  return role === 'owner' || role === 'admin' || role === 'editor';
+}
+
+export function canAdminWorkspace(role?: WorkspaceRole | null): boolean {
+  return role === 'owner' || role === 'admin';
+}

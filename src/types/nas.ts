@@ -1,0 +1,170 @@
+import type { Timestamp } from 'firebase/firestore';
+
+export type WorkspaceRole = 'owner' | 'admin' | 'editor' | 'viewer';
+export type StorageMode = 'firebase_inline' | 'github';
+export type NodeType = 'folder' | 'file';
+export type NodeStorageProvider = 'none' | 'github' | 'firebase_inline' | 'external_link';
+export type ActivityAction =
+  | 'upload'
+  | 'create_folder'
+  | 'rename'
+  | 'trash'
+  | 'restore'
+  | 'delete'
+  | 'share'
+  | 'connect_github'
+  | 'join_team';
+
+export type NavSection =
+  | 'drive'
+  | 'recent'
+  | 'starred'
+  | 'shares'
+  | 'trash'
+  | 'team'
+  | 'storage';
+
+export type FileCategory = 'all' | 'folder' | 'document' | 'image' | 'code' | 'archive' | 'other';
+export type SortField = 'name' | 'updatedAt' | 'size';
+export type SortDirection = 'asc' | 'desc';
+
+export interface UserProfile {
+  uid: string;
+  displayName: string;
+  email: string;
+  photoURL: string;
+  defaultWorkspaceId: string;
+  createdAt: Timestamp;
+  updatedAt: Timestamp;
+}
+
+export interface UserMembershipRef {
+  workspaceId: string;
+  workspaceName: string;
+  role: WorkspaceRole;
+  joinedAt: Timestamp;
+}
+
+export interface Workspace {
+  id: string;
+  name: string;
+  description: string;
+  ownerId: string;
+  storageMode: StorageMode;
+  githubConnected: boolean;
+  githubRepoLabel: string;
+  totalFiles: number;
+  totalBytes: number;
+  createdAt: Timestamp;
+  updatedAt: Timestamp;
+}
+
+export interface WorkspaceMember {
+  uid: string;
+  workspaceId: string;
+  displayName: string;
+  photoURL: string;
+  department: string;
+  role: WorkspaceRole;
+  inviteCodeUsed: string;
+  joinedAt: Timestamp;
+  updatedAt: Timestamp;
+}
+
+export interface WorkspaceInvite {
+  code: string;
+  workspaceId: string;
+  workspaceName: string;
+  role: 'admin' | 'editor' | 'viewer';
+  createdBy: string;
+  active: boolean;
+  createdAt: Timestamp;
+  updatedAt: Timestamp;
+}
+
+export interface GitHubStorageConfig {
+  provider: 'github';
+  owner: string;
+  repo: string;
+  branch: string;
+  basePath: string;
+  accessToken: string;
+  repoPrivate: boolean;
+  repoSizeKb: number;
+  updatedBy: string;
+  createdAt: Timestamp;
+  updatedAt: Timestamp;
+}
+
+export interface NasNode {
+  id: string;
+  workspaceId: string;
+  name: string;
+  type: NodeType;
+  parentId: string;
+  mimeType: string;
+  size: number;
+  storageProvider: NodeStorageProvider;
+  githubPath: string;
+  githubSha: string;
+  githubRepo: string;
+  externalUrl: string;
+  description: string;
+  tags: string[];
+  isStarred: boolean;
+  isTrashed: boolean;
+  createdBy: string;
+  createdByName: string;
+  updatedBy: string;
+  updatedByName: string;
+  createdAt: Timestamp;
+  updatedAt: Timestamp;
+}
+
+export interface FileComment {
+  id: string;
+  nodeId: string;
+  workspaceId: string;
+  authorId: string;
+  authorName: string;
+  authorPhoto: string;
+  body: string;
+  createdAt: Timestamp;
+}
+
+export interface ActivityLog {
+  id: string;
+  workspaceId: string;
+  actorId: string;
+  actorName: string;
+  action: ActivityAction;
+  targetName: string;
+  details: string;
+  createdAt: Timestamp;
+}
+
+export interface ShareLink {
+  id: string;
+  workspaceId: string;
+  nodeId: string;
+  fileName: string;
+  fileSize: number;
+  mimeType: string;
+  storageProvider: 'github' | 'firebase_inline' | 'external_link';
+  externalUrl: string;
+  createdBy: string;
+  createdByName: string;
+  active: boolean;
+  createdAt: Timestamp;
+  updatedAt: Timestamp;
+}
+
+export interface UploadTask {
+  id: string;
+  fileName: string;
+  size: number;
+  status: 'uploading' | 'done' | 'error';
+  progress: number;
+  provider: 'github' | 'firebase_inline';
+  errorMessage?: string;
+}

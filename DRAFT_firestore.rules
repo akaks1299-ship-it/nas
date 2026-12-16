@@ -1,0 +1,664 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // 0. Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // Global Security Primitives
+    // =========================================================================
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isAppAdmin() {
+      return isVerified() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        request.auth.token.email == 'akaks1299@gmail.com'
+      );
+    }
+
+    function memberPath(wsId, uid) {
+      return /databases/$(database)/documents/workspaces/$(wsId)/members/$(uid);
+    }
+
+    function isWorkspaceMember(wsId) {
+      return isSignedIn() && exists(memberPath(wsId, request.auth.uid));
+    }
+
+    function workspaceRole(wsId) {
+      return get(memberPath(wsId, request.auth.uid)).data.role;
+    }
+
+    function isWorkspaceAdmin(wsId) {
+      return isVerified() && isWorkspaceMember(wsId) && workspaceRole(wsId) in ['owner', 'admin'];
+    }
+
+    function isWorkspaceEditor(wsId) {
+      return isVerified() && isWorkspaceMember(wsId) && workspaceRole(wsId) in ['owner', 'admin', 'editor'];
+    }
+
+    function isWorkspaceOwner(wsId) {
+      return isVerified() && isWorkspaceMember(wsId) && workspaceRole(wsId) == 'owner';
+    }
+
+    // =========================================================================
+    // Validation Blueprints (Synchronized with firebase-blueprint.json)
+    // =========================================================================
+
+    function isValidAdminRecord(data, userId) {
+      return data.keys().hasAll(['userId', 'createdAt']) &&
+        data.keys().hasOnly(['userId', 'createdAt']) &&
+        isValidId(data.userId) &&
+        data.userId == userId &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'photoURL', 'defaultWorkspaceId', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'displayName', 'email', 'photoURL', 'defaultWorkspaceId', 'createdAt', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.uid == userId &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+        data.email is string && data.email.size() <= 254 &&
+        data.photoURL is string && data.photoURL.size() <= 500 &&
+        data.defaultWorkspaceId is string && data.defaultWorkspaceId.size() <= 128 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidMembershipRef(data, wsId) {
+      return data.keys().hasAll(['workspaceId', 'workspaceName', 'role', 'joinedAt']) &&
+        data.keys().hasOnly(['workspaceId', 'workspaceName', 'role', 'joinedAt']) &&
+        isValidId(data.workspaceId) &&
+        data.workspaceId == wsId &&
+        data.workspaceName is string && data.workspaceName.size() >= 1 && data.workspaceName.size() <= 80 &&
+        data.role in ['owner', 'admin', 'editor', 'viewer'] &&
+        data.joinedAt is timestamp;
+    }
+
+    function isValidWorkspace(data, wsId) {
+      return data.keys().hasAll([
+          'id', 'name', 'description', 'ownerId', 'storageMode',
+          'githubConnected', 'githubRepoLabel', 'totalFiles', 'totalBytes',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'name', 'description', 'ownerId', 'storageMode',
+          'githubConnected', 'githubRepoLabel', 'totalFiles', 'totalBytes',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) && data.id == wsId &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+        data.description is string && data.description.size() <= 300 &&
+        isValidId(data.ownerId) &&
+        data.storageMode in ['firebase_inline', 'github'] &&
+        data.githubConnected is bool &&
+        data.githubRepoLabel is string && data.githubRepoLabel.size() <= 160 &&
+        data.totalFiles is number && data.totalFiles >= 0 &&
+        data.totalBytes is number && data.totalBytes >= 0 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidWorkspaceMember(data, wsId, memberId) {
+      return data.keys().hasAll([
+          'uid', 'workspaceId', 'displayName', 'photoURL',
+          'department', 'role', 'inviteCodeUsed', 'joinedAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'workspaceId', 'displayName', 'photoURL',
+          'department', 'role', 'inviteCodeUsed', 'joinedAt', 'updatedAt'
+        ]) &&
+        isValidId(data.uid) && data.uid == memberId &&
+        isValidId(data.workspaceId) && data.workspaceId == wsId &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+        data.photoURL is string && data.photoURL.size() <= 500 &&
+        data.department is string && data.department.size() <= 60 &&
+        data.role in ['owner', 'admin', 'editor', 'viewer'] &&
+        data.inviteCodeUsed is string && data.inviteCodeUsed.size() <= 64 &&
+        data.joinedAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidWorkspaceInvite(data, inviteCode) {
+      return data.keys().hasAll([
+          'code', 'workspaceId', 'workspaceName', 'role',
+          'createdBy', 'active', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'code', 'workspaceId', 'workspaceName', 'role',
+          'createdBy', 'active', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.code) && data.code == inviteCode &&
+        data.code.size() >= 6 && data.code.size() <= 32 &&
+        isValidId(data.workspaceId) &&
+        data.workspaceName is string && data.workspaceName.size() >= 1 && data.workspaceName.size() <= 80 &&
+        data.role in ['admin', 'editor', 'viewer'] &&
+        isValidId(data.createdBy) &&
+        data.active is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidGitHubStorageConfig(data) {
+      return data.keys().hasAll([
+          'provider', 'owner', 'repo', 'branch', 'basePath',
+          'accessToken', 'repoPrivate', 'repoSizeKb', 'updatedBy',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'provider', 'owner', 'repo', 'branch', 'basePath',
+          'accessToken', 'repoPrivate', 'repoSizeKb', 'updatedBy',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.provider == 'github' &&
+        data.owner is string && data.owner.size() >= 1 && data.owner.size() <= 100 &&
+        data.repo is string && data.repo.size() >= 1 && data.repo.size() <= 100 &&
+        data.branch is string && data.branch.size() >= 1 && data.branch.size() <= 100 &&
+        data.basePath is string && data.basePath.size() <= 120 &&
+        data.accessToken is string && data.accessToken.size() >= 10 && data.accessToken.size() <= 300 &&
+        data.repoPrivate is bool &&
+        data.repoSizeKb is number && data.repoSizeKb >= 0 &&
+        isValidId(data.updatedBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidNasNode(data, wsId, nodeId) {
+      return data.keys().hasAll([
+          'id', 'workspaceId', 'name', 'type', 'parentId', 'mimeType', 'size',
+          'storageProvider', 'githubPath', 'githubSha', 'githubRepo', 'externalUrl',
+          'description', 'tags', 'isStarred', 'isTrashed',
+          'createdBy', 'createdByName', 'updatedBy', 'updatedByName',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'workspaceId', 'name', 'type', 'parentId', 'mimeType', 'size',
+          'storageProvider', 'githubPath', 'githubSha', 'githubRepo', 'externalUrl',
+          'description', 'tags', 'isStarred', 'isTrashed',
+          'createdBy', 'createdByName', 'updatedBy', 'updatedByName',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) && data.id == nodeId &&
+        isValidId(data.workspaceId) && data.workspaceId == wsId &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 200 &&
+        data.type in ['folder', 'file'] &&
+        isValidId(data.parentId) &&
+        data.mimeType is string && data.mimeType.size() <= 120 &&
+        data.size is number && data.size >= 0 &&
+        data.storageProvider in ['none', 'github', 'firebase_inline', 'external_link'] &&
+        data.githubPath is string && data.githubPath.size() <= 500 &&
+        data.githubSha is string && data.githubSha.size() <= 100 &&
+        data.githubRepo is string && data.githubRepo.size() <= 160 &&
+        data.externalUrl is string && data.externalUrl.size() <= 1000 &&
+        data.description is string && data.description.size() <= 500 &&
+        data.tags is list && data.tags.size() <= 8 &&
+        (data.tags.size() == 0 || (data.tags[0] is string && data.tags[0].size() <= 32)) &&
+        data.isStarred is bool &&
+        data.isTrashed is bool &&
+        isValidId(data.createdBy) &&
+        data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 80 &&
+        isValidId(data.updatedBy) &&
+        data.updatedByName is string && data.updatedByName.size() >= 1 && data.updatedByName.size() <= 80 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidInlineFileBlob(data, wsId, nodeId) {
+      return data.keys().hasAll(['nodeId', 'workspaceId', 'mimeType', 'contentBase64', 'createdBy', 'createdAt']) &&
+        data.keys().hasOnly(['nodeId', 'workspaceId', 'mimeType', 'contentBase64', 'createdBy', 'createdAt']) &&
+        isValidId(data.nodeId) && data.nodeId == nodeId &&
+        isValidId(data.workspaceId) && data.workspaceId == wsId &&
+        data.mimeType is string && data.mimeType.size() <= 120 &&
+        data.contentBase64 is string && data.contentBase64.size() <= 750000 &&
+        isValidId(data.createdBy) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidFileComment(data, wsId, nodeId) {
+      return data.keys().hasAll(['nodeId', 'workspaceId', 'authorId', 'authorName', 'authorPhoto', 'body', 'createdAt']) &&
+        data.keys().hasOnly(['nodeId', 'workspaceId', 'authorId', 'authorName', 'authorPhoto', 'body', 'createdAt']) &&
+        isValidId(data.nodeId) && data.nodeId == nodeId &&
+        isValidId(data.workspaceId) && data.workspaceId == wsId &&
+        isValidId(data.authorId) &&
+        data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 80 &&
+        data.authorPhoto is string && data.authorPhoto.size() <= 500 &&
+        data.body is string && data.body.size() >= 1 && data.body.size() <= 1000 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidActivityLog(data, wsId) {
+      return data.keys().hasAll(['workspaceId', 'actorId', 'actorName', 'action', 'targetName', 'details', 'createdAt']) &&
+        data.keys().hasOnly(['workspaceId', 'actorId', 'actorName', 'action', 'targetName', 'details', 'createdAt']) &&
+        isValidId(data.workspaceId) && data.workspaceId == wsId &&
+        isValidId(data.actorId) &&
+        data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 80 &&
+        data.action in ['upload', 'create_folder', 'rename', 'trash', 'restore', 'delete', 'share', 'connect_github', 'join_team'] &&
+        data.targetName is string && data.targetName.size() >= 1 && data.targetName.size() <= 200 &&
+        data.details is string && data.details.size() <= 300 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidShareLink(data, shareId) {
+      return data.keys().hasAll([
+          'id', 'workspaceId', 'nodeId', 'fileName', 'fileSize', 'mimeType',
+          'storageProvider', 'externalUrl', 'createdBy', 'createdByName',
+          'active', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'workspaceId', 'nodeId', 'fileName', 'fileSize', 'mimeType',
+          'storageProvider', 'externalUrl', 'createdBy', 'createdByName',
+          'active', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) && data.id == shareId &&
+        isValidId(data.workspaceId) &&
+        isValidId(data.nodeId) &&
+        data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 200 &&
+        data.fileSize is number && data.fileSize >= 0 &&
+        data.mimeType is string && data.mimeType.size() <= 120 &&
+        data.storageProvider in ['github', 'firebase_inline', 'external_link'] &&
+        data.externalUrl is string && data.externalUrl.size() <= 1000 &&
+        isValidId(data.createdBy) &&
+        data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 80 &&
+        data.active is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // =========================================================================
+    // 1. Admins Collection
+    // =========================================================================
+
+    match /admins/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAppAdmin());
+      allow list: if false;
+      allow create: if isAppAdmin() && isValidId(userId) && isValidAdminRecord(incoming(), userId) && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isAppAdmin() && isValidId(userId);
+    }
+
+    // =========================================================================
+    // 2. Users Collection (Strict PII Isolation) & Private Memberships Index
+    // =========================================================================
+
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAppAdmin());
+      allow list: if false;
+      allow create: if isVerified() && isValidId(userId) && isOwner(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(userId) && isValidUserProfile(incoming(), userId) && (
+        isAppAdmin() || (
+          isOwner(userId) &&
+          incoming().uid == existing().uid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'photoURL', 'defaultWorkspaceId', 'updatedAt'])
+        )
+      );
+      allow delete: if isAppAdmin() && isValidId(userId);
+
+      match /memberships/{workspaceId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(workspaceId) && (isOwner(userId) || isAppAdmin());
+        allow list: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAppAdmin());
+        allow create: if isVerified() && isValidId(userId) && isValidId(workspaceId) && isOwner(userId) &&
+          isValidMembershipRef(incoming(), workspaceId) &&
+          incoming().joinedAt == request.time &&
+          existsAfter(memberPath(workspaceId, userId));
+        allow update: if isVerified() && isValidId(userId) && isValidId(workspaceId) &&
+          isValidMembershipRef(incoming(), workspaceId) && (
+            isAppAdmin() || (
+              isOwner(userId) &&
+              incoming().workspaceId == existing().workspaceId &&
+              incoming().joinedAt == existing().joinedAt &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['workspaceName', 'role'])
+            )
+          );
+        allow delete: if isVerified() && isValidId(userId) && isValidId(workspaceId) && (isOwner(userId) || isAppAdmin());
+      }
+    }
+
+    // =========================================================================
+    // 3. Workspaces & Nested Master-Gated Subcollections
+    // =========================================================================
+
+    match /workspaces/{workspaceId} {
+      allow get: if isSignedIn() && isValidId(workspaceId) && (isWorkspaceMember(workspaceId) || isAppAdmin());
+      allow list: if isSignedIn() && (existing().ownerId == request.auth.uid || isAppAdmin());
+      allow create: if isVerified() && isValidId(workspaceId) &&
+        isValidWorkspace(incoming(), workspaceId) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        existsAfter(memberPath(workspaceId, request.auth.uid));
+      allow update: if isVerified() && isValidId(workspaceId) &&
+        isValidWorkspace(incoming(), workspaceId) &&
+        incoming().id == existing().id &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAppAdmin() ||
+          // Action: Admin updates workspace metadata & storage mode
+          (isWorkspaceAdmin(workspaceId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'description', 'storageMode', 'githubConnected', 'githubRepoLabel', 'updatedAt'
+            ])) ||
+          // Action: Editor updates workspace file/byte counters
+          (isWorkspaceEditor(workspaceId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['totalFiles', 'totalBytes', 'updatedAt']))
+        );
+      allow delete: if isVerified() && isValidId(workspaceId) && (isWorkspaceOwner(workspaceId) || isAppAdmin());
+
+      // 3a. Workspace Members (Master RBAC Source of Truth — No PII)
+      match /members/{memberId} {
+        allow get: if isSignedIn() && isValidId(workspaceId) && isValidId(memberId) &&
+          (isWorkspaceMember(workspaceId) || isAppAdmin());
+        allow list: if isSignedIn() && isValidId(workspaceId) &&
+          (isWorkspaceMember(workspaceId) || isAppAdmin()) &&
+          existing().workspaceId == workspaceId;
+        allow create: if isVerified() && isValidId(workspaceId) && isValidId(memberId) &&
+          isValidWorkspaceMember(incoming(), workspaceId, memberId) &&
+          incoming().joinedAt == request.time &&
+          incoming().updatedAt == request.time && (
+            // Branch A: Workspace creator bootstrapping owner membership atomically
+            (memberId == request.auth.uid &&
+              incoming().role == 'owner' &&
+              getAfter(/databases/$(database)/documents/workspaces/$(workspaceId)).data.ownerId == request.auth.uid) ||
+            // Branch B: Colleague joining via a valid active invite code (role strictly locked to invite)
+            (memberId == request.auth.uid &&
+              incoming().role != 'owner' &&
+              isValidId(incoming().inviteCodeUsed) &&
+              exists(/databases/$(database)/documents/workspaceInvites/$(incoming().inviteCodeUsed)) &&
+              get(/databases/$(database)/documents/workspaceInvites/$(incoming().inviteCodeUsed)).data.workspaceId == workspaceId &&
+              get(/databases/$(database)/documents/workspaceInvites/$(incoming().inviteCodeUsed)).data.active == true &&
+              incoming().role == get(/databases/$(database)/documents/workspaceInvites/$(incoming().inviteCodeUsed)).data.role)
+          );
+        allow update: if isVerified() && isValidId(workspaceId) && isValidId(memberId) &&
+          isValidWorkspaceMember(incoming(), workspaceId, memberId) &&
+          incoming().uid == existing().uid &&
+          incoming().workspaceId == existing().workspaceId &&
+          incoming().joinedAt == existing().joinedAt &&
+          incoming().inviteCodeUsed == existing().inviteCodeUsed &&
+          incoming().updatedAt == request.time && (
+            isAppAdmin() ||
+            // Action: Workspace Admin updates member role/department (cannot assign or revoke owner)
+            (isWorkspaceAdmin(workspaceId) &&
+              existing().role != 'owner' &&
+              incoming().role != 'owner' &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['role', 'department', 'updatedAt'])) ||
+            // Action: Member updates own non-RBAC profile attributes
+            (memberId == request.auth.uid &&
+              isWorkspaceMember(workspaceId) &&
+              incoming().role == existing().role &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'department', 'updatedAt']))
+          );
+        allow delete: if isVerified() && isValidId(workspaceId) && isValidId(memberId) && (
+          isAppAdmin() ||
+          (isWorkspaceAdmin(workspaceId) && existing().role != 'owner') ||
+          (memberId == request.auth.uid && isWorkspaceMember(workspaceId) && existing().role != 'owner')
+        );
+      }
+
+      // 3b. GitHub Storage Configuration (Admin-Writable, Member-Readable for API operations)
+      match /storageConfig/{configId} {
+        allow get: if isSignedIn() && isValidId(workspaceId) && configId == 'github' &&
+          (isWorkspaceMember(workspaceId) || isAppAdmin());
+        allow list: if false;
+        allow create: if isVerified() && isValidId(workspaceId) && configId == 'github' &&
+          isValidGitHubStorageConfig(incoming()) &&
+          incoming().updatedBy == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          (isWorkspaceAdmin(workspaceId) || isAppAdmin());
+        allow update: if isVerified() && isValidId(workspaceId) && configId == 'github' &&
+          isValidGitHubStorageConfig(incoming()) &&
+          incoming().updatedBy == request.auth.uid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time && (
+            isAppAdmin() ||
+            (isWorkspaceAdmin(workspaceId) &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'owner', 'repo', 'branch', 'basePath', 'accessToken',
+                'repoPrivate', 'repoSizeKb', 'updatedBy', 'updatedAt'
+              ]))
+          );
+        allow delete: if isVerified() && isValidId(workspaceId) && configId == 'github' &&
+          (isWorkspaceAdmin(workspaceId) || isAppAdmin());
+      }
+
+      // 3c. NAS Nodes (Folders & Files Metadata)
+      match /nodes/{nodeId} {
+        allow get: if isSignedIn() && isValidId(workspaceId) && isValidId(nodeId) &&
+          (isWorkspaceMember(workspaceId) || isAppAdmin());
+        allow list: if isSignedIn() && isValidId(workspaceId) &&
+          (isWorkspaceMember(workspaceId) || isAppAdmin()) &&
+          existing().workspaceId == workspaceId;
+        allow create: if isVerified() && isValidId(workspaceId) && isValidId(nodeId) &&
+          isValidNasNode(incoming(), workspaceId, nodeId) &&
+          incoming().createdBy == request.auth.uid &&
+          incoming().updatedBy == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          (isWorkspaceEditor(workspaceId) || isAppAdmin());
+        allow update: if isVerified() && isValidId(workspaceId) && isValidId(nodeId) &&
+          isValidNasNode(incoming(), workspaceId, nodeId) &&
+          incoming().id == existing().id &&
+          incoming().workspaceId == existing().workspaceId &&
+          incoming().type == existing().type &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().createdByName == existing().createdByName &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedBy == request.auth.uid &&
+          incoming().updatedAt == request.time && (
+            isAppAdmin() ||
+            // Action: Rename, move folder, or edit description/tags
+            (isWorkspaceEditor(workspaceId) &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'name', 'parentId', 'description', 'tags', 'updatedBy', 'updatedByName', 'updatedAt'
+              ])) ||
+            // Action: Toggle favorite star
+            (isWorkspaceEditor(workspaceId) &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'isStarred', 'updatedBy', 'updatedByName', 'updatedAt'
+              ])) ||
+            // Action: Soft trash or restore
+            (isWorkspaceEditor(workspaceId) &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'isTrashed', 'updatedBy', 'updatedByName', 'updatedAt'
+              ])) ||
+            // Action: Migrate inline file to GitHub storage
+            (isWorkspaceEditor(workspaceId) &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'storageProvider', 'githubPath', 'githubSha', 'githubRepo', 'updatedBy', 'updatedByName', 'updatedAt'
+              ]))
+          );
+        allow delete: if isVerified() && isValidId(workspaceId) && isValidId(nodeId) && (
+          isAppAdmin() ||
+          isWorkspaceAdmin(workspaceId) ||
+          (isWorkspaceEditor(workspaceId) && existing().createdBy == request.auth.uid)
+        );
+
+        // 3c-i. File Comments
+        match /comments/{commentId} {
+          allow get: if isSignedIn() && isValidId(workspaceId) && isValidId(nodeId) && isValidId(commentId) &&
+            (isWorkspaceMember(workspaceId) || isAppAdmin());
+          allow list: if isSignedIn() && isValidId(workspaceId) && isValidId(nodeId) &&
+            (isWorkspaceMember(workspaceId) || isAppAdmin()) &&
+            existing().workspaceId == workspaceId;
+          allow create: if isVerified() && isValidId(workspaceId) && isValidId(nodeId) && isValidId(commentId) &&
+            isValidFileComment(incoming(), workspaceId, nodeId) &&
+            incoming().authorId == request.auth.uid &&
+            incoming().createdAt == request.time &&
+            exists(/databases/$(database)/documents/workspaces/$(workspaceId)/nodes/$(nodeId)) &&
+            (isWorkspaceMember(workspaceId) || isAppAdmin());
+          allow update: if false;
+          allow delete: if isVerified() && isValidId(workspaceId) && isValidId(nodeId) && isValidId(commentId) && (
+            isAppAdmin() ||
+            isWorkspaceAdmin(workspaceId) ||
+            (isWorkspaceMember(workspaceId) && existing().authorId == request.auth.uid)
+          );
+        }
+      }
+
+      // 3d. Write-Once Inline File Blobs (Small files before GitHub setup)
+      match /blobs/{nodeId} {
+        allow get: if isSignedIn() && isValidId(workspaceId) && isValidId(nodeId) &&
+          (isWorkspaceMember(workspaceId) || isAppAdmin());
+        allow list: if false;
+        allow create: if isVerified() && isValidId(workspaceId) && isValidId(nodeId) &&
+          isValidInlineFileBlob(incoming(), workspaceId, nodeId) &&
+          incoming().createdBy == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          existsAfter(/databases/$(database)/documents/workspaces/$(workspaceId)/nodes/$(nodeId)) &&
+          (isWorkspaceEditor(workspaceId) || isAppAdmin());
+        allow update: if false;
+        allow delete: if isVerified() && isValidId(workspaceId) && isValidId(nodeId) && (
+          isAppAdmin() ||
+          isWorkspaceAdmin(workspaceId) ||
+          (isWorkspaceEditor(workspaceId) && existing().createdBy == request.auth.uid)
+        );
+      }
+
+      // 3e. Append-Only Activity Audit Log
+      match /activities/{activityId} {
+        allow get: if isSignedIn() && isValidId(workspaceId) && isValidId(activityId) &&
+          (isWorkspaceMember(workspaceId) || isAppAdmin());
+        allow list: if isSignedIn() && isValidId(workspaceId) &&
+          (isWorkspaceMember(workspaceId) || isAppAdmin()) &&
+          existing().workspaceId == workspaceId;
+        allow create: if isVerified() && isValidId(workspaceId) && isValidId(activityId) &&
+          isValidActivityLog(incoming(), workspaceId) &&
+          incoming().actorId == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          (isWorkspaceMember(workspaceId) || isAppAdmin());
+        allow update: if false;
+        allow delete: if false;
+      }
+
+      // 3f. Workspace-Scoped Invite Codes List
+      match /invites/{inviteCode} {
+        allow get: if isVerified() && isValidId(workspaceId) && isValidId(inviteCode) &&
+          (isWorkspaceAdmin(workspaceId) || isAppAdmin());
+        allow list: if isVerified() && isValidId(workspaceId) &&
+          (isWorkspaceAdmin(workspaceId) || isAppAdmin()) &&
+          existing().workspaceId == workspaceId;
+        allow create: if isVerified() && isValidId(workspaceId) && isValidId(inviteCode) &&
+          isValidWorkspaceInvite(incoming(), inviteCode) &&
+          incoming().workspaceId == workspaceId &&
+          incoming().createdBy == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          existsAfter(/databases/$(database)/documents/workspaceInvites/$(inviteCode)) &&
+          (isWorkspaceAdmin(workspaceId) || isAppAdmin());
+        allow update: if isVerified() && isValidId(workspaceId) && isValidId(inviteCode) &&
+          isValidWorkspaceInvite(incoming(), inviteCode) &&
+          incoming().code == existing().code &&
+          incoming().workspaceId == existing().workspaceId &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time && (
+            isAppAdmin() ||
+            (isWorkspaceAdmin(workspaceId) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['active', 'updatedAt']))
+          );
+        allow delete: if isVerified() && isValidId(workspaceId) && isValidId(inviteCode) &&
+          (isWorkspaceAdmin(workspaceId) || isAppAdmin());
+      }
+
+      // 3g. Workspace-Scoped Share Links
+      match /shares/{shareId} {
+        allow get: if isSignedIn() && isValidId(workspaceId) && isValidId(shareId) && (
+          existing().active == true ||
+          isWorkspaceMember(workspaceId) ||
+          isAppAdmin()
+        );
+        allow list: if isSignedIn() && isValidId(workspaceId) &&
+          (isWorkspaceMember(workspaceId) || isAppAdmin()) &&
+          existing().workspaceId == workspaceId;
+        allow create: if isVerified() && isValidId(workspaceId) && isValidId(shareId) &&
+          isValidShareLink(incoming(), shareId) &&
+          incoming().workspaceId == workspaceId &&
+          incoming().createdBy == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/workspaces/$(workspaceId)/nodes/$(incoming().nodeId)) &&
+          (isWorkspaceEditor(workspaceId) || isAppAdmin());
+        allow update: if isVerified() && isValidId(workspaceId) && isValidId(shareId) &&
+          isValidShareLink(incoming(), shareId) &&
+          incoming().id == existing().id &&
+          incoming().workspaceId == existing().workspaceId &&
+          incoming().nodeId == existing().nodeId &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time && (
+            isAppAdmin() ||
+            ((isWorkspaceAdmin(workspaceId) ||
+              (isWorkspaceEditor(workspaceId) && existing().createdBy == request.auth.uid)) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['active', 'updatedAt']))
+          );
+        allow delete: if isVerified() && isValidId(workspaceId) && isValidId(shareId) && (
+          isAppAdmin() ||
+          isWorkspaceAdmin(workspaceId) ||
+          (isWorkspaceEditor(workspaceId) && existing().createdBy == request.auth.uid)
+        );
+      }
+    }
+
+    // =========================================================================
+    // 4. Direct-Lookup Workspace Invites (Get-Only, Anti-Scraping)
+    // =========================================================================
+
+    match /workspaceInvites/{inviteCode} {
+      allow get: if isVerified() && isValidId(inviteCode);
+      allow list: if false;
+      allow create: if isVerified() && isValidId(inviteCode) &&
+        isValidWorkspaceInvite(incoming(), inviteCode) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/workspaces/$(incoming().workspaceId)) &&
+        existsAfter(/databases/$(database)/documents/workspaces/$(incoming().workspaceId)/invites/$(inviteCode)) &&
+        (isWorkspaceAdmin(incoming().workspaceId) || isAppAdmin());
+      allow update: if isVerified() && isValidId(inviteCode) &&
+        isValidWorkspaceInvite(incoming(), inviteCode) &&
+        incoming().code == existing().code &&
+        incoming().workspaceId == existing().workspaceId &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAppAdmin() ||
+          (isWorkspaceAdmin(existing().workspaceId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['active', 'updatedAt']))
+        );
+      allow delete: if isVerified() && isValidId(inviteCode) &&
+        (isWorkspaceAdmin(existing().workspaceId) || isAppAdmin());
+    }
+  }
+}

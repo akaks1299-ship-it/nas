@@ -1,0 +1,981 @@
+import React, { useMemo, useRef, useState } from 'react';
+import {
+  ArrowUpDown,
+  ChevronRight,
+  Download,
+  ExternalLink,
+  FileArchive,
+  FileCode,
+  FileImage,
+  FileText,
+  Folder,
+  FolderPlus,
+  LayoutGrid,
+  Link2,
+  List,
+  Pencil,
+  RotateCcw,
+  Search,
+  Star,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
+import type {
+  FileCategory,
+  NasNode,
+  NavSection,
+  SortDirection,
+  SortField,
+  UploadTask,
+  WorkspaceRole,
+} from '../types/nas';
+import {
+  canAdminWorkspace,
+  canEditWorkspace,
+  formatBytes,
+  formatTimestamp,
+  getFileCategory,
+  SCHEMA_LIMITS,
+} from '../lib/validation';
+
+interface FileExplorerProps {
+  mode: Extract<NavSection, 'drive' | 'recent' | 'starred' | 'trash'>;
+  nodes: NasNode[];
+  loading: boolean;
+  currentFolderId: string;
+  onChangeFolder: (folderId: string) => void;
+  selectedNodeId: string | null;
+  onSelectNode: (node: NasNode) => void;
+  currentRole: WorkspaceRole | null;
+  currentUserId: string;
+  githubConnected: boolean;
+  uploadTasks: UploadTask[];
+  onClearUploadTasks: () => void;
+  onUploadFiles: (files: FileList | File[]) => void;
+  onCreateFolder: (name: string) => Promise<void>;
+  onAddExternalLink: (name: string, url: string, description: string) => Promise<void>;
+  onToggleStar: (node: NasNode) => void;
+  onTrashOrRestore: (node: NasNode, toTrash: boolean) => void;
+  onPermanentDelete: (node: NasNode) => void;
+  onRenameOrMove: (node: NasNode, newName: string, newParentId: string) => Promise<void>;
+  onDownloadNode: (node: NasNode) => void;
+  onOpenStorageSetup: () => void;
+}
+
+const CATEGORY_TABS: { id: FileCategory; label: string }[] = [
+  { id: 'all', label: '전체' },
+  { id: 'folder', label: '폴더' },
+  { id: 'document', label: '문서' },
+  { id: 'image', label: '이미지' },
+  { id: 'code', label: '코드' },
+  { id: 'archive', label: '압축' },
+];
+
+export function NodeIcon({ node, className = 'w-4 h-4' }: { node: NasNode; className?: string }) {
+  if (node.type === 'folder') return <Folder className={`${className} text-blue-600`} />;
+  if (node.storageProvider === 'external_link')
+    return <ExternalLink className={`${className} text-slate-600`} />;
+  const cat = getFileCategory(node.type, node.mimeType, node.name);
+  switch (cat) {
+    case 'image':
+      return <FileImage className={`${className} text-emerald-600`} />;
+    case 'code':
+      return <FileCode className={`${className} text-amber-600`} />;
+    case 'archive':
+      return <FileArchive className={`${className} text-slate-600`} />;
+    default:
+      return <FileText className={`${className} text-slate-600`} />;
+  }
+}
+
+export function FileExplorer({
+  mode,
+  nodes,
+  loading,
+  currentFolderId,
+  onChangeFolder,
+  selectedNodeId,
+  onSelectNode,
+  currentRole,
+  currentUserId,
+  githubConnected,
+  uploadTasks,
+  onClearUploadTasks,
+  onUploadFiles,
+  onCreateFolder,
+  onAddExternalLink,
+  onToggleStar,
+  onTrashOrRestore,
+  onPermanentDelete,
+  onRenameOrMove,
+  onDownloadNode,
+  onOpenStorageSetup,
+}: FileExplorerProps) {
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [category, setCategory] = useState<FileCategory>('all');
+  const [viewMode, setViewMode] = useState<'list' | 'grid'>('list');
+  const [sortField, setSortField] = useState<SortField>('updatedAt');
+  const [sortDir, setSortDir] = useState<SortDirection>('desc');
+  const [isDraggingOver, setIsDraggingOver] = useState(false);
+
+  // Modals
+  const [newFolderOpen, setNewFolderOpen] = useState(false);
+  const [newFolderName, setNewFolderName] = useState('');
+  const [linkModalOpen, setLinkModalOpen] = useState(false);
+  const [linkName, setLinkName] = useState('');
+  const [linkUrl, setLinkUrl] = useState('');
+  const [linkDesc, setLinkDesc] = useState('');
+  const [editNode, setEditNode] = useState<NasNode | null>(null);
+  const [editName, setEditName] = useState('');
+  const [editParentId, setEditParentId] = useState('root');
+  const [modalBusy, setModalBusy] = useState(false);
+  const [modalError, setModalError] = useState<string | null>(null);
+
+  const canEdit = canEditWorkspace(currentRole);
+  const isAdmin = canAdminWorkspace(currentRole);
+
+  // Build folder breadcrumb chain
+  const breadcrumbs = useMemo(() => {
+    const chain: { id: string; name: string }[] = [];
+    if (mode !== 'drive') return chain;
+    const map = new Map(nodes.map((n) => [n.id, n]));
+    let cursor = currentFolderId;
+    const seen = new Set<string>();
+    while (cursor && cursor !== 'root' && !seen.has(cursor)) {
+      seen.add(cursor);
+      const item = map.get(cursor);
+      if (!item) break;
+      chain.unshift({ id: item.id, name: item.name });
+      cursor = item.parentId;
+    }
+    return chain;
+  }, [mode, nodes, currentFolderId]);
+
+  const allFolders = useMemo(
+    () => nodes.filter((n) => n.type === 'folder' && !n.isTrashed),
+    [nodes]
+  );
+
+  // Filter & sort visible items
+  const visibleNodes = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+
+    let list = nodes.filter((n) => {
+      if (mode === 'trash') return n.isTrashed;
+      if (n.isTrashed) return false;
+      if (mode === 'starred') return n.isStarred;
+      if (mode === 'recent') return n.type === 'file';
+      // drive mode: if searching, search across all folders; else show current folder
+      if (q) return true;
+      return n.parentId === currentFolderId;
+    });
+
+    if (q) {
+      list = list.filter(
+        (n) =>
+          n.name.toLowerCase().includes(q) ||
+          n.createdByName.toLowerCase().includes(q) ||
+          n.description.toLowerCase().includes(q) ||
+          n.tags.some((t) => t.toLowerCase().includes(q))
+      );
+    }
+
+    if (category !== 'all') {
+      list = list.filter((n) => getFileCategory(n.type, n.mimeType, n.name) === category);
+    }
+
+    return [...list].sort((a, b) => {
+      // Keep folders first in drive view unless sorting by size
+      if (mode === 'drive' && a.type !== b.type) {
+        return a.type === 'folder' ? -1 : 1;
+      }
+      let cmp = 0;
+      if (sortField === 'name') {
+        cmp = a.name.localeCompare(b.name, 'ko');
+      } else if (sortField === 'size') {
+        cmp = a.size - b.size;
+      } else {
+        const ta = a.updatedAt?.toMillis?.() ?? 0;
+        const tb = b.updatedAt?.toMillis?.() ?? 0;
+        cmp = ta - tb;
+      }
+      return sortDir === 'asc' ? cmp : -cmp;
+    });
+  }, [nodes, mode, currentFolderId, searchQuery, category, sortField, sortDir]);
+
+  const toggleSort = (field: SortField) => {
+    if (sortField === field) {
+      setSortDir((prev) => (prev === 'asc' ? 'desc' : 'asc'));
+    } else {
+      setSortField(field);
+      setSortDir(field === 'name' ? 'asc' : 'desc');
+    }
+  };
+
+  const handleDrop = (e: React.DragEvent) => {
+    e.preventDefault();
+    setIsDraggingOver(false);
+    if (!canEdit || mode === 'trash') return;
+    if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+      onUploadFiles(e.dataTransfer.files);
+    }
+  };
+
+  const submitNewFolder = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newFolderName.trim()) return;
+    setModalBusy(true);
+    setModalError(null);
+    try {
+      await onCreateFolder(newFolderName.trim());
+      setNewFolderName('');
+      setNewFolderOpen(false);
+    } catch (err) {
+      setModalError(err instanceof Error ? err.message : '폴더 생성 실패');
+    } finally {
+      setModalBusy(false);
+    }
+  };
+
+  const submitExternalLink = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setModalBusy(true);
+    setModalError(null);
+    try {
+      await onAddExternalLink(linkName.trim(), linkUrl.trim(), linkDesc.trim());
+      setLinkName('');
+      setLinkUrl('');
+      setLinkDesc('');
+      setLinkModalOpen(false);
+    } catch (err) {
+      setModalError(err instanceof Error ? err.message : '외부 링크 등록 실패');
+    } finally {
+      setModalBusy(false);
+    }
+  };
+
+  const submitEditNode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editNode || !editName.trim()) return;
+    setModalBusy(true);
+    setModalError(null);
+    try {
+      await onRenameOrMove(editNode, editName.trim(), editParentId);
+      setEditNode(null);
+    } catch (err) {
+      setModalError(err instanceof Error ? err.message : '항목 수정 실패');
+    } finally {
+      setModalBusy(false);
+    }
+  };
+
+  const viewTitle =
+    mode === 'drive'
+      ? '전체 파일'
+      : mode === 'recent'
+        ? '최근 파일'
+        : mode === 'starred'
+          ? '중요 파일'
+          : '휴지통';
+
+  const providerLabel = (node: NasNode) => {
+    if (node.type === 'folder') return '폴더';
+    if (node.storageProvider === 'github') return 'GitHub';
+    if (node.storageProvider === 'firebase_inline') return 'Firebase';
+    return '외부 링크';
+  };
+
+  return (
+    <div
+      className="flex-1 flex flex-col min-w-0 relative"
+      onDragOver={(e) => {
+        if (!canEdit || mode === 'trash') return;
+        e.preventDefault();
+        setIsDraggingOver(true);
+      }}
+      onDragLeave={(e) => {
+        if (e.currentTarget === e.target) setIsDraggingOver(false);
+      }}
+      onDrop={handleDrop}
+    >
+      {/* Hidden File Input */}
+      <input
+        ref={fileInputRef}
+        type="file"
+        multiple
+        className="hidden"
+        onChange={(e) => {
+          if (e.target.files && e.target.files.length > 0) {
+            onUploadFiles(e.target.files);
+            e.target.value = '';
+          }
+        }}
+      />
+
+      {/* Drag & Drop Overlay */}
+      {isDraggingOver && (
+        <div
+          onDragLeave={() => setIsDraggingOver(false)}
+          className="absolute inset-3 z-30 rounded-xl border-2 border-dashed border-blue-500 bg-blue-50/90 flex flex-col items-center justify-center pointer-events-none"
+        >
+          <Upload className="w-8 h-8 text-blue-600 mb-2" />
+          <p className="text-sm font-semibold text-blue-900">
+            여기에 파일을 놓아 현재 폴더에 업로드하세요
+          </p>
+          <p className="text-xs text-blue-700 mt-1">
+            {githubConnected
+              ? '연결된 GitHub 저장소에 파일당 최대 24MB까지 업로드됩니다'
+              : 'Firebase 빠른 저장소 모드 (파일당 최대 500KB)'}
+          </p>
+        </div>
+      )}
+
+      {/* Action & Breadcrumb Header */}
+      <div className="px-6 py-4 bg-white border-b border-slate-200 flex flex-wrap items-center justify-between gap-4">
+        <div className="flex items-center gap-1.5 min-w-0 text-sm">
+          <button
+            type="button"
+            onClick={() => mode === 'drive' && onChangeFolder('root')}
+            className={`font-semibold whitespace-nowrap ${
+              mode === 'drive' && currentFolderId !== 'root'
+                ? 'text-slate-500 hover:text-slate-900'
+                : 'text-slate-900'
+            }`}
+          >
+            {viewTitle}
+          </button>
+          {breadcrumbs.map((crumb, idx) => (
+            <React.Fragment key={crumb.id}>
+              <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+              <button
+                type="button"
+                onClick={() => onChangeFolder(crumb.id)}
+                className={`truncate max-w-[180px] ${
+                  idx === breadcrumbs.length - 1
+                    ? 'font-semibold text-slate-900'
+                    : 'text-slate-500 hover:text-slate-900'
+                }`}
+              >
+                {crumb.name}
+              </button>
+            </React.Fragment>
+          ))}
+        </div>
+
+        {mode !== 'trash' && canEdit && (
+          <div className="flex items-center gap-2 shrink-0">
+            {mode === 'drive' && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setModalError(null);
+                    setNewFolderOpen(true);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                >
+                  <FolderPlus className="w-3.5 h-3.5" />
+                  새 폴더
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setModalError(null);
+                    setLinkModalOpen(true);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                >
+                  <Link2 className="w-3.5 h-3.5" />
+                  외부 링크
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors whitespace-nowrap shrink-0"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              파일 업로드
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* GitHub Quick Prompt Banner (only when not yet connected and in drive mode) */}
+      {mode === 'drive' && !githubConnected && (
+        <div className="px-6 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <p className="text-slate-600">
+            현재 <span className="font-medium text-slate-900">Firebase 빠른 저장 모드</span>(파일당 500KB 이하)로 동작 중입니다. 무료 GitHub 비공개 리포지토리를 연동하면 파일당 최대 24MB까지 저장할 수 있습니다.
+          </p>
+          <button
+            type="button"
+            onClick={onOpenStorageSetup}
+            className="font-medium text-blue-600 hover:text-blue-700 whitespace-nowrap shrink-0"
+          >
+            GitHub 저장소 연동하기 →
+          </button>
+        </div>
+      )}
+
+      {/* Filter & Search Toolbar */}
+      <div className="px-6 py-3 bg-white border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-3 flex-1 min-w-[240px]">
+          <div className="relative flex-1 max-w-xs">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="파일명, 작성자, 태그 검색..."
+              className="w-full pl-9 pr-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:bg-white focus:border-blue-500 transition-colors"
+            />
+          </div>
+
+          <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg overflow-x-auto">
+            {CATEGORY_TABS.map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setCategory(tab.id)}
+                className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                  category === tab.id
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
+            <button
+              type="button"
+              onClick={() => setViewMode('list')}
+              aria-label="목록 보기"
+              className={`p-1.5 rounded-md transition-colors ${
+                viewMode === 'list' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-500 hover:text-slate-900'
+              }`}
+            >
+              <List className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('grid')}
+              aria-label="그리드 보기"
+              className={`p-1.5 rounded-md transition-colors ${
+                viewMode === 'grid' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-500 hover:text-slate-900'
+              }`}
+            >
+              <LayoutGrid className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Main Content Area */}
+      <div className="flex-1 overflow-y-auto p-6">
+        {loading ? (
+          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden divide-y divide-slate-100">
+            {[1, 2, 3, 4, 5].map((i) => (
+              <div key={i} className="h-12 px-4 flex items-center justify-between animate-pulse">
+                <div className="flex items-center gap-3 w-1/2">
+                  <div className="w-4 h-4 bg-slate-200 rounded" />
+                  <div className="h-3.5 bg-slate-200 rounded w-48" />
+                </div>
+                <div className="h-3 bg-slate-100 rounded w-24" />
+              </div>
+            ))}
+          </div>
+        ) : visibleNodes.length === 0 ? (
+          <div className="bg-white border border-slate-200 rounded-xl py-16 px-6 text-center">
+            <Folder className="w-10 h-10 text-slate-300 mx-auto mb-3" />
+            <h3 className="text-sm font-semibold text-slate-900">
+              {searchQuery
+                ? '검색 조건과 일치하는 파일이 없습니다'
+                : mode === 'trash'
+                  ? '휴지통이 비어 있습니다'
+                  : mode === 'starred'
+                    ? '즐겨찾기한 파일이 없습니다'
+                    : '이 폴더에 아직 파일이 없습니다'}
+            </h3>
+            <p className="text-xs text-slate-500 mt-1.5 max-w-md mx-auto">
+              {mode === 'drive' && canEdit
+                ? '파일을 이 화면으로 드래그하거나 상단 업로드 버튼을 눌러 팀원들과 문서를 공유하세요.'
+                : '다른 폴더나 필터를 선택해 보세요.'}
+            </p>
+            {mode === 'drive' && canEdit && !searchQuery && (
+              <div className="mt-5 flex items-center justify-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors whitespace-nowrap"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  첫 파일 업로드
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setNewFolderOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap"
+                >
+                  <FolderPlus className="w-3.5 h-3.5" />
+                  폴더 만들기
+                </button>
+              </div>
+            )}
+          </div>
+        ) : viewMode === 'list' ? (
+          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-medium text-slate-500">
+                    <th className="py-2.5 pl-4 pr-3">
+                      <button
+                        type="button"
+                        onClick={() => toggleSort('name')}
+                        className="inline-flex items-center gap-1 hover:text-slate-900"
+                      >
+                        이름
+                        <ArrowUpDown className="w-3 h-3" />
+                      </button>
+                    </th>
+                    <th className="py-2.5 px-3 hidden sm:table-cell">저장 위치</th>
+                    <th className="py-2.5 px-3 hidden md:table-cell">올린 사람</th>
+                    <th className="py-2.5 px-3 text-right">
+                      <button
+                        type="button"
+                        onClick={() => toggleSort('size')}
+                        className="inline-flex items-center gap-1 hover:text-slate-900"
+                      >
+                        크기
+                        <ArrowUpDown className="w-3 h-3" />
+                      </button>
+                    </th>
+                    <th className="py-2.5 px-3 text-right hidden lg:table-cell">
+                      <button
+                        type="button"
+                        onClick={() => toggleSort('updatedAt')}
+                        className="inline-flex items-center gap-1 hover:text-slate-900"
+                      >
+                        수정일
+                        <ArrowUpDown className="w-3 h-3" />
+                      </button>
+                    </th>
+                    <th className="py-2.5 pl-2 pr-4 text-right">작업</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 text-sm">
+                  {visibleNodes.map((node) => {
+                    const isSelected = selectedNodeId === node.id;
+                    const canDeleteThis = isAdmin || (canEdit && node.createdBy === currentUserId);
+                    return (
+                      <tr
+                        key={node.id}
+                        onClick={() => {
+                          if (node.type === 'folder' && mode === 'drive') {
+                            onChangeFolder(node.id);
+                          } else {
+                            onSelectNode(node);
+                          }
+                        }}
+                        className={`cursor-pointer transition-colors ${
+                          isSelected ? 'bg-blue-50/60' : 'hover:bg-slate-50'
+                        }`}
+                      >
+                        <td className="py-2.5 pl-4 pr-3">
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <NodeIcon node={node} className="w-4 h-4 shrink-0" />
+                            <div className="min-w-0">
+                              <p className="text-sm font-medium text-slate-900 truncate max-w-[260px] sm:max-w-[360px]">
+                                {node.name}
+                              </p>
+                              {node.description && (
+                                <p className="text-xs text-slate-500 truncate max-w-[280px]">
+                                  {node.description}
+                                </p>
+                              )}
+                            </div>
+                          </div>
+                        </td>
+                        <td className="py-2.5 px-3 text-xs text-slate-500 hidden sm:table-cell whitespace-nowrap">
+                          {providerLabel(node)}
+                        </td>
+                        <td className="py-2.5 px-3 text-xs text-slate-600 hidden md:table-cell whitespace-nowrap">
+                          {node.createdByName}
+                        </td>
+                        <td className="py-2.5 px-3 text-xs font-mono tabular-nums text-slate-600 text-right whitespace-nowrap">
+                          {node.type === 'folder'
+                            ? '—'
+                            : node.storageProvider === 'external_link'
+                              ? 'URL'
+                              : formatBytes(node.size)}
+                        </td>
+                        <td className="py-2.5 px-3 text-xs font-mono tabular-nums text-slate-500 text-right hidden lg:table-cell whitespace-nowrap">
+                          {formatTimestamp(node.updatedAt)}
+                        </td>
+                        <td
+                          className="py-2.5 pl-2 pr-4 text-right whitespace-nowrap"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <div className="inline-flex items-center gap-0.5">
+                            {mode !== 'trash' ? (
+                              <>
+                                {canEdit && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onToggleStar(node)}
+                                    title={node.isStarred ? '즐겨찾기 해제' : '즐겨찾기'}
+                                    className="p-1.5 text-slate-400 hover:text-amber-500 rounded-md transition-colors"
+                                  >
+                                    <Star
+                                      className={`w-3.5 h-3.5 ${
+                                        node.isStarred ? 'fill-amber-400 text-amber-500' : ''
+                                      }`}
+                                    />
+                                  </button>
+                                )}
+                                {node.type === 'file' && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onDownloadNode(node)}
+                                    title="다운로드"
+                                    className="p-1.5 text-slate-400 hover:text-slate-900 rounded-md transition-colors"
+                                  >
+                                    <Download className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+                                {canEdit && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditNode(node);
+                                      setEditName(node.name);
+                                      setEditParentId(node.parentId);
+                                      setModalError(null);
+                                    }}
+                                    title="이름 변경 / 이동"
+                                    className="p-1.5 text-slate-400 hover:text-slate-900 rounded-md transition-colors"
+                                  >
+                                    <Pencil className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+                                {canEdit && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onTrashOrRestore(node, true)}
+                                    title="휴지통으로 이동"
+                                    className="p-1.5 text-slate-400 hover:text-red-600 rounded-md transition-colors"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+                              </>
+                            ) : (
+                              <>
+                                {canEdit && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onTrashOrRestore(node, false)}
+                                    title="복원"
+                                    className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 rounded-md"
+                                  >
+                                    <RotateCcw className="w-3.5 h-3.5" />
+                                    복원
+                                  </button>
+                                )}
+                                {canDeleteThis && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onPermanentDelete(node)}
+                                    title="영구 삭제"
+                                    className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-red-600 hover:bg-red-50 rounded-md"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                    영구 삭제
+                                  </button>
+                                )}
+                              </>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+            {visibleNodes.map((node) => {
+              const isSelected = selectedNodeId === node.id;
+              return (
+                <div
+                  key={node.id}
+                  onClick={() => {
+                    if (node.type === 'folder' && mode === 'drive') {
+                      onChangeFolder(node.id);
+                    } else {
+                      onSelectNode(node);
+                    }
+                  }}
+                  className={`p-4 bg-white rounded-xl border transition-colors cursor-pointer flex flex-col justify-between gap-3 ${
+                    isSelected
+                      ? 'border-blue-500 ring-1 ring-blue-500/20'
+                      : 'border-slate-200 hover:border-slate-300'
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <NodeIcon node={node} className="w-5 h-5 shrink-0 mt-0.5" />
+                    {mode !== 'trash' && canEdit && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onToggleStar(node);
+                        }}
+                        className="p-1 text-slate-400 hover:text-amber-500 rounded"
+                      >
+                        <Star
+                          className={`w-3.5 h-3.5 ${
+                            node.isStarred ? 'fill-amber-400 text-amber-500' : ''
+                          }`}
+                        />
+                      </button>
+                    )}
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-sm font-medium text-slate-900 truncate">{node.name}</p>
+                    <p className="text-xs text-slate-500 mt-1 font-mono tabular-nums">
+                      {providerLabel(node)} ·{' '}
+                      {node.type === 'folder'
+                        ? '디렉터리'
+                        : node.storageProvider === 'external_link'
+                          ? 'URL'
+                          : formatBytes(node.size)}
+                    </p>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* Active Upload Progress Tray */}
+      {uploadTasks.length > 0 && (
+        <div className="fixed bottom-5 right-5 z-30 w-80 bg-white border border-slate-200 rounded-xl shadow-lg overflow-hidden">
+          <div className="px-4 py-2.5 bg-slate-900 text-white text-xs font-medium flex items-center justify-between">
+            <span>파일 업로드 ({uploadTasks.length})</span>
+            <button
+              type="button"
+              onClick={onClearUploadTasks}
+              className="text-slate-300 hover:text-white"
+              aria-label="업로드 목록 닫기"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          <div className="max-h-56 overflow-y-auto divide-y divide-slate-100">
+            {uploadTasks.map((task) => (
+              <div key={task.id} className="px-4 py-2.5 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-medium text-slate-800 truncate">{task.fileName}</span>
+                  <span
+                    className={`shrink-0 font-medium ${
+                      task.status === 'done'
+                        ? 'text-emerald-600'
+                        : task.status === 'error'
+                          ? 'text-red-600'
+                          : 'text-blue-600'
+                    }`}
+                  >
+                    {task.status === 'done'
+                      ? '완료'
+                      : task.status === 'error'
+                        ? '실패'
+                        : '전송 중...'}
+                  </span>
+                </div>
+                <div className="text-[11px] text-slate-500 mt-0.5 font-mono tabular-nums">
+                  {task.provider === 'github' ? 'GitHub' : 'Firebase'} · {formatBytes(task.size)}
+                </div>
+                {task.errorMessage && (
+                  <p className="text-[11px] text-red-600 mt-1 leading-snug">{task.errorMessage}</p>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Modal: New Folder */}
+      {newFolderOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4">
+          <div className="w-full max-w-sm bg-white border border-slate-200 rounded-xl shadow-lg p-6">
+            <h3 className="text-base font-semibold text-slate-900 mb-4">새 폴더 만들기</h3>
+            <form onSubmit={submitNewFolder} className="space-y-4">
+              <input
+                type="text"
+                autoFocus
+                required
+                maxLength={SCHEMA_LIMITS.NODE_NAME_MAX}
+                value={newFolderName}
+                onChange={(e) => setNewFolderName(e.target.value)}
+                placeholder="폴더 이름 입력"
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-blue-600"
+              />
+              {modalError && <p className="text-xs text-red-600">{modalError}</p>}
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setNewFolderOpen(false)}
+                  className="px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 rounded-lg"
+                >
+                  취소
+                </button>
+                <button
+                  type="submit"
+                  disabled={modalBusy}
+                  className="px-4 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-60 rounded-lg"
+                >
+                  {modalBusy ? '생성 중...' : '생성'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: External Link */}
+      {linkModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4">
+          <div className="w-full max-w-md bg-white border border-slate-200 rounded-xl shadow-lg p-6">
+            <h3 className="text-base font-semibold text-slate-900 mb-1">대용량 외부 파일 링크 등록</h3>
+            <p className="text-xs text-slate-500 mb-4">
+              24MB를 초과하는 영상·빌드 파일은 GitHub Releases나 외부 드라이브 URL로 NAS 폴더에 함께
+              정리할 수 있습니다.
+            </p>
+            <form onSubmit={submitExternalLink} className="space-y-3.5">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">표시 이름</label>
+                <input
+                  type="text"
+                  required
+                  maxLength={SCHEMA_LIMITS.NODE_NAME_MAX}
+                  value={linkName}
+                  onChange={(e) => setLinkName(e.target.value)}
+                  placeholder="예: 2026_제품소개영상_4K.mp4"
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-blue-600"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">파일 URL</label>
+                <input
+                  type="url"
+                  required
+                  maxLength={SCHEMA_LIMITS.EXTERNAL_URL_MAX}
+                  value={linkUrl}
+                  onChange={(e) => setLinkUrl(e.target.value)}
+                  placeholder="https://github.com/org/repo/releases/download/..."
+                  className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg focus:outline-none focus:border-blue-600"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">메모 (선택)</label>
+                <input
+                  type="text"
+                  maxLength={SCHEMA_LIMITS.NODE_DESC_MAX}
+                  value={linkDesc}
+                  onChange={(e) => setLinkDesc(e.target.value)}
+                  placeholder="버전 또는 파일 설명"
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-blue-600"
+                />
+              </div>
+              {modalError && <p className="text-xs text-red-600">{modalError}</p>}
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setLinkModalOpen(false)}
+                  className="px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 rounded-lg"
+                >
+                  취소
+                </button>
+                <button
+                  type="submit"
+                  disabled={modalBusy}
+                  className="px-4 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-60 rounded-lg"
+                >
+                  {modalBusy ? '등록 중...' : '링크 등록'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Rename / Move */}
+      {editNode && (
+        <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4">
+          <div className="w-full max-w-sm bg-white border border-slate-200 rounded-xl shadow-lg p-6">
+            <h3 className="text-base font-semibold text-slate-900 mb-4">이름 변경 및 폴더 이동</h3>
+            <form onSubmit={submitEditNode} className="space-y-4">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">이름</label>
+                <input
+                  type="text"
+                  required
+                  maxLength={SCHEMA_LIMITS.NODE_NAME_MAX}
+                  value={editName}
+                  onChange={(e) => setEditName(e.target.value)}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-blue-600"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">상위 폴더</label>
+                <select
+                  value={editParentId}
+                  onChange={(e) => setEditParentId(e.target.value)}
+                  className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-blue-600"
+                >
+                  <option value="root">전체 파일 (최상위)</option>
+                  {allFolders
+                    .filter((f) => f.id !== editNode.id)
+                    .map((f) => (
+                      <option key={f.id} value={f.id}>
+                        {f.name}
+                      </option>
+                    ))}
+                </select>
+              </div>
+              {modalError && <p className="text-xs text-red-600">{modalError}</p>}
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setEditNode(null)}
+                  className="px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 rounded-lg"
+                >
+                  취소
+                </button>
+                <button
+                  type="submit"
+                  disabled={modalBusy}
+                  className="px-4 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-60 rounded-lg"
+                >
+                  {modalBusy ? '저장 중...' : '저장'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

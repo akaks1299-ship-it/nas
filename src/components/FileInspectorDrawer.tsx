@@ -1,0 +1,507 @@
+import React, { useEffect, useState } from 'react';
+import type { User } from 'firebase/auth';
+import { collection, limit, onSnapshot, query, where } from 'firebase/firestore';
+import {
+  ArrowUpRight,
+  Check,
+  CloudUpload,
+  Download,
+  FileText,
+  Link2,
+  Loader2,
+  MessageSquare,
+  Send,
+  Star,
+  Trash2,
+  X,
+} from 'lucide-react';
+import type { FileComment, GitHubStorageConfig, NasNode, WorkspaceRole } from '../types/nas';
+import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import {
+  addFileComment,
+  createShareLink,
+  deleteFileComment,
+  fetchFileContent,
+  migrateInlineNodeToGitHub,
+  updateNasNodeMeta,
+} from '../lib/nasService';
+import {
+  canAdminWorkspace,
+  canEditWorkspace,
+  formatBytes,
+  formatTimestamp,
+  isImagePreviewable,
+  isPdfPreviewable,
+  SCHEMA_LIMITS,
+} from '../lib/validation';
+import { NodeIcon } from './FileExplorer';
+
+interface FileInspectorDrawerProps {
+  workspaceId: string;
+  node: NasNode;
+  user: User;
+  currentRole: WorkspaceRole | null;
+  githubConfig: GitHubStorageConfig | null;
+  onClose: () => void;
+  onToggleStar: (node: NasNode) => void;
+  onDownload: (node: NasNode) => void;
+  onToast: (msg: string, tone?: 'default' | 'error') => void;
+}
+
+export function FileInspectorDrawer({
+  workspaceId,
+  node,
+  user,
+  currentRole,
+  githubConfig,
+  onClose,
+  onToggleStar,
+  onDownload,
+  onToast,
+}: FileInspectorDrawerProps) {
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [textPreview, setTextPreview] = useState<string | null>(null);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+
+  const [description, setDescription] = useState(node.description);
+  const [tagsText, setTagsText] = useState(node.tags.join(', '));
+  const [savingMeta, setSavingMeta] = useState(false);
+  const [migrating, setMigrating] = useState(false);
+  const [sharing, setSharing] = useState(false);
+  const [copiedShare, setCopiedShare] = useState(false);
+
+  const [comments, setComments] = useState<FileComment[]>([]);
+  const [commentInput, setCommentInput] = useState('');
+  const [sendingComment, setSendingComment] = useState(false);
+
+  const canEdit = canEditWorkspace(currentRole);
+  const isAdmin = canAdminWorkspace(currentRole);
+
+  useEffect(() => {
+    setDescription(node.description);
+    setTagsText(node.tags.join(', '));
+    setCopiedShare(false);
+  }, [node.id, node.description, node.tags]);
+
+  // Load preview for previewable files
+  useEffect(() => {
+    let active = true;
+    let createdUrl: string | null = null;
+    setPreviewUrl(null);
+    setTextPreview(null);
+    setPreviewError(null);
+
+    if (
+      node.type !== 'file' ||
+      node.storageProvider === 'external_link' ||
+      node.storageProvider === 'none'
+    ) {
+      return;
+    }
+
+    const canPreview =
+      isImagePreviewable(node.mimeType, node.name) ||
+      isPdfPreviewable(node.mimeType, node.name) ||
+      node.size <= 350 * 1024;
+
+    if (!canPreview) return;
+
+    setPreviewLoading(true);
+    fetchFileContent(workspaceId, node, githubConfig)
+      .then((res) => {
+        if (!active) {
+          URL.revokeObjectURL(res.objectUrl);
+          return;
+        }
+        createdUrl = res.objectUrl;
+        setPreviewUrl(res.objectUrl);
+        setTextPreview(res.textPreview);
+      })
+      .catch((err) => {
+        if (!active) return;
+        setPreviewError(err instanceof Error ? err.message : '미리보기를 불러올 수 없습니다.');
+      })
+      .finally(() => {
+        if (active) setPreviewLoading(false);
+      });
+
+    return () => {
+      active = false;
+      if (createdUrl) URL.revokeObjectURL(createdUrl);
+    };
+  }, [workspaceId, node.id, node.storageProvider, node.githubSha, githubConfig]);
+
+  // Subscribe to file comments
+  useEffect(() => {
+    const path = `workspaces/${workspaceId}/nodes/${node.id}/comments`;
+    const q = query(
+      collection(db, 'workspaces', workspaceId, 'nodes', node.id, 'comments'),
+      where('workspaceId', '==', workspaceId),
+      limit(50)
+    );
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        const list = snap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as Omit<FileComment, 'id'>) }))
+          .sort((a, b) => (a.createdAt?.toMillis?.() ?? 0) - (b.createdAt?.toMillis?.() ?? 0));
+        setComments(list);
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, path)
+    );
+    return unsub;
+  }, [workspaceId, node.id]);
+
+  const handleSaveMeta = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canEdit) return;
+    setSavingMeta(true);
+    try {
+      const parsedTags = tagsText
+        .split(',')
+        .map((t) => t.trim())
+        .filter(Boolean);
+      await updateNasNodeMeta(workspaceId, node.id, { description, tags: parsedTags }, user);
+      onToast('파일 메모와 태그가 저장되었습니다.');
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : '저장 실패', 'error');
+    } finally {
+      setSavingMeta(false);
+    }
+  };
+
+  const handleCreateShare = async () => {
+    if (!canEdit) return;
+    setSharing(true);
+    try {
+      const shareId = await createShareLink(workspaceId, node, user);
+      const url = `${window.location.origin}${window.location.pathname}?ws=${encodeURIComponent(
+        workspaceId
+      )}&share=${encodeURIComponent(shareId)}`;
+      await navigator.clipboard?.writeText(url).catch(() => {});
+      setCopiedShare(true);
+      onToast('공유 링크가 생성되어 클립보드에 복사되었습니다.');
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : '공유 링크 생성 실패', 'error');
+    } finally {
+      setSharing(false);
+    }
+  };
+
+  const handleMigrateToGitHub = async () => {
+    if (!githubConfig || !canEdit) return;
+    setMigrating(true);
+    try {
+      await migrateInlineNodeToGitHub(workspaceId, node, githubConfig, user);
+      onToast('파일을 GitHub 저장소로 안전하게 이전했습니다.');
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'GitHub 이전 실패', 'error');
+    } finally {
+      setMigrating(false);
+    }
+  };
+
+  const handleAddComment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!commentInput.trim()) return;
+    setSendingComment(true);
+    try {
+      await addFileComment(workspaceId, node.id, commentInput.trim(), user);
+      setCommentInput('');
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : '댓글 등록 실패', 'error');
+    } finally {
+      setSendingComment(false);
+    }
+  };
+
+  return (
+    <aside className="w-full sm:w-[390px] bg-white border-l border-slate-200 flex flex-col h-full shrink-0">
+      {/* Header */}
+      <div className="px-5 py-4 border-b border-slate-200 flex items-start justify-between gap-3">
+        <div className="flex items-start gap-2.5 min-w-0">
+          <NodeIcon node={node} className="w-5 h-5 shrink-0 mt-0.5" />
+          <div className="min-w-0">
+            <h2 className="text-sm font-semibold text-slate-900 break-all leading-snug">
+              {node.name}
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5 font-mono tabular-nums">
+              {node.storageProvider === 'github'
+                ? 'GitHub'
+                : node.storageProvider === 'firebase_inline'
+                  ? 'Firebase'
+                  : node.storageProvider === 'external_link'
+                    ? '외부 링크'
+                    : '폴더'}{' '}
+              · {node.type === 'folder' ? '디렉터리' : formatBytes(node.size)}
+            </p>
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="상세 패널 닫기"
+          className="p-1.5 text-slate-400 hover:text-slate-700 rounded-md shrink-0"
+        >
+          <X className="w-4 h-4" />
+        </button>
+      </div>
+
+      {/* Action Bar */}
+      {node.type === 'file' && (
+        <div className="px-5 py-3 border-b border-slate-200 flex flex-wrap items-center gap-2">
+          {node.storageProvider === 'external_link' ? (
+            <a
+              href={node.externalUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors whitespace-nowrap"
+            >
+              외부 링크 열기
+              <ArrowUpRight className="w-3.5 h-3.5" />
+            </a>
+          ) : (
+            <button
+              type="button"
+              onClick={() => onDownload(node)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors whitespace-nowrap"
+            >
+              <Download className="w-3.5 h-3.5" />
+              다운로드
+            </button>
+          )}
+
+          {canEdit && !node.isTrashed && (
+            <button
+              type="button"
+              onClick={handleCreateShare}
+              disabled={sharing}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap"
+            >
+              {copiedShare ? (
+                <Check className="w-3.5 h-3.5 text-emerald-600" />
+              ) : (
+                <Link2 className="w-3.5 h-3.5" />
+              )}
+              {copiedShare ? '링크 복사됨' : sharing ? '생성 중...' : '공유 링크'}
+            </button>
+          )}
+
+          {canEdit && (
+            <button
+              type="button"
+              onClick={() => onToggleStar(node)}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap"
+            >
+              <Star
+                className={`w-3.5 h-3.5 ${
+                  node.isStarred ? 'fill-amber-400 text-amber-500' : 'text-slate-400'
+                }`}
+              />
+              {node.isStarred ? '중요 해제' : '중요'}
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Scrollable Inspector Body */}
+      <div className="flex-1 overflow-y-auto p-5 space-y-6">
+        {/* Preview Frame */}
+        {node.type === 'file' && node.storageProvider !== 'external_link' && (
+          <div>
+            <h3 className="text-xs font-semibold text-slate-700 mb-2">파일 미리보기</h3>
+            {previewLoading ? (
+              <div className="h-44 rounded-lg border border-slate-200 bg-slate-50 flex items-center justify-center gap-2 text-xs text-slate-500">
+                <Loader2 className="w-4 h-4 animate-spin" />
+                불러오는 중...
+              </div>
+            ) : previewError ? (
+              <div className="p-4 rounded-lg border border-slate-200 bg-slate-50 text-xs text-slate-600">
+                {previewError}
+              </div>
+            ) : previewUrl && isImagePreviewable(node.mimeType, node.name) ? (
+              <div className="rounded-lg border border-slate-200 bg-slate-50 overflow-hidden">
+                <img
+                  src={previewUrl}
+                  alt={node.name}
+                  referrerPolicy="no-referrer"
+                  className="w-full max-h-60 object-contain bg-slate-100"
+                />
+              </div>
+            ) : previewUrl && isPdfPreviewable(node.mimeType, node.name) ? (
+              <div className="rounded-lg border border-slate-200 overflow-hidden h-64 bg-slate-100">
+                <iframe src={previewUrl} title={node.name} className="w-full h-full" />
+              </div>
+            ) : textPreview !== null ? (
+              <pre className="p-3 rounded-lg border border-slate-200 bg-slate-50 text-[11px] font-mono text-slate-800 max-h-60 overflow-auto whitespace-pre-wrap break-words">
+                {textPreview.slice(0, 8000)}
+              </pre>
+            ) : (
+              <div className="p-6 rounded-lg border border-slate-200 bg-slate-50 text-center">
+                <FileText className="w-7 h-7 text-slate-400 mx-auto mb-2" />
+                <p className="text-xs text-slate-600">
+                  이 파일 형식은 다운로드 후 확인할 수 있습니다.
+                </p>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Migrate inline file to GitHub if available */}
+        {node.type === 'file' && node.storageProvider === 'firebase_inline' && githubConfig && canEdit && (
+          <div className="p-3.5 rounded-lg border border-blue-200 bg-blue-50/70">
+            <p className="text-xs font-medium text-blue-900 mb-1">
+              GitHub 저장소로 이전 가능
+            </p>
+            <p className="text-[11px] text-blue-800/80 mb-2.5">
+              Firebase 임시 저장소에 보관된 파일입니다. 연결된 GitHub({githubConfig.owner}/{githubConfig.repo})로 옮기면 Firestore 용량을 절약할 수 있습니다.
+            </p>
+            <button
+              type="button"
+              onClick={handleMigrateToGitHub}
+              disabled={migrating}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-60 rounded-md"
+            >
+              <CloudUpload className="w-3.5 h-3.5" />
+              {migrating ? '이전 중...' : 'GitHub로 이전하기'}
+            </button>
+          </div>
+        )}
+
+        {/* Structured Metadata Table */}
+        <div className="space-y-2 border-t border-slate-200 pt-4 text-xs">
+          <h3 className="font-semibold text-slate-700 mb-2.5">상세 정보</h3>
+          <dl className="space-y-2">
+            <div className="flex justify-between gap-4">
+              <dt className="text-slate-500">올린 사람</dt>
+              <dd className="text-slate-900 font-medium text-right">{node.createdByName}</dd>
+            </div>
+            <div className="flex justify-between gap-4">
+              <dt className="text-slate-500">생성 일시</dt>
+              <dd className="text-slate-700 font-mono tabular-nums text-right">
+                {formatTimestamp(node.createdAt)}
+              </dd>
+            </div>
+            <div className="flex justify-between gap-4">
+              <dt className="text-slate-500">최종 수정</dt>
+              <dd className="text-slate-700 font-mono tabular-nums text-right">
+                {formatTimestamp(node.updatedAt)}
+              </dd>
+            </div>
+            <div className="flex justify-between gap-4">
+              <dt className="text-slate-500">MIME 유형</dt>
+              <dd className="text-slate-700 font-mono text-right truncate max-w-[200px]">
+                {node.mimeType || '—'}
+              </dd>
+            </div>
+            {node.storageProvider === 'github' && (
+              <>
+                <div className="flex justify-between gap-4">
+                  <dt className="text-slate-500">GitHub 저장소</dt>
+                  <dd className="text-slate-700 font-mono text-right truncate max-w-[210px]">
+                    {node.githubRepo}
+                  </dd>
+                </div>
+                <div className="flex justify-between gap-4">
+                  <dt className="text-slate-500">경로</dt>
+                  <dd className="text-slate-700 font-mono text-right truncate max-w-[210px]" title={node.githubPath}>
+                    {node.githubPath}
+                  </dd>
+                </div>
+              </>
+            )}
+          </dl>
+        </div>
+
+        {/* Editable Description & Tags */}
+        <form onSubmit={handleSaveMeta} className="space-y-3 border-t border-slate-200 pt-4">
+          <h3 className="text-xs font-semibold text-slate-700">메모 및 태그</h3>
+          <textarea
+            rows={2}
+            disabled={!canEdit}
+            maxLength={SCHEMA_LIMITS.NODE_DESC_MAX}
+            value={description}
+            onChange={(e) => setDescription(e.target.value)}
+            placeholder="파일 버전이나 참고 사항을 적어두세요..."
+            className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:bg-white focus:border-blue-500 disabled:opacity-70"
+          />
+          <input
+            type="text"
+            disabled={!canEdit}
+            value={tagsText}
+            onChange={(e) => setTagsText(e.target.value)}
+            placeholder="태그 (쉼표로 구분, 예: 계약서, 최종본)"
+            className="w-full px-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:bg-white focus:border-blue-500 disabled:opacity-70"
+          />
+          {canEdit && (
+            <button
+              type="submit"
+              disabled={savingMeta}
+              className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors"
+            >
+              {savingMeta ? '저장 중...' : '정보 저장'}
+            </button>
+          )}
+        </form>
+
+        {/* Team Comments */}
+        <div className="border-t border-slate-200 pt-4 space-y-3">
+          <h3 className="text-xs font-semibold text-slate-700 flex items-center gap-1.5">
+            <MessageSquare className="w-3.5 h-3.5 text-slate-500" />
+            팀원 코멘트 ({comments.length})
+          </h3>
+
+          <div className="space-y-2.5">
+            {comments.length === 0 ? (
+              <p className="text-xs text-slate-400">아직 등록된 코멘트가 없습니다.</p>
+            ) : (
+              comments.map((c) => (
+                <div key={c.id} className="p-3 rounded-lg bg-slate-50 border border-slate-200/80 text-xs">
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <span className="font-semibold text-slate-900">{c.authorName}</span>
+                    <div className="flex items-center gap-2">
+                      <span className="text-[11px] font-mono tabular-nums text-slate-400">
+                        {formatTimestamp(c.createdAt)}
+                      </span>
+                      {(isAdmin || c.authorId === user.uid) && (
+                        <button
+                          type="button"
+                          onClick={() => deleteFileComment(workspaceId, node.id, c.id)}
+                          aria-label="코멘트 삭제"
+                          className="text-slate-400 hover:text-red-600"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <p className="text-slate-700 whitespace-pre-wrap leading-relaxed">{c.body}</p>
+                </div>
+              ))
+            )}
+          </div>
+
+          <form onSubmit={handleAddComment} className="flex items-center gap-2 pt-1">
+            <input
+              type="text"
+              maxLength={SCHEMA_LIMITS.COMMENT_BODY_MAX}
+              value={commentInput}
+              onChange={(e) => setCommentInput(e.target.value)}
+              placeholder="코멘트 남기기..."
+              className="flex-1 px-3 py-2 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-500"
+            />
+            <button
+              type="submit"
+              disabled={sendingComment || !commentInput.trim()}
+              aria-label="코멘트 등록"
+              className="p-2 text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-50 rounded-lg transition-colors shrink-0"
+            >
+              <Send className="w-3.5 h-3.5" />
+            </button>
+          </form>
+        </div>
+      </div>
+    </aside>
+  );
+}

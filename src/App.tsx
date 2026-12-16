@@ -1,0 +1,644 @@
+import { useEffect, useMemo, useState } from 'react';
+import { onAuthStateChanged, type User } from 'firebase/auth';
+import {
+  collection,
+  doc,
+  getDoc,
+  limit,
+  onSnapshot,
+  query,
+  where,
+} from 'firebase/firestore';
+import { Loader2, Menu, X } from 'lucide-react';
+import type {
+  ActivityLog,
+  GitHubStorageConfig,
+  NasNode,
+  NavSection,
+  ShareLink,
+  UploadTask,
+  UserMembershipRef,
+  Workspace,
+  WorkspaceMember,
+  WorkspaceRole,
+} from './types/nas';
+import { auth, db, handleFirestoreError, OperationType, signOutUser } from './lib/firebase';
+import {
+  addExternalLinkNode,
+  createFolder,
+  ensureUserProfile,
+  fetchFileContent,
+  fetchSharedLinkDetail,
+  permanentlyDeleteNode,
+  toggleStarNode,
+  trashOrRestoreNode,
+  updateDefaultWorkspace,
+  updateNasNodeMeta,
+  uploadNasFile,
+} from './lib/nasService';
+import { generateSafeId } from './lib/validation';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { FileExplorer } from './components/FileExplorer';
+import { FileInspectorDrawer } from './components/FileInspectorDrawer';
+import { LoginView } from './components/LoginView';
+import { OnboardingModal } from './components/OnboardingModal';
+import { SharedLinkModal, ShareLinksView } from './components/ShareLinksView';
+import { Sidebar } from './components/Sidebar';
+import { StorageSettingsView } from './components/StorageSettingsView';
+import { TeamManagementView } from './components/TeamManagementView';
+
+interface ToastState {
+  id: number;
+  message: string;
+  tone: 'default' | 'error';
+}
+
+function NasWorkspaceApp() {
+  const [authReady, setAuthReady] = useState(false);
+  const [user, setUser] = useState<User | null>(null);
+
+  const [memberships, setMemberships] = useState<UserMembershipRef[]>([]);
+  const [membershipsLoaded, setMembershipsLoaded] = useState(false);
+  const [activeWorkspaceId, setActiveWorkspaceId] = useState<string | null>(null);
+  const [showOnboarding, setShowOnboarding] = useState(false);
+
+  const [workspace, setWorkspace] = useState<Workspace | null>(null);
+  const [members, setMembers] = useState<WorkspaceMember[]>([]);
+  const [githubConfig, setGithubConfig] = useState<GitHubStorageConfig | null>(null);
+  const [nodes, setNodes] = useState<NasNode[]>([]);
+  const [nodesLoading, setNodesLoading] = useState(false);
+  const [shares, setShares] = useState<ShareLink[]>([]);
+  const [activities, setActivities] = useState<ActivityLog[]>([]);
+
+  const [activeNav, setActiveNav] = useState<NavSection>('drive');
+  const [currentFolderId, setCurrentFolderId] = useState<string>('root');
+  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [uploadTasks, setUploadTasks] = useState<UploadTask[]>([]);
+  const [toast, setToast] = useState<ToastState | null>(null);
+
+  // Incoming URL share link (?ws=...&share=...)
+  const [incomingShare, setIncomingShare] = useState<ShareLink | null>(null);
+
+  const showToast = (message: string, tone: 'default' | 'error' = 'default') => {
+    const id = Date.now();
+    setToast({ id, message, tone });
+    window.setTimeout(() => {
+      setToast((prev) => (prev?.id === id ? null : prev));
+    }, 4500);
+  };
+
+  // 1. Auth readiness gate
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, async (nextUser) => {
+      setUser(nextUser);
+      setAuthReady(true);
+      if (nextUser) {
+        try {
+          await ensureUserProfile(nextUser);
+        } catch (err) {
+          console.error('Failed ensuring user profile:', err);
+        }
+      } else {
+        setMemberships([]);
+        setMembershipsLoaded(false);
+        setActiveWorkspaceId(null);
+        setWorkspace(null);
+        setNodes([]);
+        setMembers([]);
+        setGithubConfig(null);
+      }
+    });
+    return unsub;
+  }, []);
+
+  // 2. Subscribe to user's private workspace memberships
+  const uid = user?.uid;
+  useEffect(() => {
+    if (!authReady || !uid) return;
+    const path = `users/${uid}/memberships`;
+    const q = query(collection(db, 'users', uid, 'memberships'), limit(30));
+    const unsub = onSnapshot(
+      q,
+      async (snap) => {
+        const list = snap.docs
+          .map((d) => d.data() as UserMembershipRef)
+          .sort((a, b) => (b.joinedAt?.toMillis?.() ?? 0) - (a.joinedAt?.toMillis?.() ?? 0));
+        setMemberships(list);
+        setMembershipsLoaded(true);
+
+        if (list.length > 0) {
+          setActiveWorkspaceId((prev) => {
+            if (prev && list.some((m) => m.workspaceId === prev)) return prev;
+            return list[0].workspaceId;
+          });
+        } else {
+          setActiveWorkspaceId(null);
+        }
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, path)
+    );
+    return unsub;
+  }, [authReady, uid]);
+
+  // Check URL share params once signed in
+  useEffect(() => {
+    if (!authReady || !uid) return;
+    const params = new URLSearchParams(window.location.search);
+    const ws = params.get('ws');
+    const shareId = params.get('share');
+    if (!ws || !shareId) return;
+
+    fetchSharedLinkDetail(ws, shareId)
+      .then((detail) => {
+        if (detail) setIncomingShare(detail);
+      })
+      .catch(() => {});
+  }, [authReady, uid]);
+
+  // 3. Subscribe to active workspace data (Workspace doc, Members, GitHub Config, Nodes, Shares, Activities)
+  useEffect(() => {
+    if (!authReady || !uid || !activeWorkspaceId) {
+      setWorkspace(null);
+      setMembers([]);
+      setGithubConfig(null);
+      setNodes([]);
+      setShares([]);
+      setActivities([]);
+      return;
+    }
+
+    setNodesLoading(true);
+    setCurrentFolderId('root');
+    setSelectedNodeId(null);
+
+    const wsRef = doc(db, 'workspaces', activeWorkspaceId);
+    const unsubWs = onSnapshot(
+      wsRef,
+      (snap) => {
+        setWorkspace(snap.exists() ? (snap.data() as Workspace) : null);
+      },
+      (err) => handleFirestoreError(err, OperationType.GET, `workspaces/${activeWorkspaceId}`)
+    );
+
+    const membersPath = `workspaces/${activeWorkspaceId}/members`;
+    const unsubMembers = onSnapshot(
+      query(
+        collection(db, 'workspaces', activeWorkspaceId, 'members'),
+        where('workspaceId', '==', activeWorkspaceId),
+        limit(100)
+      ),
+      (snap) => {
+        setMembers(snap.docs.map((d) => d.data() as WorkspaceMember));
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, membersPath)
+    );
+
+    const ghPath = `workspaces/${activeWorkspaceId}/storageConfig/github`;
+    const unsubGh = onSnapshot(
+      doc(db, 'workspaces', activeWorkspaceId, 'storageConfig', 'github'),
+      (snap) => {
+        setGithubConfig(snap.exists() ? (snap.data() as GitHubStorageConfig) : null);
+      },
+      (err) => handleFirestoreError(err, OperationType.GET, ghPath)
+    );
+
+    const nodesPath = `workspaces/${activeWorkspaceId}/nodes`;
+    const unsubNodes = onSnapshot(
+      query(
+        collection(db, 'workspaces', activeWorkspaceId, 'nodes'),
+        where('workspaceId', '==', activeWorkspaceId),
+        limit(300)
+      ),
+      (snap) => {
+        setNodes(snap.docs.map((d) => d.data() as NasNode));
+        setNodesLoading(false);
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, nodesPath)
+    );
+
+    const sharesPath = `workspaces/${activeWorkspaceId}/shares`;
+    const unsubShares = onSnapshot(
+      query(
+        collection(db, 'workspaces', activeWorkspaceId, 'shares'),
+        where('workspaceId', '==', activeWorkspaceId),
+        limit(100)
+      ),
+      (snap) => {
+        const list = snap.docs
+          .map((d) => d.data() as ShareLink)
+          .sort((a, b) => (b.createdAt?.toMillis?.() ?? 0) - (a.createdAt?.toMillis?.() ?? 0));
+        setShares(list);
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, sharesPath)
+    );
+
+    const actPath = `workspaces/${activeWorkspaceId}/activities`;
+    const unsubAct = onSnapshot(
+      query(
+        collection(db, 'workspaces', activeWorkspaceId, 'activities'),
+        where('workspaceId', '==', activeWorkspaceId),
+        limit(50)
+      ),
+      (snap) => {
+        const list = snap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as Omit<ActivityLog, 'id'>) }))
+          .sort((a, b) => (b.createdAt?.toMillis?.() ?? 0) - (a.createdAt?.toMillis?.() ?? 0));
+        setActivities(list);
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, actPath)
+    );
+
+    return () => {
+      unsubWs();
+      unsubMembers();
+      unsubGh();
+      unsubNodes();
+      unsubShares();
+      unsubAct();
+    };
+  }, [authReady, uid, activeWorkspaceId]);
+
+  const currentRole: WorkspaceRole | null = useMemo(() => {
+    if (!uid) return null;
+    const found = members.find((m) => m.uid === uid);
+    return found?.role ?? null;
+  }, [members, uid]);
+
+  const selectedNode = useMemo(
+    () => nodes.find((n) => n.id === selectedNodeId) ?? null,
+    [nodes, selectedNodeId]
+  );
+
+  const counts = useMemo(() => {
+    let allFiles = 0;
+    let starred = 0;
+    let trash = 0;
+    for (const n of nodes) {
+      if (n.isTrashed) {
+        trash++;
+      } else {
+        if (n.type === 'file') allFiles++;
+        if (n.isStarred) starred++;
+      }
+    }
+    return {
+      allFiles,
+      starred,
+      trash,
+      shares: shares.filter((s) => s.active).length,
+      members: members.length,
+    };
+  }, [nodes, shares, members]);
+
+  // Handlers
+  const handleSelectWorkspace = (wsId: string) => {
+    setActiveWorkspaceId(wsId);
+    setActiveNav('drive');
+    if (uid) void updateDefaultWorkspace(uid, wsId);
+  };
+
+  const handleUploadFiles = async (fileList: FileList | File[]) => {
+    if (!user || !activeWorkspaceId) return;
+    const files = Array.from(fileList);
+    if (files.length === 0) return;
+
+    const targetFolder = activeNav === 'drive' ? currentFolderId : 'root';
+    const provider = githubConfig ? 'github' : 'firebase_inline';
+
+    const newTasks: UploadTask[] = files.map((file) => ({
+      id: generateSafeId('up'),
+      fileName: file.name,
+      size: file.size,
+      status: 'uploading',
+      progress: 30,
+      provider,
+    }));
+
+    setUploadTasks((prev) => [...newTasks, ...prev].slice(0, 12));
+
+    for (let i = 0; i < files.length; i++) {
+      const file = files[i];
+      const taskId = newTasks[i].id;
+      try {
+        await uploadNasFile(activeWorkspaceId, targetFolder, file, user, githubConfig);
+        setUploadTasks((prev) =>
+          prev.map((t) => (t.id === taskId ? { ...t, status: 'done', progress: 100 } : t))
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '업로드 실패';
+        setUploadTasks((prev) =>
+          prev.map((t) => (t.id === taskId ? { ...t, status: 'error', errorMessage: msg } : t))
+        );
+        showToast(msg, 'error');
+      }
+    }
+  };
+
+  const handleDownloadNode = async (node: NasNode) => {
+    if (!activeWorkspaceId) return;
+    if (node.storageProvider === 'external_link') {
+      const a = document.createElement('a');
+      a.href = node.externalUrl;
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      a.click();
+      return;
+    }
+
+    try {
+      showToast(`'${node.name}' 다운로드 준비 중...`);
+      const { objectUrl } = await fetchFileContent(activeWorkspaceId, node, githubConfig);
+      const a = document.createElement('a');
+      a.href = objectUrl;
+      a.download = node.name;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      window.setTimeout(() => URL.revokeObjectURL(objectUrl), 10000);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '다운로드 실패', 'error');
+    }
+  };
+
+  const handleDownloadIncomingShare = async () => {
+    if (!incomingShare) return;
+    try {
+      const nodeSnap = await getDoc(
+        doc(db, 'workspaces', incomingShare.workspaceId, 'nodes', incomingShare.nodeId)
+      );
+      if (!nodeSnap.exists()) {
+        showToast('원본 파일을 찾을 수 없습니다.', 'error');
+        return;
+      }
+      const nodeData = nodeSnap.data() as NasNode;
+      let gh: GitHubStorageConfig | null = null;
+      if (nodeData.storageProvider === 'github') {
+        const ghSnap = await getDoc(
+          doc(db, 'workspaces', incomingShare.workspaceId, 'storageConfig', 'github')
+        );
+        gh = ghSnap.exists() ? (ghSnap.data() as GitHubStorageConfig) : null;
+      }
+      const { objectUrl } = await fetchFileContent(incomingShare.workspaceId, nodeData, gh);
+      const a = document.createElement('a');
+      a.href = objectUrl;
+      a.download = nodeData.name;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      window.setTimeout(() => URL.revokeObjectURL(objectUrl), 10000);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '공유 파일 다운로드 실패', 'error');
+    }
+  };
+
+  // Boot loading
+  if (!authReady) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center gap-2.5 text-sm text-slate-600">
+        <Loader2 className="w-4 h-4 animate-spin text-blue-600" />
+        TeamVault NAS 연결 중...
+      </div>
+    );
+  }
+
+  // Unauthenticated
+  if (!user) {
+    return <LoginView />;
+  }
+
+  // Waiting for memberships list
+  if (!membershipsLoaded) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center gap-2.5 text-sm text-slate-600">
+        <Loader2 className="w-4 h-4 animate-spin text-blue-600" />
+        사내 워크스페이스 불러오는 중...
+      </div>
+    );
+  }
+
+  const mustOnboard = memberships.length === 0;
+
+  return (
+    <div className="min-h-screen bg-slate-50 text-slate-900 flex">
+      <Sidebar
+        user={user}
+        memberships={memberships}
+        activeWorkspace={workspace}
+        currentRole={currentRole}
+        activeNav={activeNav}
+        onSelectNav={(nav) => {
+          setActiveNav(nav);
+          if (nav !== 'drive') setSelectedNodeId(null);
+        }}
+        onSelectWorkspace={handleSelectWorkspace}
+        onOpenNewWorkspace={() => setShowOnboarding(true)}
+        onSignOut={() => void signOutUser()}
+        counts={counts}
+        mobileOpen={mobileMenuOpen}
+        onCloseMobile={() => setMobileMenuOpen(false)}
+      />
+
+      <div className="flex-1 flex flex-col min-w-0 h-screen overflow-hidden">
+        {/* Mobile Top Header */}
+        <header className="lg:hidden h-14 px-4 bg-white border-b border-slate-200 flex items-center justify-between shrink-0">
+          <button
+            type="button"
+            onClick={() => setMobileMenuOpen(true)}
+            aria-label="메뉴 열기"
+            className="p-2 -ml-2 text-slate-600 hover:text-slate-900 rounded-md"
+          >
+            <Menu className="w-5 h-5" />
+          </button>
+          <span className="text-sm font-bold text-slate-900 truncate">
+            {workspace?.name || 'TeamVault NAS'}
+          </span>
+          <div className="w-9" />
+        </header>
+
+        {/* Main Workspace Split (Content + Inspector Drawer) */}
+        <div className="flex-1 flex min-h-0 overflow-hidden">
+          {workspace ? (
+            <>
+              {(activeNav === 'drive' ||
+                activeNav === 'recent' ||
+                activeNav === 'starred' ||
+                activeNav === 'trash') && (
+                <FileExplorer
+                  mode={activeNav}
+                  nodes={nodes}
+                  loading={nodesLoading}
+                  currentFolderId={currentFolderId}
+                  onChangeFolder={(folderId) => {
+                    setCurrentFolderId(folderId);
+                    setSelectedNodeId(null);
+                  }}
+                  selectedNodeId={selectedNodeId}
+                  onSelectNode={(node) => setSelectedNodeId(node.id)}
+                  currentRole={currentRole}
+                  currentUserId={user.uid}
+                  githubConnected={workspace.githubConnected}
+                  uploadTasks={uploadTasks}
+                  onClearUploadTasks={() => setUploadTasks([])}
+                  onUploadFiles={handleUploadFiles}
+                  onCreateFolder={async (name) => {
+                    await createFolder(workspace.id, currentFolderId, name, user);
+                    showToast(`'${name}' 폴더가 생성되었습니다.`);
+                  }}
+                  onAddExternalLink={async (name, url, desc) => {
+                    await addExternalLinkNode(workspace.id, currentFolderId, name, url, desc, user);
+                    showToast(`'${name}' 외부 링크가 등록되었습니다.`);
+                  }}
+                  onToggleStar={async (node) => {
+                    await toggleStarNode(workspace.id, node.id, !node.isStarred, user);
+                  }}
+                  onTrashOrRestore={async (node, toTrash) => {
+                    await trashOrRestoreNode(workspace.id, node, toTrash, user);
+                    if (selectedNodeId === node.id) setSelectedNodeId(null);
+                    showToast(
+                      toTrash
+                        ? `'${node.name}'을(를) 휴지통으로 이동했습니다.`
+                        : `'${node.name}'을(를) 복원했습니다.`
+                    );
+                  }}
+                  onPermanentDelete={async (node) => {
+                    try {
+                      await permanentlyDeleteNode(workspace.id, node, githubConfig, user);
+                      if (selectedNodeId === node.id) setSelectedNodeId(null);
+                      showToast(`'${node.name}'을(를) 영구 삭제했습니다.`);
+                    } catch (err) {
+                      showToast(err instanceof Error ? err.message : '영구 삭제 실패', 'error');
+                    }
+                  }}
+                  onRenameOrMove={async (node, newName, newParentId) => {
+                    await updateNasNodeMeta(
+                      workspace.id,
+                      node.id,
+                      { name: newName, parentId: newParentId },
+                      user
+                    );
+                    showToast('항목 정보가 수정되었습니다.');
+                  }}
+                  onDownloadNode={handleDownloadNode}
+                  onOpenStorageSetup={() => setActiveNav('storage')}
+                />
+              )}
+
+              {activeNav === 'shares' && (
+                <ShareLinksView
+                  workspaceId={workspace.id}
+                  shares={shares}
+                  currentRole={currentRole}
+                  currentUserId={user.uid}
+                  onToast={showToast}
+                />
+              )}
+
+              {activeNav === 'team' && (
+                <TeamManagementView
+                  workspace={workspace}
+                  user={user}
+                  currentRole={currentRole}
+                  members={members}
+                  onToast={showToast}
+                />
+              )}
+
+              {activeNav === 'storage' && (
+                <StorageSettingsView
+                  workspace={workspace}
+                  user={user}
+                  currentRole={currentRole}
+                  githubConfig={githubConfig}
+                  nodes={nodes}
+                  activities={activities}
+                  onToast={showToast}
+                />
+              )}
+
+              {selectedNode &&
+                (activeNav === 'drive' ||
+                  activeNav === 'recent' ||
+                  activeNav === 'starred' ||
+                  activeNav === 'trash') && (
+                  <FileInspectorDrawer
+                    workspaceId={workspace.id}
+                    node={selectedNode}
+                    user={user}
+                    currentRole={currentRole}
+                    githubConfig={githubConfig}
+                    onClose={() => setSelectedNodeId(null)}
+                    onToggleStar={(n) => void toggleStarNode(workspace.id, n.id, !n.isStarred, user)}
+                    onDownload={handleDownloadNode}
+                    onToast={showToast}
+                  />
+                )}
+            </>
+          ) : (
+            <div className="flex-1 flex items-center justify-center p-6 text-sm text-slate-500">
+              워크스페이스를 준비하는 중입니다...
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Onboarding / New Workspace Modal */}
+      {(mustOnboard || showOnboarding) && (
+        <OnboardingModal
+          user={user}
+          allowClose={!mustOnboard}
+          onClose={() => setShowOnboarding(false)}
+          onCompleted={(wsId) => {
+            setActiveWorkspaceId(wsId);
+            setShowOnboarding(false);
+            setActiveNav('drive');
+            showToast('사내 NAS 워크스페이스가 준비되었습니다.');
+          }}
+        />
+      )}
+
+      {/* Incoming Share Link Modal */}
+      {incomingShare && (
+        <SharedLinkModal
+          share={incomingShare}
+          canDownloadDirectly={memberships.some((m) => m.workspaceId === incomingShare.workspaceId)}
+          onDownload={handleDownloadIncomingShare}
+          onClose={() => {
+            setIncomingShare(null);
+            window.history.replaceState({}, '', window.location.pathname);
+          }}
+        />
+      )}
+
+      {/* Toast Notification */}
+      {toast && (
+        <div
+          role="status"
+          className={`fixed bottom-5 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-lg shadow-lg text-xs font-medium flex items-center gap-3 max-w-md ${
+            toast.tone === 'error'
+              ? 'bg-red-700 text-white'
+              : 'bg-slate-900 text-white'
+          }`}
+        >
+          <span>{toast.message}</span>
+          <button
+            type="button"
+            onClick={() => setToast(null)}
+            aria-label="알림 닫기"
+            className="text-white/70 hover:text-white shrink-0"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default function App() {
+  return (
+    <ErrorBoundary>
+      <NasWorkspaceApp />
+    </ErrorBoundary>
+  );
+}

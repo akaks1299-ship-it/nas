@@ -1,0 +1,990 @@
+import type { User } from 'firebase/auth';
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  increment,
+  limit,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+  writeBatch,
+} from 'firebase/firestore';
+import type {
+  ActivityAction,
+  GitHubStorageConfig,
+  NasNode,
+  ShareLink,
+  Workspace,
+  WorkspaceInvite,
+  WorkspaceRole,
+} from '../types/nas';
+import { db, handleFirestoreError, OperationType } from './firebase';
+import {
+  base64ToBlob,
+  deleteFileFromGitHub,
+  downloadFileFromGitHub,
+  fileToBase64,
+  uploadBase64ToGitHub,
+  uploadFileToGitHub,
+} from './githubStorage';
+import {
+  generateInviteCode,
+  generateSafeId,
+  isTextPreviewable,
+  sanitizeTags,
+  SCHEMA_LIMITS,
+  truncate,
+} from './validation';
+
+function safeDisplayName(user: User): string {
+  return truncate(user.displayName || user.email?.split('@')[0] || '팀원', SCHEMA_LIMITS.DISPLAY_NAME_MAX);
+}
+
+function safePhotoURL(user: User): string {
+  return truncate(user.photoURL || '', SCHEMA_LIMITS.PHOTO_URL_MAX);
+}
+
+export async function ensureUserProfile(user: User): Promise<void> {
+  const path = `users/${user.uid}`;
+  const ref = doc(db, 'users', user.uid);
+  try {
+    const snap = await getDoc(ref);
+    if (!snap.exists()) {
+      await setDoc(ref, {
+        uid: user.uid,
+        displayName: safeDisplayName(user),
+        email: truncate(user.email || '', SCHEMA_LIMITS.EMAIL_MAX),
+        photoURL: safePhotoURL(user),
+        defaultWorkspaceId: '',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      const existing = snap.data();
+      const nextName = safeDisplayName(user);
+      const nextPhoto = safePhotoURL(user);
+      if (existing.displayName !== nextName || existing.photoURL !== nextPhoto) {
+        await updateDoc(ref, {
+          displayName: nextName,
+          photoURL: nextPhoto,
+          updatedAt: serverTimestamp(),
+        });
+      }
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function updateDefaultWorkspace(uid: string, workspaceId: string): Promise<void> {
+  const path = `users/${uid}`;
+  try {
+    await updateDoc(doc(db, 'users', uid), {
+      defaultWorkspaceId: truncate(workspaceId, SCHEMA_LIMITS.ID_MAX),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function logWorkspaceActivity(
+  workspaceId: string,
+  user: User,
+  action: ActivityAction,
+  targetName: string,
+  details: string
+): Promise<void> {
+  const activityId = generateSafeId('act');
+  const path = `workspaces/${workspaceId}/activities/${activityId}`;
+  try {
+    await setDoc(doc(db, 'workspaces', workspaceId, 'activities', activityId), {
+      workspaceId,
+      actorId: user.uid,
+      actorName: safeDisplayName(user),
+      action,
+      targetName: truncate(targetName, SCHEMA_LIMITS.ACTIVITY_TARGET_MAX) || '항목',
+      details: truncate(details, SCHEMA_LIMITS.ACTIVITY_DETAILS_MAX),
+      createdAt: serverTimestamp(),
+    });
+  } catch (error) {
+    // Non-fatal audit logging failure surfaces structured context cleanly
+    console.warn('Activity log skipped:', path, error);
+  }
+}
+
+export async function createWorkspace(
+  user: User,
+  name: string,
+  description: string,
+  department: string
+): Promise<string> {
+  const workspaceId = generateSafeId('ws');
+  const cleanName = truncate(name, SCHEMA_LIMITS.WORKSPACE_NAME_MAX) || '사내 공용 NAS';
+  const cleanDesc = truncate(description, SCHEMA_LIMITS.WORKSPACE_DESC_MAX);
+  const cleanDept = truncate(department || '관리팀', SCHEMA_LIMITS.DEPARTMENT_MAX);
+
+  try {
+    // Atomic batch: Workspace + Owner Member + User Membership Index
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'workspaces', workspaceId), {
+      id: workspaceId,
+      name: cleanName,
+      description: cleanDesc,
+      ownerId: user.uid,
+      storageMode: 'firebase_inline',
+      githubConnected: false,
+      githubRepoLabel: '',
+      totalFiles: 0,
+      totalBytes: 0,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    batch.set(doc(db, 'workspaces', workspaceId, 'members', user.uid), {
+      uid: user.uid,
+      workspaceId,
+      displayName: safeDisplayName(user),
+      photoURL: safePhotoURL(user),
+      department: cleanDept,
+      role: 'owner',
+      inviteCodeUsed: '',
+      joinedAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    batch.set(doc(db, 'users', user.uid, 'memberships', workspaceId), {
+      workspaceId,
+      workspaceName: cleanName,
+      role: 'owner',
+      joinedAt: serverTimestamp(),
+    });
+
+    await batch.commit();
+
+    // Seed 3 clean starter folders for an immediately usable company NAS structure
+    const starterFolders = ['공용 문서함', '프로젝트 자료', '디자인 · 미디어'];
+    const seedBatch = writeBatch(db);
+    for (const folderName of starterFolders) {
+      const nodeId = generateSafeId('fld');
+      seedBatch.set(doc(db, 'workspaces', workspaceId, 'nodes', nodeId), {
+        id: nodeId,
+        workspaceId,
+        name: folderName,
+        type: 'folder',
+        parentId: 'root',
+        mimeType: 'inode/directory',
+        size: 0,
+        storageProvider: 'none',
+        githubPath: '',
+        githubSha: '',
+        githubRepo: '',
+        externalUrl: '',
+        description: '',
+        tags: [],
+        isStarred: false,
+        isTrashed: false,
+        createdBy: user.uid,
+        createdByName: safeDisplayName(user),
+        updatedBy: user.uid,
+        updatedByName: safeDisplayName(user),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    await seedBatch.commit();
+
+    await updateDefaultWorkspace(user.uid, workspaceId);
+    await logWorkspaceActivity(workspaceId, user, 'create_folder', cleanName, '사내 NAS 워크스페이스 생성 및 기본 폴더 초기화');
+    return workspaceId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `workspaces/${workspaceId}`);
+  }
+}
+
+export async function joinWorkspaceByInvite(
+  user: User,
+  rawInviteCode: string,
+  department: string
+): Promise<{ workspaceId: string; workspaceName: string }> {
+  const code = rawInviteCode.trim().toUpperCase();
+  if (!code || code.length < SCHEMA_LIMITS.INVITE_CODE_MIN || !SCHEMA_LIMITS.ID_PATTERN.test(code)) {
+    throw new Error('올바른 형식의 초대 코드를 입력해 주세요. (예: TV-AB12CD34)');
+  }
+
+  let inviteSnap;
+  try {
+    inviteSnap = await getDoc(doc(db, 'workspaceInvites', code));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, `workspaceInvites/${code}`);
+  }
+
+  if (!inviteSnap.exists()) {
+    throw new Error('존재하지 않는 초대 코드입니다. 관리자에게 코드를 다시 확인해 주세요.');
+  }
+
+  const invite = inviteSnap.data() as WorkspaceInvite;
+  if (!invite.active) {
+    throw new Error('비활성화되었거나 만료된 초대 코드입니다.');
+  }
+
+  const wsId = invite.workspaceId;
+  const cleanDept = truncate(department || '구성원', SCHEMA_LIMITS.DEPARTMENT_MAX);
+
+  try {
+    // Check if already a member
+    const existingMember = await getDoc(doc(db, 'workspaces', wsId, 'members', user.uid));
+    if (existingMember.exists()) {
+      const memRef = doc(db, 'users', user.uid, 'memberships', wsId);
+      const memSnap = await getDoc(memRef);
+      if (!memSnap.exists()) {
+        await setDoc(memRef, {
+          workspaceId: wsId,
+          workspaceName: truncate(invite.workspaceName, SCHEMA_LIMITS.WORKSPACE_NAME_MAX),
+          role: existingMember.data().role || invite.role,
+          joinedAt: serverTimestamp(),
+        });
+      }
+      return { workspaceId: wsId, workspaceName: invite.workspaceName };
+    }
+
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'workspaces', wsId, 'members', user.uid), {
+      uid: user.uid,
+      workspaceId: wsId,
+      displayName: safeDisplayName(user),
+      photoURL: safePhotoURL(user),
+      department: cleanDept,
+      role: invite.role,
+      inviteCodeUsed: code,
+      joinedAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    batch.set(doc(db, 'users', user.uid, 'memberships', wsId), {
+      workspaceId: wsId,
+      workspaceName: truncate(invite.workspaceName, SCHEMA_LIMITS.WORKSPACE_NAME_MAX),
+      role: invite.role,
+      joinedAt: serverTimestamp(),
+    });
+
+    await batch.commit();
+    await updateDefaultWorkspace(user.uid, wsId);
+    await logWorkspaceActivity(wsId, user, 'join_team', safeDisplayName(user), `초대 코드(${code})로 참여 (${cleanDept})`);
+    return { workspaceId: wsId, workspaceName: invite.workspaceName };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `workspaces/${wsId}/members/${user.uid}`);
+  }
+}
+
+export async function createFolder(
+  workspaceId: string,
+  parentId: string,
+  name: string,
+  user: User
+): Promise<string> {
+  const cleanName = truncate(name, SCHEMA_LIMITS.NODE_NAME_MAX);
+  if (!cleanName) throw new Error('폴더 이름을 입력해 주세요.');
+
+  const nodeId = generateSafeId('fld');
+  const path = `workspaces/${workspaceId}/nodes/${nodeId}`;
+  try {
+    await setDoc(doc(db, 'workspaces', workspaceId, 'nodes', nodeId), {
+      id: nodeId,
+      workspaceId,
+      name: cleanName,
+      type: 'folder',
+      parentId: parentId || 'root',
+      mimeType: 'inode/directory',
+      size: 0,
+      storageProvider: 'none',
+      githubPath: '',
+      githubSha: '',
+      githubRepo: '',
+      externalUrl: '',
+      description: '',
+      tags: [],
+      isStarred: false,
+      isTrashed: false,
+      createdBy: user.uid,
+      createdByName: safeDisplayName(user),
+      updatedBy: user.uid,
+      updatedByName: safeDisplayName(user),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    await logWorkspaceActivity(workspaceId, user, 'create_folder', cleanName, '새 폴더 생성');
+    return nodeId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function uploadNasFile(
+  workspaceId: string,
+  parentId: string,
+  file: File,
+  user: User,
+  githubConfig: GitHubStorageConfig | null
+): Promise<string> {
+  const nodeId = generateSafeId('fil');
+  const cleanName = truncate(file.name, SCHEMA_LIMITS.NODE_NAME_MAX) || 'untitled';
+  const cleanMime = truncate(file.type || 'application/octet-stream', SCHEMA_LIMITS.MIME_TYPE_MAX);
+
+  if (githubConfig) {
+    if (file.size > SCHEMA_LIMITS.GITHUB_MAX_RAW_BYTES) {
+      throw new Error('GitHub 무료 저장소 직접 업로드는 파일당 최대 24MB까지 지원합니다. 대용량 파일은 외부 링크 등록을 사용해 주세요.');
+    }
+
+    const ghResult = await uploadFileToGitHub(githubConfig, file, nodeId);
+
+    const path = `workspaces/${workspaceId}/nodes/${nodeId}`;
+    try {
+      await setDoc(doc(db, 'workspaces', workspaceId, 'nodes', nodeId), {
+        id: nodeId,
+        workspaceId,
+        name: cleanName,
+        type: 'file',
+        parentId: parentId || 'root',
+        mimeType: cleanMime,
+        size: file.size,
+        storageProvider: 'github',
+        githubPath: truncate(ghResult.path, SCHEMA_LIMITS.GITHUB_PATH_MAX),
+        githubSha: truncate(ghResult.sha, SCHEMA_LIMITS.GITHUB_SHA_MAX),
+        githubRepo: truncate(ghResult.repo, SCHEMA_LIMITS.GITHUB_REPO_MAX),
+        externalUrl: '',
+        description: '',
+        tags: [],
+        isStarred: false,
+        isTrashed: false,
+        createdBy: user.uid,
+        createdByName: safeDisplayName(user),
+        updatedBy: user.uid,
+        updatedByName: safeDisplayName(user),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      await updateDoc(doc(db, 'workspaces', workspaceId), {
+        totalFiles: increment(1),
+        totalBytes: increment(file.size),
+        updatedAt: serverTimestamp(),
+      });
+
+      await logWorkspaceActivity(workspaceId, user, 'upload', cleanName, `GitHub 저장소 업로드 (${ghResult.repo})`);
+      return nodeId;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, path);
+    }
+  } else {
+    // Firebase Quick-Drop inline blob mode (for immediate use before GitHub is connected)
+    if (file.size > SCHEMA_LIMITS.INLINE_MAX_RAW_BYTES) {
+      throw new Error(
+        'GitHub 저장소 연동 전에는 500KB 이하의 문서·이미지만 즉시 업로드할 수 있습니다. 상단 또는 좌측 [저장소 연동]에서 무료 GitHub 리포지토리를 연결하면 최대 24MB까지 무료로 업로드할 수 있습니다.'
+      );
+    }
+
+    const base64 = await fileToBase64(file);
+    const path = `workspaces/${workspaceId}/nodes/${nodeId}`;
+    try {
+      const batch = writeBatch(db);
+      batch.set(doc(db, 'workspaces', workspaceId, 'nodes', nodeId), {
+        id: nodeId,
+        workspaceId,
+        name: cleanName,
+        type: 'file',
+        parentId: parentId || 'root',
+        mimeType: cleanMime,
+        size: file.size,
+        storageProvider: 'firebase_inline',
+        githubPath: '',
+        githubSha: '',
+        githubRepo: '',
+        externalUrl: '',
+        description: '',
+        tags: [],
+        isStarred: false,
+        isTrashed: false,
+        createdBy: user.uid,
+        createdByName: safeDisplayName(user),
+        updatedBy: user.uid,
+        updatedByName: safeDisplayName(user),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      batch.set(doc(db, 'workspaces', workspaceId, 'blobs', nodeId), {
+        nodeId,
+        workspaceId,
+        mimeType: cleanMime,
+        contentBase64: base64,
+        createdBy: user.uid,
+        createdAt: serverTimestamp(),
+      });
+
+      await batch.commit();
+
+      await updateDoc(doc(db, 'workspaces', workspaceId), {
+        totalFiles: increment(1),
+        totalBytes: increment(file.size),
+        updatedAt: serverTimestamp(),
+      });
+
+      await logWorkspaceActivity(workspaceId, user, 'upload', cleanName, 'Firebase 빠른 저장소 업로드');
+      return nodeId;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, path);
+    }
+  }
+}
+
+export async function addExternalLinkNode(
+  workspaceId: string,
+  parentId: string,
+  name: string,
+  externalUrl: string,
+  description: string,
+  user: User
+): Promise<string> {
+  const cleanName = truncate(name, SCHEMA_LIMITS.NODE_NAME_MAX);
+  const cleanUrl = truncate(externalUrl, SCHEMA_LIMITS.EXTERNAL_URL_MAX);
+  if (!cleanName || !cleanUrl) {
+    throw new Error('파일 이름과 외부 URL을 모두 입력해 주세요.');
+  }
+  if (!/^https?:\/\//i.test(cleanUrl)) {
+    throw new Error('URL은 https:// 또는 http://로 시작해야 합니다.');
+  }
+
+  const nodeId = generateSafeId('lnk');
+  const path = `workspaces/${workspaceId}/nodes/${nodeId}`;
+  try {
+    await setDoc(doc(db, 'workspaces', workspaceId, 'nodes', nodeId), {
+      id: nodeId,
+      workspaceId,
+      name: cleanName,
+      type: 'file',
+      parentId: parentId || 'root',
+      mimeType: 'text/uri-list',
+      size: 0,
+      storageProvider: 'external_link',
+      githubPath: '',
+      githubSha: '',
+      githubRepo: '',
+      externalUrl: cleanUrl,
+      description: truncate(description, SCHEMA_LIMITS.NODE_DESC_MAX),
+      tags: ['외부링크'],
+      isStarred: false,
+      isTrashed: false,
+      createdBy: user.uid,
+      createdByName: safeDisplayName(user),
+      updatedBy: user.uid,
+      updatedByName: safeDisplayName(user),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    await updateDoc(doc(db, 'workspaces', workspaceId), {
+      totalFiles: increment(1),
+      updatedAt: serverTimestamp(),
+    });
+
+    await logWorkspaceActivity(workspaceId, user, 'upload', cleanName, '대용량 외부 링크 파일 등록');
+    return nodeId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateNasNodeMeta(
+  workspaceId: string,
+  nodeId: string,
+  updates: { name?: string; parentId?: string; description?: string; tags?: string[] },
+  user: User
+): Promise<void> {
+  const path = `workspaces/${workspaceId}/nodes/${nodeId}`;
+  const payload: Record<string, unknown> = {
+    updatedBy: user.uid,
+    updatedByName: safeDisplayName(user),
+    updatedAt: serverTimestamp(),
+  };
+  if (updates.name !== undefined) payload.name = truncate(updates.name, SCHEMA_LIMITS.NODE_NAME_MAX);
+  if (updates.parentId !== undefined) payload.parentId = updates.parentId;
+  if (updates.description !== undefined) payload.description = truncate(updates.description, SCHEMA_LIMITS.NODE_DESC_MAX);
+  if (updates.tags !== undefined) payload.tags = sanitizeTags(updates.tags);
+
+  try {
+    await updateDoc(doc(db, 'workspaces', workspaceId, 'nodes', nodeId), payload);
+    if (updates.name) {
+      await logWorkspaceActivity(workspaceId, user, 'rename', updates.name, '이름 또는 정보 수정');
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function toggleStarNode(
+  workspaceId: string,
+  nodeId: string,
+  nextStarred: boolean,
+  user: User
+): Promise<void> {
+  const path = `workspaces/${workspaceId}/nodes/${nodeId}`;
+  try {
+    await updateDoc(doc(db, 'workspaces', workspaceId, 'nodes', nodeId), {
+      isStarred: nextStarred,
+      updatedBy: user.uid,
+      updatedByName: safeDisplayName(user),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function trashOrRestoreNode(
+  workspaceId: string,
+  node: NasNode,
+  isTrashed: boolean,
+  user: User
+): Promise<void> {
+  const path = `workspaces/${workspaceId}/nodes/${node.id}`;
+  try {
+    await updateDoc(doc(db, 'workspaces', workspaceId, 'nodes', node.id), {
+      isTrashed,
+      updatedBy: user.uid,
+      updatedByName: safeDisplayName(user),
+      updatedAt: serverTimestamp(),
+    });
+    await logWorkspaceActivity(
+      workspaceId,
+      user,
+      isTrashed ? 'trash' : 'restore',
+      node.name,
+      isTrashed ? '휴지통으로 이동' : '휴지통에서 복원'
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function permanentlyDeleteNode(
+  workspaceId: string,
+  node: NasNode,
+  githubConfig: GitHubStorageConfig | null,
+  user: User
+): Promise<void> {
+  const path = `workspaces/${workspaceId}/nodes/${node.id}`;
+  try {
+    if (node.type === 'file' && node.storageProvider === 'github' && githubConfig && node.githubPath && node.githubSha) {
+      await deleteFileFromGitHub(githubConfig, node.githubPath, node.githubSha);
+    }
+
+    if (node.type === 'file' && node.storageProvider === 'firebase_inline') {
+      await deleteDoc(doc(db, 'workspaces', workspaceId, 'blobs', node.id)).catch(() => {});
+    }
+
+    await deleteDoc(doc(db, 'workspaces', workspaceId, 'nodes', node.id));
+
+    if (node.type === 'file') {
+      await updateDoc(doc(db, 'workspaces', workspaceId), {
+        totalFiles: increment(-1),
+        totalBytes: increment(-Math.max(0, node.size)),
+        updatedAt: serverTimestamp(),
+      }).catch(() => {});
+    }
+
+    await logWorkspaceActivity(workspaceId, user, 'delete', node.name, '파일 영구 삭제');
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function fetchFileContent(
+  workspaceId: string,
+  node: NasNode,
+  githubConfig: GitHubStorageConfig | null
+): Promise<{ blob: Blob; objectUrl: string; textPreview: string | null }> {
+  let blob: Blob;
+
+  if (node.storageProvider === 'github') {
+    if (!githubConfig) {
+      throw new Error('GitHub 저장소 연결 정보가 없습니다. 관리자에게 저장소 연동을 요청해 주세요.');
+    }
+    blob = await downloadFileFromGitHub(githubConfig, node.githubPath, node.githubSha, node.mimeType);
+  } else if (node.storageProvider === 'firebase_inline') {
+    const path = `workspaces/${workspaceId}/blobs/${node.id}`;
+    let snap;
+    try {
+      snap = await getDoc(doc(db, 'workspaces', workspaceId, 'blobs', node.id));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.GET, path);
+    }
+    if (!snap.exists()) {
+      throw new Error('저장된 파일 본문을 찾을 수 없습니다.');
+    }
+    const data = snap.data();
+    blob = base64ToBlob(String(data.contentBase64 || ''), node.mimeType);
+  } else {
+    throw new Error('외부 링크 항목은 새 탭에서 직접 열어주세요.');
+  }
+
+  const objectUrl = URL.createObjectURL(blob);
+  let textPreview: string | null = null;
+  if (isTextPreviewable(node.mimeType, node.name) && blob.size <= 350 * 1024) {
+    textPreview = await blob.text();
+  }
+  return { blob, objectUrl, textPreview };
+}
+
+export async function migrateInlineNodeToGitHub(
+  workspaceId: string,
+  node: NasNode,
+  githubConfig: GitHubStorageConfig,
+  user: User
+): Promise<void> {
+  if (node.storageProvider !== 'firebase_inline') return;
+  const blobPath = `workspaces/${workspaceId}/blobs/${node.id}`;
+  let snap;
+  try {
+    snap = await getDoc(doc(db, 'workspaces', workspaceId, 'blobs', node.id));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, blobPath);
+  }
+  if (!snap.exists()) throw new Error('마이그레이션할 원본 데이터가 없습니다.');
+  const base64 = String(snap.data().contentBase64 || '');
+
+  const ghResult = await uploadBase64ToGitHub(githubConfig, base64, node.name, node.id);
+
+  const nodePath = `workspaces/${workspaceId}/nodes/${node.id}`;
+  try {
+    await updateDoc(doc(db, 'workspaces', workspaceId, 'nodes', node.id), {
+      storageProvider: 'github',
+      githubPath: truncate(ghResult.path, SCHEMA_LIMITS.GITHUB_PATH_MAX),
+      githubSha: truncate(ghResult.sha, SCHEMA_LIMITS.GITHUB_SHA_MAX),
+      githubRepo: truncate(ghResult.repo, SCHEMA_LIMITS.GITHUB_REPO_MAX),
+      updatedBy: user.uid,
+      updatedByName: safeDisplayName(user),
+      updatedAt: serverTimestamp(),
+    });
+    await deleteDoc(doc(db, 'workspaces', workspaceId, 'blobs', node.id)).catch(() => {});
+    await logWorkspaceActivity(workspaceId, user, 'connect_github', node.name, `GitHub(${ghResult.repo})로 저장소 이전 완료`);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, nodePath);
+  }
+}
+
+export async function saveGitHubConfig(
+  workspaceId: string,
+  input: {
+    owner: string;
+    repo: string;
+    branch: string;
+    basePath: string;
+    accessToken: string;
+    repoPrivate: boolean;
+    repoSizeKb: number;
+  },
+  user: User,
+  hasExistingConfig: boolean
+): Promise<void> {
+  const path = `workspaces/${workspaceId}/storageConfig/github`;
+  const owner = truncate(input.owner, SCHEMA_LIMITS.GITHUB_OWNER_MAX);
+  const repo = truncate(input.repo, SCHEMA_LIMITS.GITHUB_OWNER_MAX);
+  const branch = truncate(input.branch || 'main', SCHEMA_LIMITS.GITHUB_OWNER_MAX);
+  const basePath = truncate(input.basePath.replace(/^\/+|\/+$/g, ''), 120);
+  const accessToken = truncate(input.accessToken, SCHEMA_LIMITS.GITHUB_TOKEN_MAX);
+
+  try {
+    if (hasExistingConfig) {
+      await updateDoc(doc(db, 'workspaces', workspaceId, 'storageConfig', 'github'), {
+        owner,
+        repo,
+        branch,
+        basePath,
+        accessToken,
+        repoPrivate: input.repoPrivate,
+        repoSizeKb: input.repoSizeKb,
+        updatedBy: user.uid,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(doc(db, 'workspaces', workspaceId, 'storageConfig', 'github'), {
+        provider: 'github',
+        owner,
+        repo,
+        branch,
+        basePath,
+        accessToken,
+        repoPrivate: input.repoPrivate,
+        repoSizeKb: input.repoSizeKb,
+        updatedBy: user.uid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    await updateDoc(doc(db, 'workspaces', workspaceId), {
+      storageMode: 'github',
+      githubConnected: true,
+      githubRepoLabel: truncate(`${owner}/${repo}`, SCHEMA_LIMITS.GITHUB_REPO_MAX),
+      updatedAt: serverTimestamp(),
+    });
+
+    await logWorkspaceActivity(workspaceId, user, 'connect_github', `${owner}/${repo}`, `GitHub 저장소 연동 (${branch})`);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function disconnectGitHubConfig(workspaceId: string, user: User): Promise<void> {
+  const path = `workspaces/${workspaceId}/storageConfig/github`;
+  try {
+    await deleteDoc(doc(db, 'workspaces', workspaceId, 'storageConfig', 'github'));
+    await updateDoc(doc(db, 'workspaces', workspaceId), {
+      storageMode: 'firebase_inline',
+      githubConnected: false,
+      githubRepoLabel: '',
+      updatedAt: serverTimestamp(),
+    });
+    await logWorkspaceActivity(workspaceId, user, 'connect_github', 'GitHub 저장소', 'GitHub 저장소 연결 해제');
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function createInviteCode(
+  workspace: Workspace,
+  role: 'admin' | 'editor' | 'viewer',
+  user: User
+): Promise<string> {
+  const code = generateInviteCode();
+  const path = `workspaceInvites/${code}`;
+  const payload = {
+    code,
+    workspaceId: workspace.id,
+    workspaceName: truncate(workspace.name, SCHEMA_LIMITS.WORKSPACE_NAME_MAX),
+    role,
+    createdBy: user.uid,
+    active: true,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'workspaceInvites', code), payload);
+    batch.set(doc(db, 'workspaces', workspace.id, 'invites', code), payload);
+    await batch.commit();
+    return code;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function toggleInviteCode(
+  workspaceId: string,
+  code: string,
+  active: boolean
+): Promise<void> {
+  const path = `workspaceInvites/${code}`;
+  try {
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'workspaceInvites', code), {
+      active,
+      updatedAt: serverTimestamp(),
+    });
+    batch.update(doc(db, 'workspaces', workspaceId, 'invites', code), {
+      active,
+      updatedAt: serverTimestamp(),
+    });
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteInviteCode(workspaceId: string, code: string): Promise<void> {
+  const path = `workspaceInvites/${code}`;
+  try {
+    const batch = writeBatch(db);
+    batch.delete(doc(db, 'workspaceInvites', code));
+    batch.delete(doc(db, 'workspaces', workspaceId, 'invites', code));
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function updateMemberRole(
+  workspaceId: string,
+  memberUid: string,
+  role: 'admin' | 'editor' | 'viewer',
+  department: string
+): Promise<void> {
+  const path = `workspaces/${workspaceId}/members/${memberUid}`;
+  try {
+    await updateDoc(doc(db, 'workspaces', workspaceId, 'members', memberUid), {
+      role,
+      department: truncate(department, SCHEMA_LIMITS.DEPARTMENT_MAX),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function removeMember(workspaceId: string, memberUid: string): Promise<void> {
+  const path = `workspaces/${workspaceId}/members/${memberUid}`;
+  try {
+    await deleteDoc(doc(db, 'workspaces', workspaceId, 'members', memberUid));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function createShareLink(
+  workspaceId: string,
+  node: NasNode,
+  user: User
+): Promise<string> {
+  if (node.type !== 'file' || node.storageProvider === 'none') {
+    throw new Error('파일만 공유 링크를 생성할 수 있습니다.');
+  }
+  const shareId = generateSafeId('shr');
+  const path = `workspaces/${workspaceId}/shares/${shareId}`;
+  try {
+    await setDoc(doc(db, 'workspaces', workspaceId, 'shares', shareId), {
+      id: shareId,
+      workspaceId,
+      nodeId: node.id,
+      fileName: truncate(node.name, SCHEMA_LIMITS.NODE_NAME_MAX),
+      fileSize: node.size,
+      mimeType: truncate(node.mimeType, SCHEMA_LIMITS.MIME_TYPE_MAX),
+      storageProvider: node.storageProvider,
+      externalUrl: truncate(node.externalUrl, SCHEMA_LIMITS.EXTERNAL_URL_MAX),
+      createdBy: user.uid,
+      createdByName: safeDisplayName(user),
+      active: true,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    await logWorkspaceActivity(workspaceId, user, 'share', node.name, '공유 링크 생성');
+    return shareId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function toggleShareLink(
+  workspaceId: string,
+  shareId: string,
+  active: boolean
+): Promise<void> {
+  const path = `workspaces/${workspaceId}/shares/${shareId}`;
+  try {
+    await updateDoc(doc(db, 'workspaces', workspaceId, 'shares', shareId), {
+      active,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteShareLink(workspaceId: string, shareId: string): Promise<void> {
+  const path = `workspaces/${workspaceId}/shares/${shareId}`;
+  try {
+    await deleteDoc(doc(db, 'workspaces', workspaceId, 'shares', shareId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function fetchSharedLinkDetail(
+  workspaceId: string,
+  shareId: string
+): Promise<ShareLink | null> {
+  const path = `workspaces/${workspaceId}/shares/${shareId}`;
+  try {
+    const snap = await getDoc(doc(db, 'workspaces', workspaceId, 'shares', shareId));
+    if (!snap.exists()) return null;
+    return snap.data() as ShareLink;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+export async function addFileComment(
+  workspaceId: string,
+  nodeId: string,
+  body: string,
+  user: User
+): Promise<void> {
+  const cleanBody = truncate(body, SCHEMA_LIMITS.COMMENT_BODY_MAX);
+  if (!cleanBody) return;
+  const commentId = generateSafeId('cmt');
+  const path = `workspaces/${workspaceId}/nodes/${nodeId}/comments/${commentId}`;
+  try {
+    await setDoc(doc(db, 'workspaces', workspaceId, 'nodes', nodeId, 'comments', commentId), {
+      nodeId,
+      workspaceId,
+      authorId: user.uid,
+      authorName: safeDisplayName(user),
+      authorPhoto: safePhotoURL(user),
+      body: cleanBody,
+      createdAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function deleteFileComment(
+  workspaceId: string,
+  nodeId: string,
+  commentId: string
+): Promise<void> {
+  const path = `workspaces/${workspaceId}/nodes/${nodeId}/comments/${commentId}`;
+  try {
+    await deleteDoc(doc(db, 'workspaces', workspaceId, 'nodes', nodeId, 'comments', commentId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function listWorkspaceInvites(workspaceId: string): Promise<WorkspaceInvite[]> {
+  const path = `workspaces/${workspaceId}/invites`;
+  try {
+    const q = query(
+      collection(db, 'workspaces', workspaceId, 'invites'),
+      where('workspaceId', '==', workspaceId),
+      limit(50)
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => d.data() as WorkspaceInvite);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function updateWorkspaceMeta(
+  workspaceId: string,
+  name: string,
+  description: string
+): Promise<void> {
+  const path = `workspaces/${workspaceId}`;
+  try {
+    await updateDoc(doc(db, 'workspaces', workspaceId), {
+      name: truncate(name, SCHEMA_LIMITS.WORKSPACE_NAME_MAX) || '사내 공용 NAS',
+      description: truncate(description, SCHEMA_LIMITS.WORKSPACE_DESC_MAX),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}

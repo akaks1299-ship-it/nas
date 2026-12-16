@@ -1,0 +1,6 @@
+{
+  "name": "TeamVault NAS",
+  "description": "Firebase와 GitHub 무료 플랫폼을 결합한 사내 팀 파일 공유 NAS 서버",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

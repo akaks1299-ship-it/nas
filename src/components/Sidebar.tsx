@@ -1,0 +1,306 @@
+import type { User } from 'firebase/auth';
+import {
+  ChevronDown,
+  Clock,
+  FolderOpen,
+  GitBranch,
+  HardDrive,
+  Link2,
+  LogOut,
+  Plus,
+  Star,
+  Trash2,
+  Users,
+  X,
+} from 'lucide-react';
+import { useState } from 'react';
+import type { NavSection, UserMembershipRef, Workspace, WorkspaceRole } from '../types/nas';
+import { formatBytes, getRoleLabel } from '../lib/validation';
+
+interface SidebarProps {
+  user: User;
+  memberships: UserMembershipRef[];
+  activeWorkspace: Workspace | null;
+  currentRole: WorkspaceRole | null;
+  activeNav: NavSection;
+  onSelectNav: (nav: NavSection) => void;
+  onSelectWorkspace: (workspaceId: string) => void;
+  onOpenNewWorkspace: () => void;
+  onSignOut: () => void;
+  counts: {
+    allFiles: number;
+    starred: number;
+    trash: number;
+    shares: number;
+    members: number;
+  };
+  mobileOpen: boolean;
+  onCloseMobile: () => void;
+}
+
+export function Sidebar({
+  user,
+  memberships,
+  activeWorkspace,
+  currentRole,
+  activeNav,
+  onSelectNav,
+  onSelectWorkspace,
+  onOpenNewWorkspace,
+  onSignOut,
+  counts,
+  mobileOpen,
+  onCloseMobile,
+}: SidebarProps) {
+  const [switcherOpen, setSwitcherOpen] = useState(false);
+
+  const driveItems: { id: NavSection; label: string; icon: typeof FolderOpen; count?: number }[] = [
+    { id: 'drive', label: '전체 파일', icon: FolderOpen, count: counts.allFiles },
+    { id: 'recent', label: '최근 파일', icon: Clock },
+    { id: 'starred', label: '중요 파일', icon: Star, count: counts.starred },
+    { id: 'shares', label: '공유 링크', icon: Link2, count: counts.shares },
+    { id: 'trash', label: '휴지통', icon: Trash2, count: counts.trash },
+  ];
+
+  const adminItems: { id: NavSection; label: string; icon: typeof Users; count?: number }[] = [
+    { id: 'team', label: '팀원 및 권한', icon: Users, count: counts.members },
+    { id: 'storage', label: '저장소 연동', icon: GitBranch },
+  ];
+
+  const content = (
+    <aside className="w-[264px] h-full bg-white border-r border-slate-200 flex flex-col select-none">
+      {/* Brand Header */}
+      <div className="h-14 px-5 border-b border-slate-200 flex items-center justify-between shrink-0">
+        <span className="text-base font-bold tracking-tight text-slate-900 whitespace-nowrap">
+          TeamVault NAS
+        </span>
+        <button
+          type="button"
+          onClick={onCloseMobile}
+          aria-label="메뉴 닫기"
+          className="lg:hidden p-1.5 text-slate-500 hover:text-slate-900 rounded-md"
+        >
+          <X className="w-4 h-4" />
+        </button>
+      </div>
+
+      {/* Workspace Switcher */}
+      <div className="p-3 border-b border-slate-200 relative">
+        <button
+          type="button"
+          onClick={() => setSwitcherOpen((prev) => !prev)}
+          className="w-full px-3 py-2 text-left rounded-lg border border-slate-200 hover:border-slate-300 bg-slate-50/70 transition-colors flex items-center justify-between gap-2"
+        >
+          <div className="min-w-0">
+            <p className="text-sm font-semibold text-slate-900 truncate">
+              {activeWorkspace?.name || '워크스페이스 선택'}
+            </p>
+            <p className="text-xs text-slate-500 truncate mt-0.5">
+              {currentRole ? getRoleLabel(currentRole) : '권한 확인 중'}
+              {activeWorkspace?.githubConnected ? ' · GitHub 연동됨' : ' · 빠른 저장 모드'}
+            </p>
+          </div>
+          <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
+        </button>
+
+        {switcherOpen && (
+          <div className="absolute left-3 right-3 top-[68px] z-30 bg-white border border-slate-200 rounded-lg shadow-lg py-1.5">
+            <div className="px-3 py-1 text-[11px] font-medium text-slate-400">
+              참여 중인 사내 NAS
+            </div>
+            <div className="max-h-48 overflow-y-auto">
+              {memberships.map((m) => (
+                <button
+                  key={m.workspaceId}
+                  type="button"
+                  onClick={() => {
+                    onSelectWorkspace(m.workspaceId);
+                    setSwitcherOpen(false);
+                    onCloseMobile();
+                  }}
+                  className={`w-full px-3 py-2 text-left text-xs flex items-center justify-between transition-colors ${
+                    m.workspaceId === activeWorkspace?.id
+                      ? 'bg-blue-50 text-blue-700 font-semibold'
+                      : 'text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  <span className="truncate">{m.workspaceName}</span>
+                  <span className="text-[11px] text-slate-400 ml-2 shrink-0">
+                    {getRoleLabel(m.role)}
+                  </span>
+                </button>
+              ))}
+            </div>
+            <div className="border-t border-slate-100 mt-1 pt-1 px-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setSwitcherOpen(false);
+                  onOpenNewWorkspace();
+                  onCloseMobile();
+                }}
+                className="w-full px-2.5 py-2 text-xs font-medium text-blue-600 hover:bg-blue-50 rounded-md flex items-center gap-1.5 transition-colors"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                새 NAS 생성 또는 초대 참여
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Primary Navigation */}
+      <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-5">
+        <div className="space-y-0.5">
+          {driveItems.map((item) => {
+            const Icon = item.icon;
+            const active = activeNav === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => {
+                  onSelectNav(item.id);
+                  onCloseMobile();
+                }}
+                className={`w-full px-3 py-2 rounded-lg text-sm flex items-center justify-between transition-colors ${
+                  active
+                    ? 'bg-slate-900 text-white font-medium'
+                    : 'text-slate-700 hover:bg-slate-100'
+                }`}
+              >
+                <span className="flex items-center gap-2.5 min-w-0">
+                  <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-white' : 'text-slate-500'}`} />
+                  <span className="truncate">{item.label}</span>
+                </span>
+                {typeof item.count === 'number' && item.count > 0 && (
+                  <span
+                    className={`text-xs font-mono tabular-nums ${
+                      active ? 'text-slate-300' : 'text-slate-400'
+                    }`}
+                  >
+                    {item.count}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="pt-4 border-t border-slate-200 space-y-0.5">
+          <div className="px-3 pb-1.5 text-xs font-medium text-slate-400">워크스페이스 관리</div>
+          {adminItems.map((item) => {
+            const Icon = item.icon;
+            const active = activeNav === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => {
+                  onSelectNav(item.id);
+                  onCloseMobile();
+                }}
+                className={`w-full px-3 py-2 rounded-lg text-sm flex items-center justify-between transition-colors ${
+                  active
+                    ? 'bg-slate-900 text-white font-medium'
+                    : 'text-slate-700 hover:bg-slate-100'
+                }`}
+              >
+                <span className="flex items-center gap-2.5 min-w-0">
+                  <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-white' : 'text-slate-500'}`} />
+                  <span className="truncate">{item.label}</span>
+                </span>
+                {typeof item.count === 'number' && item.count > 0 && (
+                  <span
+                    className={`text-xs font-mono tabular-nums ${
+                      active ? 'text-slate-300' : 'text-slate-400'
+                    }`}
+                  >
+                    {item.count}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      </nav>
+
+      {/* Real Storage Summary */}
+      {activeWorkspace && (
+        <div className="px-4 py-3.5 border-t border-slate-200 bg-slate-50/70">
+          <div className="flex items-center justify-between text-xs mb-1.5">
+            <span className="font-medium text-slate-700 flex items-center gap-1.5">
+              <HardDrive className="w-3.5 h-3.5 text-slate-500" />
+              저장소 현황
+            </span>
+            <span className="font-mono tabular-nums text-slate-600">
+              {formatBytes(Math.max(0, activeWorkspace.totalBytes))}
+            </span>
+          </div>
+          <p className="text-[11px] text-slate-500 truncate">
+            {activeWorkspace.githubConnected
+              ? `GitHub · ${activeWorkspace.githubRepoLabel}`
+              : 'Firebase 빠른 저장소 · 파일당 500KB'}
+          </p>
+          {!activeWorkspace.githubConnected && (
+            <button
+              type="button"
+              onClick={() => {
+                onSelectNav('storage');
+                onCloseMobile();
+              }}
+              className="mt-2 text-xs font-medium text-blue-600 hover:text-blue-700 transition-colors"
+            >
+              무료 GitHub 저장소 연결 →
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* User Account Footer */}
+      <div className="p-3 border-t border-slate-200 flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2.5 min-w-0">
+          {user.photoURL ? (
+            <img
+              src={user.photoURL}
+              alt={user.displayName || '사용자'}
+              referrerPolicy="no-referrer"
+              className="w-8 h-8 rounded-full object-cover border border-slate-200 shrink-0"
+            />
+          ) : (
+            <div className="w-8 h-8 rounded-full bg-slate-200 text-slate-700 text-xs font-semibold flex items-center justify-center shrink-0">
+              {(user.displayName || user.email || 'U').charAt(0).toUpperCase()}
+            </div>
+          )}
+          <div className="min-w-0">
+            <p className="text-xs font-semibold text-slate-900 truncate">
+              {user.displayName || '팀원'}
+            </p>
+            <p className="text-[11px] text-slate-500 truncate">{user.email}</p>
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={onSignOut}
+          title="로그아웃"
+          aria-label="로그아웃"
+          className="p-2 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors shrink-0"
+        >
+          <LogOut className="w-4 h-4" />
+        </button>
+      </div>
+    </aside>
+  );
+
+  return (
+    <>
+      <div className="hidden lg:block h-screen sticky top-0 shrink-0">{content}</div>
+      {mobileOpen && (
+        <div className="fixed inset-0 z-40 lg:hidden flex">
+          <div className="fixed inset-0 bg-slate-900/40" onClick={onCloseMobile} />
+          <div className="relative z-10 h-full">{content}</div>
+        </div>
+      )}
+    </>
+  );
+}
