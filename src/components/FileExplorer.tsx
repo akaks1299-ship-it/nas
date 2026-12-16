@@ -190,6 +190,18 @@ export function FileExplorer({
     [nodes]
   );
 
+  // 모아 보기(타입 필터·검색) 결과가 여러 폴더에서 오면, 카드 아래에 어느 폴더 파일인지 표시합니다.
+  const folderNameById = useMemo(
+    () => new Map(nodes.filter((n) => n.type === 'folder').map((n) => [n.id, n.name])),
+    [nodes]
+  );
+  const sourceFolderLabel = (node: NasNode): string | null => {
+    if (mode !== 'drive') return null;
+    if (node.parentId === currentFolderId) return null;
+    if (!node.parentId || node.parentId === 'root') return '전체 파일';
+    return folderNameById.get(node.parentId) ?? null;
+  };
+
   // 하위 폴더 안일 때 파일 목록의 맨 첫 칸(카드/행)에 큼직한 「← 뒤로 가기」를 표시합니다.
   const isInSubfolder = mode === 'drive' && currentFolderId !== 'root';
   const parentFolderId =
@@ -201,14 +213,43 @@ export function FileExplorer({
   // Filter & sort visible items
   const visibleNodes = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
+    // 이미지·문서·코드·압축은 "모아 보기" 필터입니다. 최상위(전체 파일)처럼 폴더만 있는 곳에서도
+    // 하위 폴더 안의 파일까지 모두 모아서 보여줘야 합니다(예전에는 현재 폴더 직계 자식만 뒤져
+    // "파일이 없습니다"가 떴습니다).
+    const isFileTypeFilter = category !== 'all' && category !== 'folder';
+
+    // 하위 폴더 안에서 타입 필터를 쓸 때는 그 폴더의 하위 트리 전체를 범위로 삼습니다.
+    const descendantIds = (() => {
+      if (!isFileTypeFilter || mode !== 'drive' || currentFolderId === 'root') return null;
+      const childrenOf = new Map<string, string[]>();
+      nodes.forEach((n) => {
+        const arr = childrenOf.get(n.parentId) ?? [];
+        arr.push(n.id);
+        childrenOf.set(n.parentId, arr);
+      });
+      const ids = new Set<string>();
+      const stack: string[] = [currentFolderId];
+      while (stack.length > 0) {
+        const cur = stack.pop() as string;
+        (childrenOf.get(cur) ?? []).forEach((id) => {
+          if (!ids.has(id)) {
+            ids.add(id);
+            stack.push(id);
+          }
+        });
+      }
+      return ids;
+    })();
 
     let list = nodes.filter((n) => {
       if (mode === 'trash') return n.isTrashed;
       if (n.isTrashed) return false;
       if (mode === 'starred') return n.isStarred;
       if (mode === 'recent') return n.type === 'file';
-      // drive mode: if searching, search across all folders; else show current folder
+      // drive mode: 검색어가 있으면 워크스페이스 전체에서 찾습니다.
       if (q) return true;
+      // 타입 필터(이미지·문서·코드·압축)는 현재 폴더 밖의 파일까지 모아 보여줍니다.
+      if (isFileTypeFilter) return descendantIds ? descendantIds.has(n.id) : true;
       return n.parentId === currentFolderId;
     });
 
@@ -663,7 +704,9 @@ export function FileExplorer({
             <h3 className="text-sm font-semibold text-slate-900">
               {searchQuery
                 ? '검색 조건과 일치하는 파일이 없습니다'
-                : mode === 'trash'
+                : category !== 'all' && mode === 'drive'
+                  ? '선택한 유형의 파일이 없습니다'
+                  : mode === 'trash'
                   ? '휴지통이 비어 있습니다'
                   : mode === 'starred'
                     ? '즐겨찾기한 파일이 없습니다'
@@ -780,6 +823,7 @@ export function FileExplorer({
                   {visibleNodes.map((node) => {
                     const isSelected = selectedNodeId === node.id;
                     const canDeleteThis = isAdmin || (canEdit && node.createdBy === currentUserId);
+                    const sourceFolder = sourceFolderLabel(node);
                     return (
                       <tr
                         key={node.id}
@@ -813,6 +857,11 @@ export function FileExplorer({
                               {node.description && (
                                 <p className="text-xs text-slate-500 truncate max-w-[280px]">
                                   {node.description}
+                                </p>
+                              )}
+                              {sourceFolder && (
+                                <p className="text-[11px] text-slate-400 truncate max-w-[280px]">
+                                  {sourceFolder} 폴더
                                 </p>
                               )}
                             </div>
@@ -946,6 +995,7 @@ export function FileExplorer({
             )}
             {visibleNodes.map((node) => {
               const isSelected = selectedNodeId === node.id;
+              const sourceFolder = sourceFolderLabel(node);
               return (
                 <div
                   key={node.id}
@@ -1020,6 +1070,9 @@ export function FileExplorer({
                           ? 'URL'
                           : formatBytes(node.size)}
                     </p>
+                    {sourceFolder && (
+                      <p className="text-[11px] text-slate-400 truncate mt-0.5">{sourceFolder} 폴더</p>
+                    )}
                   </div>
                 </div>
               );
