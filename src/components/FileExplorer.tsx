@@ -1,5 +1,6 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
+  ArrowLeft,
   ArrowUpDown,
   ChevronRight,
   Download,
@@ -177,6 +178,14 @@ export function FileExplorer({
     () => nodes.filter((n) => n.type === 'folder' && !n.isTrashed),
     [nodes]
   );
+
+  // 하위 폴더 안일 때 파일 목록의 맨 첫 칸(카드/행)에 큼직한 「← 뒤로 가기」를 표시합니다.
+  const isInSubfolder = mode === 'drive' && currentFolderId !== 'root';
+  const parentFolderId =
+    breadcrumbs.length >= 2 ? breadcrumbs[breadcrumbs.length - 2].id : 'root';
+  const parentFolderName =
+    breadcrumbs.length >= 2 ? breadcrumbs[breadcrumbs.length - 2].name : '전체 파일';
+  const goToParentFolder = () => onChangeFolder(parentFolderId);
 
   // Filter & sort visible items
   const visibleNodes = useMemo(() => {
@@ -663,6 +672,21 @@ export function FileExplorer({
                 ? '파일을 이 화면으로 드래그하거나 상단 업로드 버튼을 눌러 팀원들과 문서를 공유하세요.'
                 : '다른 폴더나 필터를 선택해 보세요.'}
             </p>
+            {isInSubfolder && (
+              <div className="mt-6 flex justify-center">
+                <button
+                  type="button"
+                  onClick={goToParentFolder}
+                  className="inline-flex items-center gap-2.5 px-6 py-3 text-sm font-semibold text-slate-700 bg-white border-2 border-slate-300 hover:bg-slate-50 hover:border-slate-400 hover:text-slate-900 rounded-xl transition-colors"
+                >
+                  <ArrowLeft className="w-5 h-5" />
+                  <span>뒤로 가기</span>
+                  <span className="text-xs font-medium text-slate-500">
+                    {parentFolderName}(으)로
+                  </span>
+                </button>
+              </div>
+            )}
             {mode === 'drive' && canEdit && !searchQuery && (
               <div className="mt-5 flex items-center justify-center gap-2">
                 <button
@@ -726,6 +750,31 @@ export function FileExplorer({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 text-sm">
+                  {isInSubfolder && (
+                    <tr
+                      onClick={goToParentFolder}
+                      className="cursor-pointer bg-slate-50/70 hover:bg-blue-50/60 transition-colors"
+                    >
+                      <td colSpan={6} className="py-3 pl-4 pr-4">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            goToParentFolder();
+                          }}
+                          className="inline-flex items-center gap-2.5 text-sm font-semibold text-slate-800 hover:text-blue-700"
+                        >
+                          <span className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-blue-100 text-blue-700">
+                            <ArrowLeft className="w-5 h-5" />
+                          </span>
+                          <span>뒤로 가기</span>
+                          <span className="text-xs font-medium text-slate-500">
+                            {parentFolderName}(으)로
+                          </span>
+                        </button>
+                      </td>
+                    </tr>
+                  )}
                   {visibleNodes.map((node) => {
                     const isSelected = selectedNodeId === node.id;
                     const canDeleteThis = isAdmin || (canEdit && node.createdBy === currentUserId);
@@ -877,6 +926,22 @@ export function FileExplorer({
           </div>
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+            {isInSubfolder && (
+              <button
+                type="button"
+                onClick={goToParentFolder}
+                aria-label={`상위 폴더(${parentFolderName})로 이동`}
+                className="p-4 bg-white rounded-xl border-2 border-slate-300 hover:border-blue-400 hover:bg-blue-50/40 transition-colors cursor-pointer flex flex-col items-center justify-center gap-3 min-h-[196px] text-center"
+              >
+                <span className="inline-flex items-center justify-center w-16 h-16 rounded-full bg-blue-100 text-blue-700">
+                  <ArrowLeft className="w-8 h-8" />
+                </span>
+                <span className="text-base font-bold text-slate-900">뒤로 가기</span>
+                <span className="text-xs font-medium text-slate-500">
+                  {parentFolderName}(으)로
+                </span>
+              </button>
+            )}
             {visibleNodes.map((node) => {
               const isSelected = selectedNodeId === node.id;
               return (
