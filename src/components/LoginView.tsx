@@ -16,8 +16,19 @@ export function LoginView() {
       await signInWithGooglePopup();
     } catch (err) {
       const msg = err instanceof Error ? err.message : '로그인에 실패했습니다.';
-      if (!msg.includes('popup-closed-by-user')) {
-        setError('Google 로그인 팝업이 차단되었거나 인증에 실패했습니다. 다시 시도해 주세요.');
+      const code = (err as { code?: string } | null)?.code || '';
+      if (code === 'auth/unauthorized-domain') {
+        setError(
+          '이 도메인이 Firebase 승인 도메인에 없어 Google 로그인을 할 수 없습니다. Firebase 콘솔 → Authentication → Settings → 승인된 도메인에 현재 주소를 추가해 주세요. (' +
+            window.location.hostname +
+            ')'
+        );
+      } else if (code === 'auth/popup-blocked') {
+        setError('브라우저가 로그인 팝업을 차단했습니다. 다시 시도하거나 팝업 차단을 해제해 주세요.');
+      } else if (!msg.includes('popup-closed-by-user')) {
+        setError(
+          `Google 로그인 팝업이 차단되었거나 인증에 실패했습니다. 다시 시도해 주세요.${code ? ` (${code})` : ''}`
+        );
       }
     } finally {
       setSigningIn(false);
