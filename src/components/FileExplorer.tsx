@@ -516,19 +516,19 @@ export function FileExplorer({
 
       {/* Upload Quality Option: 기본은 사진 자동 압축, 체크 시에만 원본 화질 업로드 */}
       {mode !== 'trash' && canEdit && (
-        <div className="px-6 py-2 bg-white border-b border-slate-200 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-xs">
-          <label className="inline-flex items-center gap-2 cursor-pointer select-none text-slate-800">
+        <div className="px-4 sm:px-6 py-2 bg-white border-b border-slate-200 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-xs min-w-0">
+          <label className="inline-flex flex-wrap items-center gap-2 cursor-pointer select-none text-slate-800 min-w-0">
             <input
               type="checkbox"
               checked={preserveOriginal}
               onChange={(e) => setPreserveOriginal(e.target.checked)}
               aria-label="원본 화질로 올리기"
-              className="h-4 w-4 rounded border-slate-300 accent-blue-600 cursor-pointer"
+              className="h-4 w-4 rounded border-slate-300 accent-blue-600 cursor-pointer shrink-0"
             />
             <span className="font-medium">원본 화질로 올리기</span>
             <span className="text-slate-400">(선택 시에만 원본 그대로 업로드)</span>
           </label>
-          <span className={`font-medium ${preserveOriginal ? 'text-amber-700' : 'text-emerald-700'}`}>
+          <span className={`font-medium min-w-0 break-words ${preserveOriginal ? 'text-amber-700' : 'text-emerald-700'}`}>
             {preserveOriginal
               ? '원본 화질로 업로드합니다 (사진 자동 압축 안 함)'
               : '기본: 사진 자동 압축 (긴 변 최대 1920px · 품질 80%)'}

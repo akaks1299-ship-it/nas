@@ -217,7 +217,7 @@ export function FileInspectorDrawer({
   };
 
   return (
-    <aside className="w-full sm:w-[390px] bg-white border-l border-slate-200 flex flex-col h-full shrink-0">
+    <aside className="fixed inset-0 z-40 w-full bg-white flex flex-col h-full overflow-hidden md:static md:z-auto md:w-[390px] md:shrink-0 md:border-l md:border-slate-200">
       {/* Header */}
       <div className="px-5 py-4 border-b border-slate-200 flex items-start justify-between gap-3">
         <div className="flex items-start gap-2.5 min-w-0">
