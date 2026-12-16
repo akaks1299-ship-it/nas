@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import type {
   FileCategory,
+  GitHubStorageConfig,
   NasNode,
   NavSection,
   SortDirection,
@@ -32,6 +33,8 @@ import type {
   UploadTask,
   WorkspaceRole,
 } from '../types/nas';
+import { isImageThumbnailNode } from '../lib/thumbnailLoader';
+import { NodeThumbnail } from './NodeThumbnail';
 import {
   canAdminWorkspace,
   canEditWorkspace,
@@ -49,6 +52,8 @@ interface FileExplorerProps {
   onChangeFolder: (folderId: string) => void;
   selectedNodeId: string | null;
   onSelectNode: (node: NasNode) => void;
+  workspaceId: string;
+  githubConfig: GitHubStorageConfig | null;
   currentRole: WorkspaceRole | null;
   currentUserId: string;
   githubConnected: boolean;
@@ -56,7 +61,8 @@ interface FileExplorerProps {
   uploadTasks: UploadTask[];
   onClearUploadTasks: () => void;
   onUploadFiles: (files: FileList | File[], options?: UploadOptions) => void;
-  onCreateFolder: (name: string) => Promise<void>;
+  /** 새 폴더를 만들고 생성된 폴더 ID를 반환합니다. */
+  onCreateFolder: (name: string) => Promise<string | void>;
   onAddExternalLink: (name: string, url: string, description: string) => Promise<void>;
   onToggleStar: (node: NasNode) => void;
   onTrashOrRestore: (node: NasNode, toTrash: boolean) => void;
@@ -100,6 +106,8 @@ export function FileExplorer({
   onChangeFolder,
   selectedNodeId,
   onSelectNode,
+  workspaceId,
+  githubConfig,
   currentRole,
   currentUserId,
   githubConnected,
@@ -126,6 +134,11 @@ export function FileExplorer({
   const [isDraggingOver, setIsDraggingOver] = useState(false);
   // 기본값 OFF = 사진 자동 압축 업로드, 사용자가 직접 체크해야만 원본 화질로 업로드합니다.
   const [preserveOriginal, setPreserveOriginal] = useState(false);
+
+  // 여러 사진(2장 이상)을 올리면 폴더 제목을 필수로 받는 모달 스테이트
+  const [pendingPhotoFiles, setPendingPhotoFiles] = useState<File[] | null>(null);
+  const [photoFolderName, setPhotoFolderName] = useState('');
+  const [photoPreserveOriginal, setPhotoPreserveOriginal] = useState(false);
 
   // Modals
   const [newFolderOpen, setNewFolderOpen] = useState(false);
@@ -221,12 +234,63 @@ export function FileExplorer({
     }
   };
 
+  const isImageFile = (file: File) =>
+    (file.type || '').toLowerCase().startsWith('image/') ||
+    /\.(png|jpe?g|gif|webp|svg|bmp|ico|heic|heif|avif)$/i.test(file.name);
+
+  /** 업로드 진입점(파일 업로드 · 사진 여러 장 · 드래그앤드롭 공통):
+   *  이미지가 2장 이상이면 바로 올리지 않고 폴더 제목 필수 모달을 띄웁니다. */
+  const beginUpload = (fileList: FileList | File[]) => {
+    const files = Array.from(fileList);
+    if (files.length === 0) return;
+    const imageCount = files.filter(isImageFile).length;
+    if (imageCount >= 2) {
+      setPendingPhotoFiles(files);
+      setPhotoFolderName('');
+      setPhotoPreserveOriginal(preserveOriginal);
+      setModalError(null);
+      return;
+    }
+    onUploadFiles(files, { preserveOriginal });
+  };
+
   const handleDrop = (e: React.DragEvent) => {
     e.preventDefault();
     setIsDraggingOver(false);
     if (!canEdit || mode === 'trash') return;
     if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-      onUploadFiles(e.dataTransfer.files, { preserveOriginal });
+      beginUpload(e.dataTransfer.files);
+    }
+  };
+
+  const submitPhotoFolderUpload = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pendingPhotoFiles) return;
+    const folderTitle = photoFolderName.trim();
+    if (!folderTitle) {
+      setModalError('폴더 제목을 입력해야 업로드할 수 있습니다.');
+      return;
+    }
+    setModalBusy(true);
+    setModalError(null);
+    try {
+      const createdFolderId = await onCreateFolder(folderTitle);
+      if (!createdFolderId) {
+        throw new Error('새 폴더를 만든 뒤 폴더 ID를 확인하지 못했습니다.');
+      }
+      const files = pendingPhotoFiles;
+      const options: UploadOptions = {
+        preserveOriginal: photoPreserveOriginal,
+        targetFolderId: createdFolderId,
+      };
+      setPreserveOriginal(photoPreserveOriginal);
+      setPendingPhotoFiles(null);
+      setPhotoFolderName('');
+      onUploadFiles(files, options);
+    } catch (err) {
+      setModalError(err instanceof Error ? err.message : '폴더 생성 중 오류가 발생했습니다.');
+    } finally {
+      setModalBusy(false);
     }
   };
 
@@ -317,7 +381,7 @@ export function FileExplorer({
         className="hidden"
         onChange={(e) => {
           if (e.target.files && e.target.files.length > 0) {
-            onUploadFiles(e.target.files, { preserveOriginal });
+            beginUpload(e.target.files);
             e.target.value = '';
           }
         }}
@@ -332,7 +396,7 @@ export function FileExplorer({
         className="hidden"
         onChange={(e) => {
           if (e.target.files && e.target.files.length > 0) {
-            onUploadFiles(e.target.files, { preserveOriginal });
+            beginUpload(e.target.files);
             e.target.value = '';
           }
         }}
@@ -681,7 +745,16 @@ export function FileExplorer({
                       >
                         <td className="py-2.5 pl-4 pr-3">
                           <div className="flex items-center gap-2.5 min-w-0">
-                            <NodeIcon node={node} className="w-4 h-4 shrink-0" />
+                            {isImageThumbnailNode(node) ? (
+                              <NodeThumbnail
+                                workspaceId={workspaceId}
+                                node={node}
+                                githubConfig={githubConfig}
+                                variant="list"
+                              />
+                            ) : (
+                              <NodeIcon node={node} className="w-4 h-4 shrink-0" />
+                            )}
                             <div className="min-w-0">
                               <p className="text-sm font-medium text-slate-900 truncate max-w-[260px] sm:max-w-[360px]">
                                 {node.name}
@@ -823,22 +896,51 @@ export function FileExplorer({
                   }`}
                 >
                   <div className="flex items-start justify-between gap-2">
-                    <NodeIcon node={node} className="w-5 h-5 shrink-0 mt-0.5" />
-                    {mode !== 'trash' && canEdit && (
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onToggleStar(node);
-                        }}
-                        className="p-1 text-slate-400 hover:text-amber-500 rounded"
-                      >
-                        <Star
-                          className={`w-3.5 h-3.5 ${
-                            node.isStarred ? 'fill-amber-400 text-amber-500' : ''
-                          }`}
+                    {isImageThumbnailNode(node) ? (
+                      <div className="relative w-full">
+                        <NodeThumbnail
+                          workspaceId={workspaceId}
+                          node={node}
+                          githubConfig={githubConfig}
+                          variant="grid"
                         />
-                      </button>
+                        {mode !== 'trash' && canEdit && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onToggleStar(node);
+                            }}
+                            className="absolute top-1.5 right-1.5 p-1 bg-white/90 border border-slate-200 text-slate-500 hover:text-amber-500 rounded-md shadow-xs"
+                          >
+                            <Star
+                              className={`w-3.5 h-3.5 ${
+                                node.isStarred ? 'fill-amber-400 text-amber-500' : ''
+                              }`}
+                            />
+                          </button>
+                        )}
+                      </div>
+                    ) : (
+                      <>
+                        <NodeIcon node={node} className="w-5 h-5 shrink-0 mt-0.5" />
+                        {mode !== 'trash' && canEdit && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onToggleStar(node);
+                            }}
+                            className="p-1 text-slate-400 hover:text-amber-500 rounded"
+                          >
+                            <Star
+                              className={`w-3.5 h-3.5 ${
+                                node.isStarred ? 'fill-amber-400 text-amber-500' : ''
+                              }`}
+                            />
+                          </button>
+                        )}
+                      </>
                     )}
                   </div>
                   <div className="min-w-0">
@@ -925,6 +1027,97 @@ export function FileExplorer({
                 )}
               </div>
             ))}
+          </div>
+        </div>
+      )}
+
+      {/* Modal: 여러 사진 업로드 → 폴더 제목 필수 입력 후 새 폴더 안에 업로드 */}
+      {pendingPhotoFiles && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="여러 사진 업로드 폴더 만들기"
+        >
+          <div className="w-full max-w-md bg-white border border-slate-200 rounded-xl shadow-lg p-6">
+            <h3 className="text-base font-semibold text-slate-900 mb-1">
+              여러 사진 올리기 · 새 폴더 만들기
+            </h3>
+            <p className="text-xs text-slate-500 mb-4">
+              사진 {pendingPhotoFiles.filter(isImageFile).length}장(총 {pendingPhotoFiles.length}개 파일)을
+              입력한 제목의 새 폴더에 모아서 업로드합니다.
+            </p>
+            <form onSubmit={submitPhotoFolderUpload} className="space-y-4">
+              <div>
+                <label
+                  htmlFor="photo-folder-title"
+                  className="block text-xs font-medium text-slate-700 mb-1"
+                >
+                  폴더 제목 <span className="text-red-500">*</span>
+                </label>
+                <input
+                  id="photo-folder-title"
+                  type="text"
+                  autoFocus
+                  required
+                  maxLength={SCHEMA_LIMITS.NODE_NAME_MAX}
+                  value={photoFolderName}
+                  onChange={(e) => {
+                    setPhotoFolderName(e.target.value);
+                    if (modalError) setModalError(null);
+                  }}
+                  placeholder="예: 2026년 현장사진"
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-blue-600"
+                />
+                {!photoFolderName.trim() && (
+                  <p className="text-[11px] text-amber-700 mt-1">
+                    폴더 제목을 입력해야 업로드 버튼이 활성화됩니다.
+                  </p>
+                )}
+              </div>
+              <label className="inline-flex items-center gap-2 cursor-pointer select-none text-xs text-slate-800">
+                <input
+                  type="checkbox"
+                  checked={photoPreserveOriginal}
+                  onChange={(e) => setPhotoPreserveOriginal(e.target.checked)}
+                  className="h-4 w-4 rounded border-slate-300 accent-blue-600 cursor-pointer"
+                />
+                <span className="font-medium">원본 화질로 올리기</span>
+                <span className="text-slate-400">(체크 안 하면 사진 자동 압축)</span>
+              </label>
+              <div className="max-h-24 overflow-y-auto rounded-lg bg-slate-50 border border-slate-200 px-3 py-2 text-[11px] text-slate-600 space-y-0.5">
+                {pendingPhotoFiles.slice(0, 8).map((file, idx) => (
+                  <p key={`${file.name}-${idx}`} className="truncate">
+                    {file.name}
+                  </p>
+                ))}
+                {pendingPhotoFiles.length > 8 && (
+                  <p className="text-slate-400">외 {pendingPhotoFiles.length - 8}개…</p>
+                )}
+              </div>
+              {modalError && <p className="text-xs text-red-600">{modalError}</p>}
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPendingPhotoFiles(null);
+                    setPhotoFolderName('');
+                    setModalError(null);
+                  }}
+                  disabled={modalBusy}
+                  className="px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 rounded-lg disabled:opacity-60"
+                >
+                  취소
+                </button>
+                <button
+                  type="submit"
+                  disabled={modalBusy || !photoFolderName.trim()}
+                  className="px-4 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed rounded-lg"
+                >
+                  {modalBusy ? '폴더 생성 중...' : '폴더 만들어 업로드'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

@@ -374,7 +374,8 @@ function NasWorkspaceApp() {
     if (files.length === 0) return;
     const preserveOriginal = Boolean(options?.preserveOriginal);
 
-    const targetFolder = activeNav === 'drive' ? currentFolderId : 'root';
+    const targetFolder =
+      options?.targetFolderId || (activeNav === 'drive' ? currentFolderId : 'root');
     const engine: StorageEngine = isOneDriveStorageConfig(githubConfig)
       ? 'onedrive'
       : isR2StorageConfig(githubConfig)
@@ -624,6 +625,8 @@ function NasWorkspaceApp() {
                   nodes={nodes}
                   loading={nodesLoading}
                   currentFolderId={currentFolderId}
+                  workspaceId={workspace.id}
+                  githubConfig={githubConfig}
                   onChangeFolder={(folderId) => {
                     setCurrentFolderId(folderId);
                     setSelectedNodeId(null);
@@ -638,8 +641,10 @@ function NasWorkspaceApp() {
                   onClearUploadTasks={() => setUploadTasks([])}
                   onUploadFiles={handleUploadFiles}
                   onCreateFolder={async (name) => {
-                    await createFolder(workspace.id, currentFolderId, name, user);
+                    const parentId = activeNav === 'drive' ? currentFolderId : 'root';
+                    const folderId = await createFolder(workspace.id, parentId, name, user);
                     showToast(`'${name}' 폴더가 생성되었습니다.`);
+                    return folderId;
                   }}
                   onAddExternalLink={async (name, url, desc) => {
                     await addExternalLinkNode(workspace.id, currentFolderId, name, url, desc, user);

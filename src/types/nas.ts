@@ -164,6 +164,8 @@ export interface ShareLink {
 export interface UploadOptions {
   /** true면 사진 자동 압축 없이 원본 화질 그대로 업로드합니다. (기본값 false = 자동 압축) */
   preserveOriginal?: boolean;
+  /** 여러 사진을 새 폴더에 모아 올릴 때 업로드 대상 폴더 ID (없으면 현재 폴더/최상위) */
+  targetFolderId?: string;
 }
 
 export interface UploadTask {

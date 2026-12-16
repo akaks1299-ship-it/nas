@@ -448,6 +448,23 @@ export async function uploadFileToOneDrive(
   };
 }
 
+export async function fetchOneDriveDirectDownloadUrl(
+  config: GitHubStorageConfig | null | undefined,
+  path: string
+): Promise<string | null> {
+  const itemId = parseOneDrivePath(path);
+  if (!itemId) return null;
+  const workerUrl = resolveOneDriveWorkerUrl(config);
+  const { res, data } = await workerJson(workerUrl, '/onedrive/download-url', {
+    method: 'POST',
+    body: { itemId },
+  });
+  if (res.ok && data && data.ok === true && typeof data.downloadUrl === 'string') {
+    return String(data.downloadUrl);
+  }
+  return null;
+}
+
 export async function downloadFileFromOneDrive(
   config: GitHubStorageConfig | null | undefined,
   path: string,
