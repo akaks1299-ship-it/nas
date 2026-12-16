@@ -2,6 +2,8 @@ import type { Timestamp } from 'firebase/firestore';
 
 export type WorkspaceRole = 'owner' | 'admin' | 'editor' | 'viewer';
 export type StorageMode = 'firebase_inline' | 'github';
+/** 실제 파일 저장 엔진 (R2는 배포된 Firestore 규칙 호환을 위해 저장소 설정 문서의 마커로 구분합니다) */
+export type StorageEngine = 'firebase_inline' | 'github' | 'r2';
 export type NodeType = 'folder' | 'file';
 export type NodeStorageProvider = 'none' | 'github' | 'firebase_inline' | 'external_link';
 export type ActivityAction =
@@ -165,6 +167,6 @@ export interface UploadTask {
   size: number;
   status: 'uploading' | 'done' | 'error';
   progress: number;
-  provider: 'github' | 'firebase_inline';
+  provider: StorageEngine;
   errorMessage?: string;
 }

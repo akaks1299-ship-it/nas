@@ -14,7 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import { useState } from 'react';
-import type { NavSection, UserMembershipRef, Workspace, WorkspaceRole } from '../types/nas';
+import type { NavSection, StorageEngine, UserMembershipRef, Workspace, WorkspaceRole } from '../types/nas';
 import { formatBytes, getRoleLabel } from '../lib/validation';
 
 interface SidebarProps {
@@ -27,6 +27,8 @@ interface SidebarProps {
   onSelectWorkspace: (workspaceId: string) => void;
   onOpenNewWorkspace: () => void;
   onSignOut: () => void;
+  storageEngine?: StorageEngine;
+  storageUsage?: { usedBytes: number; limitBytes: number; percent: number };
   counts: {
     allFiles: number;
     starred: number;
@@ -49,10 +51,14 @@ export function Sidebar({
   onOpenNewWorkspace,
   onSignOut,
   counts,
+  storageEngine = 'firebase_inline',
+  storageUsage,
   mobileOpen,
   onCloseMobile,
 }: SidebarProps) {
   const [switcherOpen, setSwitcherOpen] = useState(false);
+  const engineLabel =
+    storageEngine === 'r2' ? 'Cloudflare R2' : storageEngine === 'github' ? 'GitHub 연동됨' : '빠른 저장 모드';
 
   const driveItems: { id: NavSection; label: string; icon: typeof FolderOpen; count?: number }[] = [
     { id: 'drive', label: '전체 파일', icon: FolderOpen, count: counts.allFiles },
@@ -97,7 +103,7 @@ export function Sidebar({
             </p>
             <p className="text-xs text-slate-500 truncate mt-0.5">
               {currentRole ? getRoleLabel(currentRole) : '권한 확인 중'}
-              {activeWorkspace?.githubConnected ? ' · GitHub 연동됨' : ' · 빠른 저장 모드'}
+              {activeWorkspace ? ` · ${activeWorkspace.githubConnected ? engineLabel : '빠른 저장 모드'}` : ''}
             </p>
           </div>
           <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
@@ -234,13 +240,31 @@ export function Sidebar({
               저장소 현황
             </span>
             <span className="font-mono tabular-nums text-slate-600">
-              {formatBytes(Math.max(0, activeWorkspace.totalBytes))}
+              {storageEngine === 'r2' && storageUsage
+                ? `${formatBytes(storageUsage.usedBytes)} / 9 GB`
+                : formatBytes(Math.max(0, activeWorkspace.totalBytes))}
             </span>
           </div>
+          {storageEngine === 'r2' && storageUsage && (
+            <div className="h-1.5 w-full rounded-full bg-slate-200 overflow-hidden mb-1.5">
+              <div
+                className={`h-full rounded-full transition-all ${
+                  storageUsage.percent >= 100
+                    ? 'bg-red-500'
+                    : storageUsage.percent >= 80
+                      ? 'bg-amber-500'
+                      : 'bg-emerald-500'
+                }`}
+                style={{ width: `${Math.max(2, storageUsage.percent)}%` }}
+              />
+            </div>
+          )}
           <p className="text-[11px] text-slate-500 truncate">
-            {activeWorkspace.githubConnected
-              ? `GitHub · ${activeWorkspace.githubRepoLabel}`
-              : 'Firebase 빠른 저장소 · 파일당 500KB'}
+            {storageEngine === 'r2'
+              ? `R2 무료 상한 9GB · ${activeWorkspace.githubRepoLabel || 'teamvault-nas'}`
+              : activeWorkspace.githubConnected
+                ? `GitHub · ${activeWorkspace.githubRepoLabel}`
+                : 'Firebase 빠른 저장소 · 파일당 500KB'}
           </p>
           {!activeWorkspace.githubConnected && (
             <button

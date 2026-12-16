@@ -33,6 +33,16 @@ import {
   uploadFileToGitHub,
 } from './githubStorage';
 import {
+  DEFAULT_R2_BUCKET,
+  DEFAULT_R2_WORKER_URL,
+  deleteFileFromR2,
+  downloadFileFromR2,
+  isR2StorageConfig,
+  R2_CONFIG_MARKER,
+  R2_REGION,
+  uploadFileToR2,
+} from './r2Storage';
+import {
   generateInviteCode,
   generateSafeId,
   isTextPreviewable,
@@ -336,6 +346,51 @@ export async function uploadNasFile(
   const cleanName = truncate(file.name, SCHEMA_LIMITS.NODE_NAME_MAX) || 'untitled';
   const cleanMime = truncate(file.type || 'application/octet-stream', SCHEMA_LIMITS.MIME_TYPE_MAX);
 
+  if (githubConfig && isR2StorageConfig(githubConfig)) {
+    // Cloudflare R2 모드: Worker에서 Presigned URL만 받아 브라우저가 R2로 직접 PUT 합니다.
+    const r2Result = await uploadFileToR2(githubConfig, workspaceId, file, nodeId);
+    const path = `workspaces/${workspaceId}/nodes/${nodeId}`;
+    try {
+      await setDoc(doc(db, 'workspaces', workspaceId, 'nodes', nodeId), {
+        id: nodeId,
+        workspaceId,
+        name: cleanName,
+        type: 'file',
+        parentId: parentId || 'root',
+        mimeType: cleanMime,
+        size: file.size,
+        // 배포된 Firestore 규칙의 enum을 유지하기 위해 provider는 github로 두고
+        // githubPath에 r2://<bucket>/<key> 형식으로 R2 객체를 기록합니다.
+        storageProvider: 'github',
+        githubPath: truncate(r2Result.path, SCHEMA_LIMITS.GITHUB_PATH_MAX),
+        githubSha: truncate(r2Result.etag, SCHEMA_LIMITS.GITHUB_SHA_MAX),
+        githubRepo: truncate(r2Result.bucket, SCHEMA_LIMITS.GITHUB_REPO_MAX),
+        externalUrl: '',
+        description: '',
+        tags: [],
+        isStarred: false,
+        isTrashed: false,
+        createdBy: user.uid,
+        createdByName: safeDisplayName(user),
+        updatedBy: user.uid,
+        updatedByName: safeDisplayName(user),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      await updateDoc(doc(db, 'workspaces', workspaceId), {
+        totalFiles: increment(1),
+        totalBytes: increment(file.size),
+        updatedAt: serverTimestamp(),
+      });
+
+      await logWorkspaceActivity(workspaceId, user, 'upload', cleanName, `Cloudflare R2 업로드 (${r2Result.bucket})`);
+      return nodeId;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, path);
+    }
+  }
+
   if (githubConfig) {
     if (file.size > SCHEMA_LIMITS.GITHUB_MAX_RAW_BYTES) {
       throw new Error('GitHub 무료 저장소 직접 업로드는 파일당 최대 24MB까지 지원합니다. 대용량 파일은 외부 링크 등록을 사용해 주세요.');
@@ -580,7 +635,11 @@ export async function permanentlyDeleteNode(
 ): Promise<void> {
   const path = `workspaces/${workspaceId}/nodes/${node.id}`;
   try {
-    if (node.type === 'file' && node.storageProvider === 'github' && githubConfig && node.githubPath && node.githubSha) {
+    if (node.type === 'file' && node.storageProvider === 'github' && (node.githubPath || '').startsWith('r2://')) {
+      if (githubConfig && isR2StorageConfig(githubConfig)) {
+        await deleteFileFromR2(githubConfig, node.githubPath);
+      }
+    } else if (node.type === 'file' && node.storageProvider === 'github' && githubConfig && node.githubPath && node.githubSha) {
       await deleteFileFromGitHub(githubConfig, node.githubPath, node.githubSha);
     }
 
@@ -611,7 +670,12 @@ export async function fetchFileContent(
 ): Promise<{ blob: Blob; objectUrl: string; textPreview: string | null }> {
   let blob: Blob;
 
-  if (node.storageProvider === 'github') {
+  if (node.storageProvider === 'github' && (node.githubPath || '').startsWith('r2://')) {
+    if (!githubConfig || !isR2StorageConfig(githubConfig)) {
+      throw new Error('Cloudflare R2 연결 정보가 없습니다. 관리자에게 저장소 연동을 요청해 주세요.');
+    }
+    blob = await downloadFileFromR2(githubConfig, node.githubPath, node.mimeType);
+  } else if (node.storageProvider === 'github') {
     if (!githubConfig) {
       throw new Error('GitHub 저장소 연결 정보가 없습니다. 관리자에게 저장소 연동을 요청해 주세요.');
     }
@@ -752,6 +816,75 @@ export async function disconnectGitHubConfig(workspaceId: string, user: User): P
       updatedAt: serverTimestamp(),
     });
     await logWorkspaceActivity(workspaceId, user, 'connect_github', 'GitHub 저장소', 'GitHub 저장소 연결 해제');
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function saveR2StorageConfig(
+  workspaceId: string,
+  input: { workerUrl: string; bucket: string },
+  user: User,
+  hasExistingConfig: boolean
+): Promise<void> {
+  const path = `workspaces/${workspaceId}/storageConfig/github`;
+  const workerUrl = truncate(input.workerUrl || DEFAULT_R2_WORKER_URL, 300);
+  const bucket = truncate(input.bucket || DEFAULT_R2_BUCKET, SCHEMA_LIMITS.GITHUB_OWNER_MAX) || DEFAULT_R2_BUCKET;
+
+  try {
+    if (hasExistingConfig) {
+      await updateDoc(doc(db, 'workspaces', workspaceId, 'storageConfig', 'github'), {
+        provider: 'github',
+        owner: R2_CONFIG_MARKER,
+        repo: bucket,
+        branch: R2_REGION,
+        basePath: 'ws',
+        accessToken: workerUrl,
+        repoPrivate: true,
+        repoSizeKb: 0,
+        updatedBy: user.uid,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(doc(db, 'workspaces', workspaceId, 'storageConfig', 'github'), {
+        provider: 'github',
+        owner: R2_CONFIG_MARKER,
+        repo: bucket,
+        branch: R2_REGION,
+        basePath: 'ws',
+        accessToken: workerUrl,
+        repoPrivate: true,
+        repoSizeKb: 0,
+        updatedBy: user.uid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    await updateDoc(doc(db, 'workspaces', workspaceId), {
+      storageMode: 'github',
+      githubConnected: true,
+      githubRepoLabel: truncate(`R2 · ${bucket}`, SCHEMA_LIMITS.GITHUB_REPO_MAX),
+      updatedAt: serverTimestamp(),
+    });
+
+    await logWorkspaceActivity(workspaceId, user, 'connect_github', `Cloudflare R2 · ${bucket}`, 'R2 무료 저장소 연동 (Worker Presigned URL)');
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function disconnectR2StorageConfig(workspaceId: string, user: User): Promise<void> {
+  const path = `workspaces/${workspaceId}/storageConfig/github`;
+  try {
+    await deleteDoc(doc(db, 'workspaces', workspaceId, 'storageConfig', 'github'));
+    await updateDoc(doc(db, 'workspaces', workspaceId), {
+      storageMode: 'firebase_inline',
+      githubConnected: false,
+      githubRepoLabel: '',
+      updatedAt: serverTimestamp(),
+    });
+    await logWorkspaceActivity(workspaceId, user, 'connect_github', 'Cloudflare R2', 'R2 저장소 연결 해제');
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }

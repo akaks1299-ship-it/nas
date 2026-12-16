@@ -16,13 +16,21 @@ import type {
   NasNode,
   NavSection,
   ShareLink,
+  StorageEngine,
   UploadTask,
   UserMembershipRef,
   Workspace,
   WorkspaceMember,
   WorkspaceRole,
 } from './types/nas';
-import { auth, db, handleFirestoreError, OperationType, signOutUser } from './lib/firebase';
+import {
+  auth,
+  completeRedirectSignIn,
+  db,
+  handleFirestoreError,
+  OperationType,
+  signOutUser,
+} from './lib/firebase';
 import {
   addExternalLinkNode,
   createFolder,
@@ -37,6 +45,12 @@ import {
   uploadNasFile,
 } from './lib/nasService';
 import { generateSafeId } from './lib/validation';
+import {
+  assertR2Quota,
+  isR2StorageConfig,
+  r2QuotaState,
+  r2UsageBytes,
+} from './lib/r2Storage';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { FileExplorer } from './components/FileExplorer';
 import { FileInspectorDrawer } from './components/FileInspectorDrawer';
@@ -90,6 +104,7 @@ function NasWorkspaceApp() {
 
   // 1. Auth readiness gate
   useEffect(() => {
+    void completeRedirectSignIn();
     const unsub = onAuthStateChanged(auth, async (nextUser) => {
       setUser(nextUser);
       setAuthReady(true);
@@ -291,6 +306,17 @@ function NasWorkspaceApp() {
     };
   }, [nodes, shares, members]);
 
+  // R2 사용량 / 9GB 안전 상한 상태 (상단·사이드바·설정 화면 공통)
+  const storageUsage = useMemo(() => {
+    const usedBytes = r2UsageBytes(nodes);
+    return r2QuotaState(usedBytes, 0);
+  }, [nodes]);
+
+  const storageEngine = useMemo<StorageEngine>(
+    () => (isR2StorageConfig(githubConfig) ? 'r2' : githubConfig ? 'github' : 'firebase_inline'),
+    [githubConfig]
+  );
+
   // Handlers
   const handleSelectWorkspace = (wsId: string) => {
     setActiveWorkspaceId(wsId);
@@ -304,7 +330,22 @@ function NasWorkspaceApp() {
     if (files.length === 0) return;
 
     const targetFolder = activeNav === 'drive' ? currentFolderId : 'root';
-    const provider = githubConfig ? 'github' : 'firebase_inline';
+    const engine: StorageEngine = isR2StorageConfig(githubConfig)
+      ? 'r2'
+      : githubConfig
+        ? 'github'
+        : 'firebase_inline';
+
+    // 9GB 안전 상한: R2 무료 용량을 넘어 과금되는 일을 막기 위해 업로드 전에 차단합니다.
+    if (engine === 'r2') {
+      const incomingBytes = files.reduce((sum, file) => sum + file.size, 0);
+      try {
+        assertR2Quota(nodes, incomingBytes);
+      } catch (quotaErr) {
+        showToast(quotaErr instanceof Error ? quotaErr.message : 'R2 저장 용량 상한 초과', 'error');
+        return;
+      }
+    }
 
     const newTasks: UploadTask[] = files.map((file) => ({
       id: generateSafeId('up'),
@@ -312,7 +353,7 @@ function NasWorkspaceApp() {
       size: file.size,
       status: 'uploading',
       progress: 30,
-      provider,
+      provider: engine,
     }));
 
     setUploadTasks((prev) => [...newTasks, ...prev].slice(0, 12));
@@ -435,6 +476,8 @@ function NasWorkspaceApp() {
         onOpenNewWorkspace={() => setShowOnboarding(true)}
         onSignOut={() => void signOutUser()}
         counts={counts}
+        storageEngine={storageEngine}
+        storageUsage={storageUsage}
         mobileOpen={mobileMenuOpen}
         onCloseMobile={() => setMobileMenuOpen(false)}
       />
@@ -478,6 +521,7 @@ function NasWorkspaceApp() {
                   currentRole={currentRole}
                   currentUserId={user.uid}
                   githubConnected={workspace.githubConnected}
+                  storageEngine={storageEngine}
                   uploadTasks={uploadTasks}
                   onClearUploadTasks={() => setUploadTasks([])}
                   onUploadFiles={handleUploadFiles}

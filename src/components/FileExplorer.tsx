@@ -27,6 +27,7 @@ import type {
   NavSection,
   SortDirection,
   SortField,
+  StorageEngine,
   UploadTask,
   WorkspaceRole,
 } from '../types/nas';
@@ -50,6 +51,7 @@ interface FileExplorerProps {
   currentRole: WorkspaceRole | null;
   currentUserId: string;
   githubConnected: boolean;
+  storageEngine?: StorageEngine;
   uploadTasks: UploadTask[];
   onClearUploadTasks: () => void;
   onUploadFiles: (files: FileList | File[]) => void;
@@ -100,6 +102,7 @@ export function FileExplorer({
   currentRole,
   currentUserId,
   githubConnected,
+  storageEngine = githubConnected ? 'github' : 'firebase_inline',
   uploadTasks,
   onClearUploadTasks,
   onUploadFiles,
@@ -282,6 +285,7 @@ export function FileExplorer({
 
   const providerLabel = (node: NasNode) => {
     if (node.type === 'folder') return '폴더';
+    if (node.storageProvider === 'github' && (node.githubPath || '').startsWith('r2://')) return 'R2';
     if (node.storageProvider === 'github') return 'GitHub';
     if (node.storageProvider === 'firebase_inline') return 'Firebase';
     return '외부 링크';
@@ -325,9 +329,11 @@ export function FileExplorer({
             여기에 파일을 놓아 현재 폴더에 업로드하세요
           </p>
           <p className="text-xs text-blue-700 mt-1">
-            {githubConnected
-              ? '연결된 GitHub 저장소에 파일당 최대 24MB까지 업로드됩니다'
-              : 'Firebase 빠른 저장소 모드 (파일당 최대 500KB)'}
+            {storageEngine === 'r2'
+              ? 'Cloudflare R2 무료 저장소로 업로드됩니다 (파일당 최대 5GB · 9GB 안전 상한)'
+              : githubConnected
+                ? '연결된 GitHub 저장소에 파일당 최대 24MB까지 업로드됩니다'
+                : 'Firebase 빠른 저장소 모드 (파일당 최대 500KB)'}
           </p>
         </div>
       )}
@@ -404,18 +410,34 @@ export function FileExplorer({
         )}
       </div>
 
-      {/* GitHub Quick Prompt Banner (only when not yet connected and in drive mode) */}
+      {/* Storage Engine Banner (R2 usage / not yet connected) */}
+      {mode === 'drive' && storageEngine === 'r2' && (
+        <div className="px-6 py-2.5 bg-sky-50 border-b border-sky-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <p className="text-sky-900">
+            <span className="font-semibold">Cloudflare R2 무료 저장소</span>에 저장됩니다. 무료 한도 과금을 막기 위해{' '}
+            <span className="font-semibold">9GB</span>를 넘는 업로드는 자동으로 차단됩니다.
+          </p>
+          <button
+            type="button"
+            onClick={onOpenStorageSetup}
+            className="font-medium text-sky-700 hover:text-sky-800 whitespace-nowrap shrink-0"
+          >
+            R2 사용량 보기 →
+          </button>
+        </div>
+      )}
+
       {mode === 'drive' && !githubConnected && (
         <div className="px-6 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs">
           <p className="text-slate-600">
-            현재 <span className="font-medium text-slate-900">Firebase 빠른 저장 모드</span>(파일당 500KB 이하)로 동작 중입니다. 무료 GitHub 비공개 리포지토리를 연동하면 파일당 최대 24MB까지 저장할 수 있습니다.
+            현재 <span className="font-medium text-slate-900">Firebase 빠른 저장 모드</span>(파일당 500KB 이하)로 동작 중입니다. 무료 GitHub 비공개 리포지토리나 Cloudflare R2(10GB 무료)를 연동하면 큰 파일도 저장할 수 있습니다.
           </p>
           <button
             type="button"
             onClick={onOpenStorageSetup}
             className="font-medium text-blue-600 hover:text-blue-700 whitespace-nowrap shrink-0"
           >
-            GitHub 저장소 연동하기 →
+            무료 저장소 연동하기 →
           </button>
         </div>
       )}
@@ -805,7 +827,8 @@ export function FileExplorer({
                   </span>
                 </div>
                 <div className="text-[11px] text-slate-500 mt-0.5 font-mono tabular-nums">
-                  {task.provider === 'github' ? 'GitHub' : 'Firebase'} · {formatBytes(task.size)}
+                  {task.provider === 'r2' ? 'R2' : task.provider === 'github' ? 'GitHub' : 'Firebase'} ·{' '}
+                  {formatBytes(task.size)}
                 </div>
                 {task.errorMessage && (
                   <p className="text-[11px] text-red-600 mt-1 leading-snug">{task.errorMessage}</p>

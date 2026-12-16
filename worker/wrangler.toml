@@ -1,0 +1,15 @@
+# Cloudflare Worker: TeamVault NAS R2 presigned URL 발급기
+# 배포:  npx wrangler deploy            (CLOUDFLARE_API_TOKEN 환경변수 필요)
+# 시크릿: npx wrangler secret put R2_SECRET_ACCESS_KEY  등으로 등록
+name = "teamvault-nas-r2"
+main = "worker.js"
+compatibility_date = "2025-06-01"
+workers_dev = true
+account_id = "5c014815bf13b6251304376fee7cdc35"
+
+# 일반 변수 (시크릿 아님)
+[vars]
+R2_ACCOUNT_ID = "5c014815bf13b6251304376fee7cdc35"
+R2_BUCKET_NAME = "teamvault-nas"
+FIREBASE_PROJECT_ID = "brave-gate-dlhpf"
+ALLOWED_ORIGINS = "https://akaks1299-ship-it.github.io,http://localhost:3000,http://127.0.0.1:3000"
