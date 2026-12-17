@@ -66,6 +66,7 @@ import {
   type OneDriveQuota,
 } from './lib/onedriveStorage';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { InstallAppButton } from './components/InstallAppButton';
 import { DownloadProgressOverlay, type DownloadJobState } from './components/DownloadProgressOverlay';
 import { FileExplorer } from './components/FileExplorer';
 import { FileInspectorDrawer } from './components/FileInspectorDrawer';
@@ -900,6 +901,7 @@ function NasWorkspaceApp() {
             <Zap className="w-3.5 h-3.5" />
             검침앱
           </a>
+          <InstallAppButton variant="mobile" />
         </header>
 
         {/* Main Workspace Split (Content + Inspector Drawer) */}

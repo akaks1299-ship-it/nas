@@ -20,4 +20,16 @@ if (fs.existsSync(distAssets)) {
   fs.cpSync(distAssets, rootAssets, { recursive: true });
 }
 
-console.log('Synced dist/index.html and dist/assets to repository root.');
+// PWA 자산(매니페스트·서비스 워커·아이콘)도 저장소 루트로 복사해
+// https://akaks1299-ship-it.github.io/nas/ 아래에서 그대로 서빙되게 한다.
+const pwaFiles = ['manifest.webmanifest', 'sw.js', 'icon-192.png', 'icon-512.png'];
+for (const file of pwaFiles) {
+  const from = path.join(dist, file);
+  if (fs.existsSync(from)) {
+    fs.copyFileSync(from, path.join(root, file));
+  } else {
+    console.warn(`[sync] dist/${file} 이 없습니다. public/ 에 파일이 있는지 확인하세요.`);
+  }
+}
+
+console.log('Synced dist/index.html, dist/assets and PWA files to repository root.');

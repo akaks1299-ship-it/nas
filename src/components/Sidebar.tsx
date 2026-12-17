@@ -18,6 +18,7 @@ import { useState } from 'react';
 import type { NavSection, StorageEngine, UserMembershipRef, Workspace, WorkspaceRole } from '../types/nas';
 import type { OneDriveQuota } from '../lib/onedriveStorage';
 import { formatBytes, getRoleLabel } from '../lib/validation';
+import { InstallAppButton } from './InstallAppButton';
 
 interface SidebarProps {
   user: User;
@@ -106,6 +107,7 @@ export function Sidebar({
             <Zap className="w-3.5 h-3.5" />
             검침앱
           </a>
+          <InstallAppButton variant="sidebar" />
           <button
             type="button"
             onClick={onCloseMobile}
