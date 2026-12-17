@@ -759,7 +759,8 @@ export function FileExplorer({
       </div>
 
       {/* Main Content Area */}
-      <div className="flex-1 overflow-y-auto p-6">
+      {/* 모바일은 좌우 여백을 px-4(상단 툴바와 같은 선)로 줄여 이름 칸 폭을 더 확보합니다. */}
+      <div className="flex-1 overflow-y-auto p-4 sm:p-6">
         {loading ? (
           <div className="bg-white border border-slate-200 rounded-xl overflow-hidden divide-y divide-slate-100">
             {[1, 2, 3, 4, 5].map((i) => (
