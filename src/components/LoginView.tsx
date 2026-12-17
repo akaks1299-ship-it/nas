@@ -3,6 +3,8 @@ import { ArrowRight, FolderLock, GitBranch, HardDrive, ShieldCheck } from 'lucid
 import { signInWithGooglePopup, signInWithGoogleRedirect } from '../lib/firebase';
 
 const NAS_HERO_IMAGE = `${import.meta.env.BASE_URL}src/assets/images/nas_server_hardware_1797394317551.jpg`;
+// 앱 아이콘(public/icon-192.png) — 안드로이드 앱 아이콘·브라우저 탭 파비콘과 같은 이미지
+const NAS_LOGO_URL = `${import.meta.env.BASE_URL}icon-192.png`;
 
 export function LoginView() {
   const [signingIn, setSigningIn] = useState(false);
@@ -42,8 +44,14 @@ export function LoginView() {
         <div className="max-w-6xl mx-auto px-6 h-16 flex items-center justify-between gap-8">
           <a
             href="#top"
-            className="text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
+            className="flex items-center gap-2 text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
           >
+            <img
+              src={NAS_LOGO_URL}
+              alt=""
+              aria-hidden="true"
+              className="w-7 h-7 rounded-lg shrink-0"
+            />
             경남회관 NAS
           </a>
 

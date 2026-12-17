@@ -52,6 +52,9 @@ interface SidebarProps {
 // 검침앱(GUNCHIM)으로 이동하는 링크 (같은 탭 이동)
 const GUNCHIM_URL = 'https://akaks1299-ship-it.github.io/GUNCHIM/';
 
+// 앱 아이콘(public/icon-192.png) — 안드로이드 앱 아이콘·브라우저 탭 파비콘과 같은 이미지
+const NAS_LOGO_URL = `${import.meta.env.BASE_URL}icon-192.png`;
+
 export function Sidebar({
   user,
   memberships,
@@ -95,8 +98,16 @@ export function Sidebar({
     <aside className="w-[264px] h-full bg-white border-r border-slate-200 flex flex-col select-none">
       {/* Brand Header */}
       <div className="h-14 px-4 border-b border-slate-200 flex items-center justify-between gap-2 shrink-0">
-        <span className="text-base font-bold tracking-tight text-slate-900 whitespace-nowrap">
-          경남회관 NAS
+        <span className="flex items-center gap-2 min-w-0">
+          <img
+            src={NAS_LOGO_URL}
+            alt=""
+            aria-hidden="true"
+            className="w-7 h-7 rounded-lg shrink-0"
+          />
+          <span className="text-base font-bold tracking-tight text-slate-900 truncate">
+            경남회관 NAS
+          </span>
         </span>
         <div className="flex items-center gap-1 shrink-0">
           <a

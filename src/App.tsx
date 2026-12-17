@@ -85,6 +85,9 @@ import { downloadNodesAsZip, pickOutermost, safeZipSegment, todayStamp } from '.
 // 검침앱(GUNCHIM)으로 이동하는 링크 (같은 탭 이동)
 const GUNCHIM_URL = 'https://akaks1299-ship-it.github.io/GUNCHIM/';
 
+// 앱 아이콘(public/icon-192.png) — 안드로이드 앱 아이콘·브라우저 탭 파비콘과 같은 이미지
+const NAS_LOGO_URL = `${import.meta.env.BASE_URL}icon-192.png`;
+
 interface ToastState {
   id: number;
   message: string;
@@ -890,8 +893,14 @@ function NasWorkspaceApp() {
           >
             <Menu className="w-5 h-5" />
           </button>
-          <span className="min-w-0 flex-1 text-center text-sm font-bold text-slate-900 truncate">
-            경남회관 NAS
+          <span className="min-w-0 flex-1 flex items-center justify-center gap-1.5 text-sm font-bold text-slate-900">
+            <img
+              src={NAS_LOGO_URL}
+              alt=""
+              aria-hidden="true"
+              className="w-6 h-6 rounded-md shrink-0"
+            />
+            <span className="min-w-0 truncate">경남회관 NAS</span>
           </span>
           <a
             href={GUNCHIM_URL}
