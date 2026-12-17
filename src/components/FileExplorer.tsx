@@ -76,13 +76,12 @@ interface FileExplorerProps {
   onOpenStorageSetup: () => void;
 }
 
+// 필터 탭은 「전체 · 문서 · 이미지」 3개만 둡니다.
+// (폴더·코드·압축 탭은 2026-12-17 요청으로 제거 — 코드·압축 파일은 「전체」에서 보입니다.)
 const CATEGORY_TABS: { id: FileCategory; label: string }[] = [
   { id: 'all', label: '전체' },
-  { id: 'folder', label: '폴더' },
   { id: 'document', label: '문서' },
   { id: 'image', label: '이미지' },
-  { id: 'code', label: '코드' },
-  { id: 'archive', label: '압축' },
 ];
 
 export function NodeIcon({ node, className = 'w-4 h-4' }: { node: NasNode; className?: string }) {
@@ -251,7 +250,7 @@ export function FileExplorer({
     // 이미지·문서·코드·압축은 "모아 보기" 필터입니다. 최상위(전체 파일)처럼 폴더만 있는 곳에서도
     // 하위 폴더 안의 파일까지 모두 모아서 보여줘야 합니다(예전에는 현재 폴더 직계 자식만 뒤져
     // "파일이 없습니다"가 떴습니다).
-    const isFileTypeFilter = category !== 'all' && category !== 'folder';
+    const isFileTypeFilter = category !== 'all';
 
     // 하위 폴더 안에서 타입 필터를 쓸 때는 그 폴더의 하위 트리 전체를 범위로 삼습니다.
     const descendantIds = (() => {
@@ -845,7 +844,7 @@ export function FileExplorer({
                   </th>
                   <th className="py-2.5 px-3 hidden sm:table-cell w-24">저장 위치</th>
                   <th className="py-2.5 px-3 hidden md:table-cell w-28">올린 사람</th>
-                  <th className="py-2.5 px-2 sm:px-3 text-right w-[4.5rem] sm:w-24">
+                  <th className="py-2.5 px-2 sm:px-3 text-right w-[4.5rem] sm:w-24 hidden sm:table-cell">
                     <button
                       type="button"
                       onClick={() => toggleSort('size')}
@@ -867,7 +866,7 @@ export function FileExplorer({
                   </th>
                   <th
                     className={`py-2.5 pl-1 pr-3 text-right ${
-                      mode === 'trash' ? 'w-[4.75rem] sm:w-44' : 'w-28 sm:w-32'
+                      mode === 'trash' ? 'w-[4.25rem] sm:w-44' : 'w-[5.75rem] sm:w-32'
                     }`}
                   >
                     작업
@@ -904,6 +903,16 @@ export function FileExplorer({
                     const isSelected = selectedNodeId === node.id;
                     const canDeleteThis = isAdmin || (canEdit && node.createdBy === currentUserId);
                     const sourceFolder = sourceFolderLabel(node);
+                    const stats = node.type === 'folder' ? folderStats.get(node.id) : undefined;
+                    // 모바일에서는 크기 열을 숨기고 이름 아래 보조 줄로 같은 정보를 보여 줍니다.
+                    const sizeLabel =
+                      node.type === 'folder'
+                        ? stats && stats.files > 0
+                          ? folderSizeShort(stats)
+                          : '빈 폴더 (0 B)'
+                        : node.storageProvider === 'external_link'
+                          ? '외부 링크 URL'
+                          : formatBytes(node.size);
                     return (
                       <tr
                         key={node.id}
@@ -939,6 +948,12 @@ export function FileExplorer({
                               >
                                 {node.name}
                               </p>
+                              <p
+                                className="sm:hidden text-[11px] font-mono tabular-nums text-slate-500 truncate"
+                                title={node.type === 'folder' ? folderSizeTitle(stats) : sizeLabel}
+                              >
+                                {sizeLabel}
+                              </p>
                               {mode === 'trash' && (
                                 <p className="text-[11px] text-amber-700 truncate">
                                   <span className="inline-flex items-center rounded bg-amber-100 px-1 py-px font-semibold tabular-nums">
@@ -962,7 +977,7 @@ export function FileExplorer({
                         <td className="py-2.5 px-3 text-xs text-slate-600 hidden md:table-cell whitespace-nowrap">
                           {node.createdByName}
                         </td>
-                        <td className="py-2.5 px-2 sm:px-3 text-[11px] sm:text-xs font-mono tabular-nums text-slate-600 text-right whitespace-nowrap">
+                        <td className="py-2.5 px-2 sm:px-3 text-[11px] sm:text-xs font-mono tabular-nums text-slate-600 text-right whitespace-nowrap hidden sm:table-cell">
                           {node.type === 'folder' ? (
                             <span
                               title={folderSizeTitle(folderStats.get(node.id))}
