@@ -95,7 +95,7 @@ export function Sidebar({
   ];
 
   const content = (
-    <aside className="w-[264px] h-full bg-white border-r border-slate-200 flex flex-col select-none">
+    <aside className="w-[280px] h-full bg-white border-r border-slate-200 flex flex-col select-none">
       {/* Brand Header */}
       <div className="h-14 px-4 border-b border-slate-200 flex items-center justify-between gap-2 shrink-0">
         <span className="flex items-center gap-2 min-w-0">
