@@ -882,10 +882,11 @@ export function FileExplorer({
             onClick={handleSelectionDownload}
             disabled={selectedNodes.length === 0}
             title="선택한 항목 다운로드 (2개 이상·폴더는 ZIP 하나로 묶음)"
-            className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed font-semibold whitespace-nowrap"
+            aria-label="선택한 항목 다운로드"
+            className="shrink-0 inline-flex items-center gap-1 px-2 sm:px-2.5 py-1.5 rounded-md text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed font-semibold whitespace-nowrap"
           >
             <Download className="w-3.5 h-3.5" />
-            다운로드
+            <span className="hidden sm:inline">다운로드</span>
           </button>
           {mode === 'trash' ? (
             <>
