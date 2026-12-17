@@ -713,6 +713,97 @@ function collectDescendants(rootId: string, nodes: NasNode[]): NasNode[] {
   return result;
 }
 
+export interface MoveNodesResult {
+  /** 실제로 옮긴 항목 수 */
+  moved: number;
+  /** 같은 폴더에 이미 있거나 순환 이동이라 건너뛴 항목 수 */
+  skipped: number;
+  /** 저장 중 오류로 옮기지 못한 항목 수 */
+  failed: number;
+}
+
+/**
+ * 선택한 파일·폴더를 다른 폴더(또는 최상위 `root`)로 옮깁니다.
+ *  · 파일·저장소 경로(githubPath 등)는 그대로 두고 `parentId`만 바꿉니다.
+ *  · 이미 그 폴더에 있는 항목, 자기 자신·자기 하위 폴더로 옮기는 순환 이동은 건너뜁니다.
+ *  · 배포된 Firestore 규칙이 허용하는 필드(parentId·updatedBy·updatedByName·updatedAt)만 갱신합니다.
+ */
+export async function moveNasNodes(
+  workspaceId: string,
+  nodeIds: string[],
+  targetParentId: string,
+  user: User,
+  allNodes: NasNode[]
+): Promise<MoveNodesResult> {
+  const targetId = targetParentId && targetParentId.trim() ? targetParentId.trim() : 'root';
+  const byId = new Map(allNodes.map((node) => [node.id, node]));
+  const uniqueIds = Array.from(new Set(nodeIds));
+
+  let moved = 0;
+  let skipped = 0;
+  let failed = 0;
+
+  for (const nodeId of uniqueIds) {
+    const node = byId.get(nodeId);
+    if (!node) {
+      failed += 1;
+      continue;
+    }
+
+    const currentParentId = node.parentId || 'root';
+    // 이미 같은 폴더에 있으면 그대로 둡니다.
+    if (currentParentId === targetId) {
+      skipped += 1;
+      continue;
+    }
+    // 자기 자신으로는 옮길 수 없습니다.
+    if (targetId === node.id) {
+      skipped += 1;
+      continue;
+    }
+    // 폴더를 자기 하위 폴더로 옮기면 트리에서 떨어져 나가므로 막습니다.
+    if (node.type === 'folder' && targetId !== 'root') {
+      const descendants = collectDescendants(node.id, allNodes);
+      if (descendants.some((child) => child.id === targetId)) {
+        skipped += 1;
+        continue;
+      }
+    }
+    // 휴지통 항목을 일반 폴더로 끌어오는 식의 이동은 다루지 않습니다.
+    if (node.isTrashed) {
+      skipped += 1;
+      continue;
+    }
+
+    const path = `workspaces/${workspaceId}/nodes/${node.id}`;
+    try {
+      await updateDoc(doc(db, 'workspaces', workspaceId, 'nodes', node.id), {
+        parentId: targetId,
+        updatedBy: user.uid,
+        updatedByName: safeDisplayName(user),
+        updatedAt: serverTimestamp(),
+      });
+      moved += 1;
+    } catch (error) {
+      failed += 1;
+      console.warn('Move node failed:', path, error);
+    }
+  }
+
+  if (moved > 0) {
+    const targetName = targetId === 'root' ? '전체 파일(최상위)' : byId.get(targetId)?.name ?? '폴더';
+    await logWorkspaceActivity(
+      workspaceId,
+      user,
+      'rename',
+      targetName,
+      `${moved}개 항목을 '${targetName}'(으)로 이동`
+    );
+  }
+
+  return { moved, skipped, failed };
+}
+
 /**
  * 휴지통 목록에서 "최상위" 항목만 고릅니다.
  * (이미 휴지통에 들어간 상위 폴더의 하위 항목은 상위 항목을 지울 때 함께 지워집니다)

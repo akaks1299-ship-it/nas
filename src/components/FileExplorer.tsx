@@ -11,6 +11,7 @@ import {
   FileImage,
   FileText,
   Folder,
+  FolderInput,
   FolderPlus,
   LayoutGrid,
   List,
@@ -36,10 +37,12 @@ import { isImageThumbnailNode } from '../lib/thumbnailLoader';
 import { buildFolderStats, folderSizeShort, folderSizeText, folderSizeTitle } from '../lib/folderSize';
 import { trashDaysLeftBadge, trashDaysLeftText } from '../lib/trashRetention';
 import { NodeThumbnail } from './NodeThumbnail';
+import { MoveNodesModal } from './MoveNodesModal';
 import {
   canAdminWorkspace,
   canEditWorkspace,
   formatBytes,
+  formatShortDate,
   formatTimestamp,
   getFileCategory,
   SCHEMA_LIMITS,
@@ -82,6 +85,8 @@ interface FileExplorerProps {
   onBulkPermanentDelete: (
     nodes: NasNode[]
   ) => Promise<{ ok: number; failed: number; skipped: number }>;
+  /** 선택한 파일·폴더를 다른 폴더(또는 최상위)로 옮깁니다. */
+  onMoveNodes: (targets: NasNode[], targetParentId: string) => Promise<void>;
   onOpenStorageSetup: () => void;
 }
 
@@ -137,6 +142,7 @@ export function FileExplorer({
   onDownloadSelection,
   onBulkTrashOrRestore,
   onBulkPermanentDelete,
+  onMoveNodes,
   onOpenStorageSetup,
 }: FileExplorerProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -180,6 +186,9 @@ export function FileExplorer({
   const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
   const [bulkBusy, setBulkBusy] = useState(false);
   const [bulkError, setBulkError] = useState<string | null>(null);
+
+  // 이동할 폴더를 고르는 모달 (선택 바 · 격자 카드에서 열립니다)
+  const [moveTargets, setMoveTargets] = useState<NasNode[] | null>(null);
 
   const canEdit = canEditWorkspace(currentRole);
   const isAdmin = canAdminWorkspace(currentRole);
@@ -419,6 +428,14 @@ export function FileExplorer({
     } finally {
       setBulkBusy(false);
     }
+  };
+
+  /** 선택한 항목을 고른 폴더로 이동합니다. */
+  const handleMoveConfirm = async (targetParentId: string) => {
+    if (!moveTargets || moveTargets.length === 0) return;
+    await onMoveNodes(moveTargets, targetParentId);
+    setMoveTargets(null);
+    exitSelectionMode();
   };
 
   const isImageFile = (file: File) =>
@@ -913,15 +930,28 @@ export function FileExplorer({
               </button>
             </>
           ) : (
-            <button
-              type="button"
-              onClick={() => void handleBulkTrash(true)}
-              disabled={selectedNodes.length === 0 || bulkBusy}
-              className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-white bg-red-600 hover:bg-red-700 disabled:opacity-40 disabled:cursor-not-allowed font-semibold whitespace-nowrap"
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-              삭제
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => setMoveTargets(selectedNodes)}
+                disabled={selectedNodes.length === 0 || bulkBusy}
+                title="선택한 항목을 다른 폴더로 이동"
+                aria-label="선택한 항목을 다른 폴더로 이동"
+                className="shrink-0 inline-flex items-center gap-1 px-2 sm:px-2.5 py-1.5 rounded-md text-slate-800 bg-white border border-blue-200 hover:bg-blue-100 disabled:opacity-40 disabled:cursor-not-allowed font-semibold whitespace-nowrap"
+              >
+                <FolderInput className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">이동</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleBulkTrash(true)}
+                disabled={selectedNodes.length === 0 || bulkBusy}
+                className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-white bg-red-600 hover:bg-red-700 disabled:opacity-40 disabled:cursor-not-allowed font-semibold whitespace-nowrap"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                삭제
+              </button>
+            </>
           )}
           <button
             type="button"
@@ -1077,7 +1107,7 @@ export function FileExplorer({
                     const canDeleteThis = isAdmin || (canEdit && node.createdBy === currentUserId);
                     const sourceFolder = sourceFolderLabel(node);
                     const stats = node.type === 'folder' ? folderStats.get(node.id) : undefined;
-                    // 모바일에서는 크기 열을 숨기고 이름 아래 보조 줄로 같은 정보를 보여 줍니다.
+                    // 모바일에서는 크기 열·수정일 열을 숨기고 이름 아래 보조 줄로 같은 정보를 보여 줍니다.
                     const sizeLabel =
                       node.type === 'folder'
                         ? stats && stats.files > 0
@@ -1086,6 +1116,9 @@ export function FileExplorer({
                         : node.storageProvider === 'external_link'
                           ? '외부 링크 URL'
                           : formatBytes(node.size);
+                    // 이름 아래 보조 줄: 「크기 · 수정일」 (모바일에서는 수정일 열이 숨겨져 있습니다)
+                    const shortDate = formatShortDate(node.updatedAt);
+                    const mobileMetaLabel = shortDate ? `${sizeLabel} · ${shortDate}` : sizeLabel;
                     return (
                       <tr
                         key={node.id}
@@ -1143,9 +1176,11 @@ export function FileExplorer({
                               </p>
                               <p
                                 className="sm:hidden text-[11px] font-mono tabular-nums text-slate-500 truncate"
-                                title={node.type === 'folder' ? folderSizeTitle(stats) : sizeLabel}
+                                title={`${node.type === 'folder' ? folderSizeTitle(stats) : sizeLabel}${
+                                  shortDate ? ` · ${shortDate}` : ''
+                                }`}
                               >
-                                {sizeLabel}
+                                {mobileMetaLabel}
                               </p>
                               {mode === 'trash' && (
                                 <p className="text-[11px] text-amber-700 truncate">
@@ -1407,20 +1442,36 @@ export function FileExplorer({
                         <p className="text-[11px] text-slate-400 truncate mt-0.5">{sourceFolder} 폴더</p>
                       )}
                     </div>
-                    {node.type === 'folder' && mode !== 'trash' && (
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onDownloadNode(node);
-                        }}
-                        title="폴더 통째로 ZIP 다운로드"
-                        className="shrink-0 inline-flex items-center gap-1 px-1.5 py-1 rounded-md text-[11px] font-medium text-slate-600 bg-slate-50 border border-slate-200 hover:bg-slate-100 hover:text-slate-900"
-                      >
-                        <Download className="w-3.5 h-3.5" />
-                        <span className="hidden sm:inline">ZIP</span>
-                      </button>
-                    )}
+                    <div className="shrink-0 flex items-center gap-1">
+                      {mode !== 'trash' && canEdit && !selectionMode && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setMoveTargets([node]);
+                          }}
+                          title="다른 폴더로 이동"
+                          aria-label={`${node.name} 다른 폴더로 이동`}
+                          className="inline-flex items-center justify-center p-1 rounded-md text-slate-600 bg-slate-50 border border-slate-200 hover:bg-slate-100 hover:text-slate-900"
+                        >
+                          <FolderInput className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                      {node.type === 'folder' && mode !== 'trash' && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onDownloadNode(node);
+                          }}
+                          title="폴더 통째로 ZIP 다운로드"
+                          className="shrink-0 inline-flex items-center gap-1 px-1.5 py-1 rounded-md text-[11px] font-medium text-slate-600 bg-slate-50 border border-slate-200 hover:bg-slate-100 hover:text-slate-900"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          <span className="hidden sm:inline">ZIP</span>
+                        </button>
+                      )}
+                    </div>
                   </div>
                 </div>
               );
@@ -1757,6 +1808,16 @@ export function FileExplorer({
             </form>
           </div>
         </div>
+      )}
+
+      {/* Modal: 폴더 이동 */}
+      {moveTargets && moveTargets.length > 0 && (
+        <MoveNodesModal
+          nodes={nodes}
+          targets={moveTargets}
+          onClose={() => setMoveTargets(null)}
+          onMove={handleMoveConfirm}
+        />
       )}
     </div>
   );

@@ -7,6 +7,7 @@ import {
   CloudUpload,
   Download,
   FileText,
+  FolderInput,
   Link2,
   Loader2,
   MessageSquare,
@@ -49,6 +50,8 @@ interface FileInspectorDrawerProps {
   onClose: () => void;
   onToggleStar: (node: NasNode) => void;
   onDownload: (node: NasNode) => void;
+  /** 다른 폴더로 옴기는 창을 엽니다. (휴지통 항목은 제외) */
+  onRequestMove?: (node: NasNode) => void;
   onToast: (msg: string, tone?: 'default' | 'error') => void;
 }
 
@@ -62,6 +65,7 @@ export function FileInspectorDrawer({
   onClose,
   onToggleStar,
   onDownload,
+  onRequestMove,
   onToast,
 }: FileInspectorDrawerProps) {
   const [previewLoading, setPreviewLoading] = useState(false);
@@ -269,6 +273,17 @@ export function FileInspectorDrawer({
             <Download className="w-3.5 h-3.5" />
             폴더 통째로 ZIP 다운로드
           </button>
+          {canEdit && !node.isTrashed && onRequestMove && (
+            <button
+              type="button"
+              onClick={() => onRequestMove(node)}
+              title="이 폴더를 다른 폴더로 이동"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap"
+            >
+              <FolderInput className="w-3.5 h-3.5" />
+              폴더 이동
+            </button>
+          )}
         </div>
       )}
 
@@ -323,6 +338,18 @@ export function FileInspectorDrawer({
                 }`}
               />
               {node.isStarred ? '중요 해제' : '중요'}
+            </button>
+          )}
+
+          {canEdit && !node.isTrashed && onRequestMove && (
+            <button
+              type="button"
+              onClick={() => onRequestMove(node)}
+              title="이 파일을 다른 폴더로 이동"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap"
+            >
+              <FolderInput className="w-3.5 h-3.5" />
+              폴더 이동
             </button>
           )}
         </div>

@@ -83,6 +83,16 @@ export function formatTimestamp(ts?: Timestamp | null): string {
   return `${y}.${m}.${d} ${hh}:${mm}`;
 }
 
+/** 모바일 목록 보조 줄용 짧은 날짜 (예: 2026.12.16) */
+export function formatShortDate(ts?: Timestamp | null): string {
+  if (!ts || typeof ts.toDate !== 'function') return '';
+  const date = ts.toDate();
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}.${m}.${d}`;
+}
+
 export function getFileCategory(type: 'folder' | 'file', mimeType: string, name: string): FileCategory {
   if (type === 'folder') return 'folder';
   const lowerMime = (mimeType || '').toLowerCase();

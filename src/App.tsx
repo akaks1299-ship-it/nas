@@ -39,6 +39,7 @@ import {
   ensureUserProfile,
   fetchFileContent,
   fetchSharedLinkDetail,
+  moveNasNodes,
   permanentlyDeleteNode,
   purgeExpiredTrash,
   toggleStarNode,
@@ -69,6 +70,7 @@ import { DownloadProgressOverlay, type DownloadJobState } from './components/Dow
 import { FileExplorer } from './components/FileExplorer';
 import { FileInspectorDrawer } from './components/FileInspectorDrawer';
 import { LoginView } from './components/LoginView';
+import { MoveNodesModal } from './components/MoveNodesModal';
 import { OnboardingModal } from './components/OnboardingModal';
 import { SharedLinkModal, ShareLinksView } from './components/ShareLinksView';
 import { Sidebar } from './components/Sidebar';
@@ -86,6 +88,15 @@ interface ToastState {
   id: number;
   message: string;
   tone: 'default' | 'error';
+}
+
+/** 브라우저 히스토리에 쌓는 앱 화면 상태 (안드로이드 뒤로가기 연동) */
+interface NasHistoryState {
+  nas: true;
+  workspaceId: string;
+  nav: NavSection;
+  folderId: string;
+  nodeId: string | null;
 }
 
 function NasWorkspaceApp() {
@@ -118,6 +129,14 @@ function NasWorkspaceApp() {
 
   // Incoming URL share link (?ws=...&share=...)
   const [incomingShare, setIncomingShare] = useState<ShareLink | null>(null);
+
+  // 상세보기 패널에서 「폴더 이동」을 눌렀을 때 여는 이동 창의 대상
+  const [drawerMoveTargets, setDrawerMoveTargets] = useState<NasNode[] | null>(null);
+
+  // ── 안드로이드(브라우저) 뒤로가기 연동 ───────────────────────────────
+  // 폴더 진입 · 메뉴 이동 · 상세보기를 window.history에 쌓아 두고,
+  // 폰의 뒤로가기에서 사이트를 벗어나지 않고 앱의 이전 화면으로 돌아오게 합니다.
+  const historySyncRef = useRef(false); // popstate로 상태를 되돌린 직후의 effect는 push하지 않습니다.
 
   const showToast = (message: string, tone: 'default' | 'error' = 'default') => {
     const id = Date.now();
@@ -309,6 +328,64 @@ function NasWorkspaceApp() {
     () => nodes.find((n) => n.id === selectedNodeId) ?? null,
     [nodes, selectedNodeId]
   );
+
+  // 현재 화면을 나타내는 히스토리 상태
+  const viewSnapshot: NasHistoryState | null = workspace
+    ? {
+        nas: true,
+        workspaceId: workspace.id,
+        nav: activeNav,
+        folderId: currentFolderId,
+        nodeId: selectedNodeId,
+      }
+    : null;
+
+  // 화면이 바뀌면 히스토리에 쌓습니다. (첫 화면은 replaceState로 기준점을 만듭니다)
+  useEffect(() => {
+    if (!viewSnapshot) return;
+    if (historySyncRef.current) {
+      historySyncRef.current = false;
+      return;
+    }
+    const current = window.history.state as NasHistoryState | null;
+    const sameView =
+      current?.nas === true &&
+      current.workspaceId === viewSnapshot.workspaceId &&
+      current.nav === viewSnapshot.nav &&
+      current.folderId === viewSnapshot.folderId &&
+      current.nodeId === viewSnapshot.nodeId;
+    if (sameView) return;
+
+    // 상세보기를 닫는 것뿐이면 새 기록을 쌓지 않고 현재 기록만 갱신합니다.
+    const isClosingInspector =
+      current?.nas === true &&
+      current.workspaceId === viewSnapshot.workspaceId &&
+      current.nav === viewSnapshot.nav &&
+      current.folderId === viewSnapshot.folderId &&
+      Boolean(current.nodeId) &&
+      viewSnapshot.nodeId === null;
+
+    // 첫 진입 · 워크스페이스 교체 · 공유 링크 정리에서는 기준 상태를 replace로 맞춥니다.
+    if (!current?.nas || current.workspaceId !== viewSnapshot.workspaceId || isClosingInspector) {
+      window.history.replaceState(viewSnapshot, '');
+      return;
+    }
+    window.history.pushState(viewSnapshot, '');
+  }, [viewSnapshot]);
+
+  // 폰의 뒤로가기: 앱 안에서 만들어진 기록이면 화면을 되돌리고, 아니면 사이트를 벗어납니다.
+  useEffect(() => {
+    const handlePopState = (event: PopStateEvent) => {
+      const state = event.state as NasHistoryState | null;
+      if (!state || state.nas !== true) return;
+      historySyncRef.current = true;
+      setActiveNav(state.nav);
+      setCurrentFolderId(state.folderId);
+      setSelectedNodeId(state.nodeId);
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
 
   const counts = useMemo(() => {
     let allFiles = 0;
@@ -667,6 +744,34 @@ function NasWorkspaceApp() {
     return { ok, failed, skipped };
   };
 
+  /** 선택한 파일·폴더를 다른 폴더(또는 최상위)로 옮깁니다. */
+  const handleMoveNodes = async (targets: NasNode[], targetParentId: string) => {
+    if (!user || !workspace || targets.length === 0) return;
+    const result = await moveNasNodes(
+      workspace.id,
+      targets.map((node) => node.id),
+      targetParentId,
+      user,
+      nodes
+    );
+    const targetName =
+      targetParentId === 'root'
+        ? '전체 파일'
+        : nodes.find((node) => node.id === targetParentId)?.name ?? '폴더';
+
+    if (result.moved > 0) {
+      showToast(`${result.moved}개 항목을 '${targetName}'(으)로 이동했습니다.`);
+    } else if (result.skipped > 0) {
+      showToast('이미 그 폴더에 있거나 옮길 수 없는 항목입니다.', 'error');
+    }
+    if (result.failed > 0) {
+      showToast(`${result.failed}개 항목을 이동하지 못했습니다.`, 'error');
+    }
+    if (result.moved > 0 && selectedNodeId && targets.some((node) => node.id === selectedNodeId)) {
+      setSelectedNodeId(null);
+    }
+  };
+
   const handleDownloadNode = async (node: NasNode) => {
     if (!activeWorkspaceId) return;
     if (node.type === 'folder') {
@@ -876,6 +981,7 @@ function NasWorkspaceApp() {
                   onDownloadSelection={handleDownloadSelection}
                   onBulkTrashOrRestore={handleBulkTrashOrRestore}
                   onBulkPermanentDelete={handleBulkPermanentDelete}
+                  onMoveNodes={handleMoveNodes}
                   onOpenStorageSetup={() => setActiveNav('storage')}
                 />
               )}
@@ -927,6 +1033,7 @@ function NasWorkspaceApp() {
                     onClose={() => setSelectedNodeId(null)}
                     onToggleStar={(n) => void toggleStarNode(workspace.id, n.id, !n.isStarred, user)}
                     onDownload={handleDownloadNode}
+                    onRequestMove={(n) => setDrawerMoveTargets([n])}
                     onToast={showToast}
                   />
                 )}
@@ -938,6 +1045,19 @@ function NasWorkspaceApp() {
           )}
         </div>
       </div>
+
+      {/* 상세보기에서 연 「폴더 이동」 창 */}
+      {drawerMoveTargets && drawerMoveTargets.length > 0 && (
+        <MoveNodesModal
+          nodes={nodes}
+          targets={drawerMoveTargets}
+          onClose={() => setDrawerMoveTargets(null)}
+          onMove={async (targetParentId) => {
+            await handleMoveNodes(drawerMoveTargets, targetParentId);
+            setDrawerMoveTargets(null);
+          }}
+        />
+      )}
 
       {/* Onboarding / New Workspace Modal */}
       {(mustOnboard || showOnboarding) && (
