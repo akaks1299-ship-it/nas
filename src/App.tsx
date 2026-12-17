@@ -136,7 +136,7 @@ function NasWorkspaceApp() {
   // ── 안드로이드(브라우저) 뒤로가기 연동 ───────────────────────────────
   // 폴더 진입 · 메뉴 이동 · 상세보기를 window.history에 쌓아 두고,
   // 폰의 뒤로가기에서 사이트를 벗어나지 않고 앱의 이전 화면으로 돌아오게 합니다.
-  const historySyncRef = useRef(false); // popstate로 상태를 되돌린 직후의 effect는 push하지 않습니다.
+  // (popstate로 되돌린 뒤에는 history.state가 이미 그 화면이므로 다시 push하지 않습니다.)
 
   const showToast = (message: string, tone: 'default' | 'error' = 'default') => {
     const id = Date.now();
@@ -343,10 +343,6 @@ function NasWorkspaceApp() {
   // 화면이 바뀌면 히스토리에 쌓습니다. (첫 화면은 replaceState로 기준점을 만듭니다)
   useEffect(() => {
     if (!viewSnapshot) return;
-    if (historySyncRef.current) {
-      historySyncRef.current = false;
-      return;
-    }
     const current = window.history.state as NasHistoryState | null;
     const sameView =
       current?.nas === true &&
@@ -378,7 +374,6 @@ function NasWorkspaceApp() {
     const handlePopState = (event: PopStateEvent) => {
       const state = event.state as NasHistoryState | null;
       if (!state || state.nas !== true) return;
-      historySyncRef.current = true;
       setActiveNav(state.nav);
       setCurrentFolderId(state.folderId);
       setSelectedNodeId(state.nodeId);
