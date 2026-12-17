@@ -19,7 +19,6 @@ import {
   Star,
   Trash2,
   Upload,
-  X,
 } from 'lucide-react';
 import type {
   FileCategory,
@@ -30,10 +29,11 @@ import type {
   SortField,
   StorageEngine,
   UploadOptions,
-  UploadTask,
   WorkspaceRole,
 } from '../types/nas';
 import { isImageThumbnailNode } from '../lib/thumbnailLoader';
+import { buildFolderStats, folderSizeShort, folderSizeText, folderSizeTitle } from '../lib/folderSize';
+import { trashDaysLeftBadge, trashDaysLeftText } from '../lib/trashRetention';
 import { NodeThumbnail } from './NodeThumbnail';
 import {
   canAdminWorkspace,
@@ -63,10 +63,9 @@ interface FileExplorerProps {
     limitBytes: number;
     percent: number;
   };
-  uploadTasks: UploadTask[];
-  onClearUploadTasks: () => void;
   onUploadFiles: (files: FileList | File[], options?: UploadOptions) => void;
-  /** 새 폴더를 만들고 생성된 폴더 ID를 반환합니다. */
+  /** 휴지통의 모든 항목을 즉시 영구 삭제합니다. */
+  onEmptyTrash: () => Promise<void>;  /** 새 폴더를 만들고 생성된 폴더 ID를 반환합니다. */
   onCreateFolder: (name: string) => Promise<string | void>;
   onAddExternalLink: (name: string, url: string, description: string) => Promise<void>;
   onToggleStar: (node: NasNode) => void;
@@ -118,9 +117,8 @@ export function FileExplorer({
   githubConnected,
   storageEngine = githubConnected ? 'github' : 'firebase_inline',
   storageUsage,
-  uploadTasks,
-  onClearUploadTasks,
   onUploadFiles,
+  onEmptyTrash,
   onCreateFolder,
   onAddExternalLink,
   onToggleStar,
@@ -159,6 +157,11 @@ export function FileExplorer({
   const [modalBusy, setModalBusy] = useState(false);
   const [modalError, setModalError] = useState<string | null>(null);
 
+  // 휴지통 비우기 확인 모달
+  const [emptyTrashOpen, setEmptyTrashOpen] = useState(false);
+  const [emptyTrashBusy, setEmptyTrashBusy] = useState(false);
+  const [emptyTrashError, setEmptyTrashError] = useState<string | null>(null);
+
   const canEdit = canEditWorkspace(currentRole);
   const isAdmin = canAdminWorkspace(currentRole);
   // 저장소 안내 배너는 평소 숨기고, 저장 상한의 80% 이상 사용 중일 때만 표시합니다.
@@ -189,6 +192,38 @@ export function FileExplorer({
     () => nodes.filter((n) => n.type === 'folder' && !n.isTrashed),
     [nodes]
   );
+
+  // 폴더 크기: 하위 폴더까지 포함한 파일 용량 합계 (목록·격자·상세 공통)
+  //   · 일반 화면: 휴지통에 들어간 파일은 뺍니다.
+  //   · 휴지통 화면: 휴지통 기준으로 폴더 안에 남아 있는 파일을 모두 더합니다.
+  const folderStats = useMemo(
+    () => buildFolderStats(nodes, mode === 'trash'),
+    [nodes, mode]
+  );
+
+  // 휴지통 비우기 요약 (최상위 항목 수 / 예상 용량)
+  const trashInfo = useMemo(() => {
+    const trashed = nodes.filter((n) => n.isTrashed);
+    const ids = new Set(trashed.map((n) => n.id));
+    const byId = new Map(nodes.map((n) => [n.id, n]));
+    const roots = trashed.filter((node) => {
+      let parentId = node.parentId;
+      const seen = new Set<string>();
+      while (parentId && parentId !== 'root' && !seen.has(parentId)) {
+        seen.add(parentId);
+        if (ids.has(parentId)) return false;
+        parentId = byId.get(parentId)?.parentId ?? '';
+      }
+      return true;
+    });
+    const bytes = roots.reduce((sum, node) => {
+      if (node.type === 'file') return sum + Math.max(0, node.size || 0);
+      return sum + (folderStats.get(node.id)?.bytes ?? 0);
+    }, 0);
+    return { count: roots.length, bytes };
+  }, [nodes, folderStats]);
+
+  const nowMs = Date.now();
 
   // 모아 보기(타입 필터·검색) 결과가 여러 폴더에서 오면, 카드 아래에 어느 폴더 파일인지 표시합니다.
   const folderNameById = useMemo(
@@ -276,7 +311,9 @@ export function FileExplorer({
       if (sortField === 'name') {
         cmp = a.name.localeCompare(b.name, 'ko');
       } else if (sortField === 'size') {
-        cmp = a.size - b.size;
+        const sizeOf = (node: NasNode) =>
+          node.type === 'folder' ? folderStats.get(node.id)?.bytes ?? 0 : node.size;
+        cmp = sizeOf(a) - sizeOf(b);
       } else {
         const ta = a.updatedAt?.toMillis?.() ?? 0;
         const tb = b.updatedAt?.toMillis?.() ?? 0;
@@ -284,7 +321,7 @@ export function FileExplorer({
       }
       return sortDir === 'asc' ? cmp : -cmp;
     });
-  }, [nodes, mode, currentFolderId, searchQuery, category, sortField, sortDir]);
+  }, [nodes, mode, currentFolderId, searchQuery, category, sortField, sortDir, folderStats]);
 
   const toggleSort = (field: SortField) => {
     if (sortField === field) {
@@ -400,6 +437,19 @@ export function FileExplorer({
       setModalError(err instanceof Error ? err.message : '항목 수정 실패');
     } finally {
       setModalBusy(false);
+    }
+  };
+
+  const handleEmptyTrashConfirm = async () => {
+    setEmptyTrashBusy(true);
+    setEmptyTrashError(null);
+    try {
+      await onEmptyTrash();
+      setEmptyTrashOpen(false);
+    } catch (err) {
+      setEmptyTrashError(err instanceof Error ? err.message : '휴지통을 비우지 못했습니다.');
+    } finally {
+      setEmptyTrashBusy(false);
     }
   };
 
@@ -556,6 +606,31 @@ export function FileExplorer({
           </div>
         )}
       </div>
+
+      {/* 휴지통 안내 + 바로 지우기(휴지통 비우기) */}
+      {mode === 'trash' && (
+        <div className="px-4 sm:px-6 py-2.5 bg-amber-50 border-b border-amber-200 flex items-center justify-between gap-2 text-[11px] sm:text-xs">
+          <p className="min-w-0 flex-1 text-amber-900 leading-snug">
+            휴지통 항목은 마지막으로 휴지통에 들어간 날부터{' '}
+            <span className="font-semibold">30일</span> 뒤 자동 영구 삭제됩니다.
+          </p>
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={() => {
+                setEmptyTrashError(null);
+                setEmptyTrashOpen(true);
+              }}
+              disabled={trashInfo.count === 0}
+              title={trashInfo.count === 0 ? '휴지통이 비어 있습니다' : '휴지통의 모든 항목을 바로 영구 삭제'}
+              className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] sm:text-xs font-semibold text-white bg-red-600 hover:bg-red-700 disabled:opacity-40 disabled:cursor-not-allowed rounded-lg transition-colors whitespace-nowrap"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              휴지통 비우기
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Upload Quality Option: 기본은 사진 자동 압축, 체크 시에만 원본 화질 업로드 */}
       {mode !== 'trash' && canEdit && (
@@ -755,45 +830,50 @@ export function FileExplorer({
           </div>
         ) : viewMode === 'list' ? (
           <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse">
-                <thead>
-                  <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-medium text-slate-500">
-                    <th className="py-2.5 pl-4 pr-3">
-                      <button
-                        type="button"
-                        onClick={() => toggleSort('name')}
-                        className="inline-flex items-center gap-1 hover:text-slate-900"
-                      >
-                        이름
-                        <ArrowUpDown className="w-3 h-3" />
-                      </button>
-                    </th>
-                    <th className="py-2.5 px-3 hidden sm:table-cell">저장 위치</th>
-                    <th className="py-2.5 px-3 hidden md:table-cell">올린 사람</th>
-                    <th className="py-2.5 px-3 text-right">
-                      <button
-                        type="button"
-                        onClick={() => toggleSort('size')}
-                        className="inline-flex items-center gap-1 hover:text-slate-900"
-                      >
-                        크기
-                        <ArrowUpDown className="w-3 h-3" />
-                      </button>
-                    </th>
-                    <th className="py-2.5 px-3 text-right hidden lg:table-cell">
-                      <button
-                        type="button"
-                        onClick={() => toggleSort('updatedAt')}
-                        className="inline-flex items-center gap-1 hover:text-slate-900"
-                      >
-                        수정일
-                        <ArrowUpDown className="w-3 h-3" />
-                      </button>
-                    </th>
-                    <th className="py-2.5 pl-2 pr-4 text-right">작업</th>
-                  </tr>
-                </thead>
+            <table className="w-full table-fixed text-left border-collapse">
+              <thead>
+                <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-medium text-slate-500">
+                  <th className="py-2.5 pl-4 pr-2 min-w-0">
+                    <button
+                      type="button"
+                      onClick={() => toggleSort('name')}
+                      className="inline-flex items-center gap-1 hover:text-slate-900"
+                    >
+                      이름
+                      <ArrowUpDown className="w-3 h-3" />
+                    </button>
+                  </th>
+                  <th className="py-2.5 px-3 hidden sm:table-cell w-24">저장 위치</th>
+                  <th className="py-2.5 px-3 hidden md:table-cell w-28">올린 사람</th>
+                  <th className="py-2.5 px-2 sm:px-3 text-right w-[4.5rem] sm:w-24">
+                    <button
+                      type="button"
+                      onClick={() => toggleSort('size')}
+                      className="inline-flex items-center gap-1 hover:text-slate-900"
+                    >
+                      크기
+                      <ArrowUpDown className="w-3 h-3" />
+                    </button>
+                  </th>
+                  <th className="py-2.5 px-3 text-right hidden lg:table-cell w-32">
+                    <button
+                      type="button"
+                      onClick={() => toggleSort('updatedAt')}
+                      className="inline-flex items-center gap-1 hover:text-slate-900"
+                    >
+                      수정일
+                      <ArrowUpDown className="w-3 h-3" />
+                    </button>
+                  </th>
+                  <th
+                    className={`py-2.5 pl-1 pr-3 text-right ${
+                      mode === 'trash' ? 'w-[4.75rem] sm:w-44' : 'w-28 sm:w-32'
+                    }`}
+                  >
+                    작업
+                  </th>
+                </tr>
+              </thead>
                 <tbody className="divide-y divide-slate-100 text-sm">
                   {isInSubfolder && (
                     <tr
@@ -838,31 +918,40 @@ export function FileExplorer({
                           isSelected ? 'bg-blue-50/60' : 'hover:bg-slate-50'
                         }`}
                       >
-                        <td className="py-2.5 pl-4 pr-3">
-                          <div className="flex items-center gap-2.5 min-w-0">
-                            {isImageThumbnailNode(node) ? (
-                              <NodeThumbnail
-                                workspaceId={workspaceId}
-                                node={node}
-                                githubConfig={githubConfig}
-                                variant="list"
-                              />
-                            ) : (
-                              <NodeIcon node={node} className="w-4 h-4 shrink-0" />
-                            )}
-                            <div className="min-w-0">
-                              <p className="text-sm font-medium text-slate-900 truncate max-w-[260px] sm:max-w-[360px]">
+                        <td className="py-2.5 pl-4 pr-2 min-w-0">
+                          <div className="flex items-center gap-2 sm:gap-2.5 min-w-0">
+                            <span className="shrink-0 inline-flex">
+                              {isImageThumbnailNode(node) ? (
+                                <NodeThumbnail
+                                  workspaceId={workspaceId}
+                                  node={node}
+                                  githubConfig={githubConfig}
+                                  variant="list"
+                                />
+                              ) : (
+                                <NodeIcon node={node} className="w-4 h-4 shrink-0" />
+                              )}
+                            </span>
+                            <div className="min-w-0 flex-1">
+                              <p
+                                className="text-sm font-medium text-slate-900 truncate"
+                                title={node.name}
+                              >
                                 {node.name}
                               </p>
-                              {node.description && (
-                                <p className="text-xs text-slate-500 truncate max-w-[280px]">
-                                  {node.description}
+                              {mode === 'trash' && (
+                                <p className="text-[11px] text-amber-700 truncate">
+                                  <span className="inline-flex items-center rounded bg-amber-100 px-1 py-px font-semibold tabular-nums">
+                                    {trashDaysLeftBadge(node, nowMs)}
+                                  </span>{' '}
+                                  {trashDaysLeftText(node, nowMs)}
                                 </p>
                               )}
+                              {node.description && (
+                                <p className="text-xs text-slate-500 truncate">{node.description}</p>
+                              )}
                               {sourceFolder && (
-                                <p className="text-[11px] text-slate-400 truncate max-w-[280px]">
-                                  {sourceFolder} 폴더
-                                </p>
+                                <p className="text-[11px] text-slate-400 truncate">{sourceFolder} 폴더</p>
                               )}
                             </div>
                           </div>
@@ -873,21 +962,28 @@ export function FileExplorer({
                         <td className="py-2.5 px-3 text-xs text-slate-600 hidden md:table-cell whitespace-nowrap">
                           {node.createdByName}
                         </td>
-                        <td className="py-2.5 px-3 text-xs font-mono tabular-nums text-slate-600 text-right whitespace-nowrap">
-                          {node.type === 'folder'
-                            ? '—'
-                            : node.storageProvider === 'external_link'
-                              ? 'URL'
-                              : formatBytes(node.size)}
+                        <td className="py-2.5 px-2 sm:px-3 text-[11px] sm:text-xs font-mono tabular-nums text-slate-600 text-right whitespace-nowrap">
+                          {node.type === 'folder' ? (
+                            <span
+                              title={folderSizeTitle(folderStats.get(node.id))}
+                              className={folderStats.get(node.id)?.files ? '' : 'text-slate-400'}
+                            >
+                              {folderSizeShort(folderStats.get(node.id))}
+                            </span>
+                          ) : node.storageProvider === 'external_link' ? (
+                            'URL'
+                          ) : (
+                            formatBytes(node.size)
+                          )}
                         </td>
                         <td className="py-2.5 px-3 text-xs font-mono tabular-nums text-slate-500 text-right hidden lg:table-cell whitespace-nowrap">
                           {formatTimestamp(node.updatedAt)}
                         </td>
                         <td
-                          className="py-2.5 pl-2 pr-4 text-right whitespace-nowrap"
+                          className="py-2.5 pl-1 pr-3 text-right whitespace-nowrap shrink-0"
                           onClick={(e) => e.stopPropagation()}
                         >
-                          <div className="inline-flex items-center gap-0.5">
+                          <div className="inline-flex items-center gap-0.5 justify-end">
                             {mode !== 'trash' ? (
                               <>
                                 {canEdit && (
@@ -895,7 +991,7 @@ export function FileExplorer({
                                     type="button"
                                     onClick={() => onToggleStar(node)}
                                     title={node.isStarred ? '즐겨찾기 해제' : '즐겨찾기'}
-                                    className="p-1.5 text-slate-400 hover:text-amber-500 rounded-md transition-colors"
+                                    className="p-1 sm:p-1.5 text-slate-400 hover:text-amber-500 rounded-md transition-colors"
                                   >
                                     <Star
                                       className={`w-3.5 h-3.5 ${
@@ -909,7 +1005,7 @@ export function FileExplorer({
                                     type="button"
                                     onClick={() => onDownloadNode(node)}
                                     title="다운로드"
-                                    className="p-1.5 text-slate-400 hover:text-slate-900 rounded-md transition-colors"
+                                    className="p-1 sm:p-1.5 text-slate-400 hover:text-slate-900 rounded-md transition-colors"
                                   >
                                     <Download className="w-3.5 h-3.5" />
                                   </button>
@@ -924,7 +1020,7 @@ export function FileExplorer({
                                       setModalError(null);
                                     }}
                                     title="이름 변경 / 이동"
-                                    className="p-1.5 text-slate-400 hover:text-slate-900 rounded-md transition-colors"
+                                    className="hidden sm:inline-flex p-1.5 text-slate-400 hover:text-slate-900 rounded-md transition-colors"
                                   >
                                     <Pencil className="w-3.5 h-3.5" />
                                   </button>
@@ -934,7 +1030,7 @@ export function FileExplorer({
                                     type="button"
                                     onClick={() => onTrashOrRestore(node, true)}
                                     title="휴지통으로 이동"
-                                    className="p-1.5 text-slate-400 hover:text-red-600 rounded-md transition-colors"
+                                    className="p-1 sm:p-1.5 text-slate-400 hover:text-red-600 rounded-md transition-colors"
                                   >
                                     <Trash2 className="w-3.5 h-3.5" />
                                   </button>
@@ -947,10 +1043,10 @@ export function FileExplorer({
                                     type="button"
                                     onClick={() => onTrashOrRestore(node, false)}
                                     title="복원"
-                                    className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 rounded-md"
+                                    className="inline-flex items-center gap-1 p-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 rounded-md"
                                   >
                                     <RotateCcw className="w-3.5 h-3.5" />
-                                    복원
+                                    <span className="hidden sm:inline">복원</span>
                                   </button>
                                 )}
                                 {canDeleteThis && (
@@ -958,10 +1054,10 @@ export function FileExplorer({
                                     type="button"
                                     onClick={() => onPermanentDelete(node)}
                                     title="영구 삭제"
-                                    className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-red-600 hover:bg-red-50 rounded-md"
+                                    className="inline-flex items-center gap-1 p-1.5 text-xs font-medium text-red-600 hover:bg-red-50 rounded-md"
                                   >
                                     <Trash2 className="w-3.5 h-3.5" />
-                                    영구 삭제
+                                    <span className="hidden sm:inline">영구 삭제</span>
                                   </button>
                                 )}
                               </>
@@ -973,7 +1069,6 @@ export function FileExplorer({
                   })}
                 </tbody>
               </table>
-            </div>
           </div>
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
@@ -1061,15 +1156,25 @@ export function FileExplorer({
                     )}
                   </div>
                   <div className="min-w-0">
-                    <p className="text-sm font-medium text-slate-900 truncate">{node.name}</p>
-                    <p className="text-xs text-slate-500 mt-1 font-mono tabular-nums">
+                    <p className="text-sm font-medium text-slate-900 truncate" title={node.name}>
+                        {node.name}
+                      </p>
+                    <p className="text-xs text-slate-500 mt-1 font-mono tabular-nums truncate">
                       {providerLabel(node)} ·{' '}
                       {node.type === 'folder'
-                        ? '디렉터리'
+                        ? folderSizeText(folderStats.get(node.id))
                         : node.storageProvider === 'external_link'
                           ? 'URL'
                           : formatBytes(node.size)}
                     </p>
+                    {mode === 'trash' && (
+                      <p className="text-[11px] text-amber-700 mt-0.5 truncate">
+                        <span className="inline-flex items-center rounded bg-amber-100 px-1 py-px font-semibold tabular-nums">
+                          {trashDaysLeftBadge(node, nowMs)}
+                        </span>{' '}
+                        {trashDaysLeftText(node, nowMs)}
+                      </p>
+                    )}
                     {sourceFolder && (
                       <p className="text-[11px] text-slate-400 truncate mt-0.5">{sourceFolder} 폴더</p>
                     )}
@@ -1081,72 +1186,41 @@ export function FileExplorer({
         )}
       </div>
 
-      {/* Active Upload Progress Tray */}
-      {uploadTasks.length > 0 && (
-        <div className="fixed bottom-5 right-5 z-30 w-80 bg-white border border-slate-200 rounded-xl shadow-lg overflow-hidden">
-          <div className="px-4 py-2.5 bg-slate-900 text-white text-xs font-medium flex items-center justify-between">
-            <span>파일 업로드 ({uploadTasks.length})</span>
-            <button
-              type="button"
-              onClick={onClearUploadTasks}
-              className="text-slate-300 hover:text-white"
-              aria-label="업로드 목록 닫기"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
-          <div className="max-h-56 overflow-y-auto divide-y divide-slate-100">
-            {uploadTasks.map((task) => (
-              <div key={task.id} className="px-4 py-2.5 text-xs">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-medium text-slate-800 truncate">{task.fileName}</span>
-                  <span
-                    className={`shrink-0 font-medium ${
-                      task.status === 'done'
-                        ? 'text-emerald-600'
-                        : task.status === 'error'
-                          ? 'text-red-600'
-                          : 'text-blue-600'
-                    }`}
-                  >
-                    {task.status === 'done'
-                      ? '완료'
-                      : task.status === 'error'
-                        ? '실패'
-                        : task.status === 'compressing'
-                          ? '압축 중...'
-                          : '전송 중...'}
-                  </span>
-                </div>
-                <div className="text-[11px] text-slate-500 mt-0.5 font-mono tabular-nums">
-                  {task.provider === 'onedrive'
-                    ? 'OneDrive'
-                    : task.provider === 'r2'
-                      ? 'R2'
-                      : task.provider === 'github'
-                        ? 'GitHub'
-                        : 'Firebase'}{' '}
-                  ·{' '}
-                  {formatBytes(task.size)}
-                </div>
-                {task.compressed && task.originalSize ? (
-                  <div className="text-[11px] text-emerald-700 mt-0.5 font-mono tabular-nums">
-                    자동 압축 {formatBytes(task.originalSize)} → {formatBytes(task.size)}
-                    {task.originalDimensions && task.finalDimensions
-                      ? ` · ${task.originalDimensions} → ${task.finalDimensions}`
-                      : ''}
-                  </div>
-                ) : null}
-                {task.originalName && task.originalName !== task.fileName ? (
-                  <div className="text-[11px] text-slate-400 mt-0.5 truncate">
-                    원본 파일명: {task.originalName}
-                  </div>
-                ) : null}
-                {task.errorMessage && (
-                  <p className="text-[11px] text-red-600 mt-1 leading-snug">{task.errorMessage}</p>
-                )}
-              </div>
-            ))}
+      {/* Modal: 휴지통 비우기 확인 */}
+      {emptyTrashOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="휴지통 비우기 확인"
+        >
+          <div className="w-full max-w-sm bg-white border border-slate-200 rounded-xl shadow-lg p-6">
+            <h3 className="text-base font-semibold text-slate-900 mb-1">휴지통 비우기</h3>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              휴지통의 항목 <span className="font-semibold text-slate-900">{trashInfo.count}개</span>
+              {trashInfo.bytes > 0 ? ` (약 ${formatBytes(trashInfo.bytes)})` : ''}를 지금 바로 영구
+              삭제합니다. OneDrive·R2·GitHub의 원본까지 함께 지워지며 되돌릴 수 없습니다.
+            </p>
+            {emptyTrashError && <p className="text-xs text-red-600 mt-3">{emptyTrashError}</p>}
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setEmptyTrashOpen(false)}
+                disabled={emptyTrashBusy}
+                className="px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 rounded-lg disabled:opacity-60"
+              >
+                취소
+              </button>
+              <button
+                type="button"
+                onClick={handleEmptyTrashConfirm}
+                disabled={emptyTrashBusy || trashInfo.count === 0}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-red-600 hover:bg-red-700 disabled:opacity-50 rounded-lg"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                {emptyTrashBusy ? '지우는 중...' : '바로 지우기'}
+              </button>
+            </div>
           </div>
         </div>
       )}

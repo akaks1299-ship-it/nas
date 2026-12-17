@@ -61,6 +61,7 @@ import {
   SCHEMA_LIMITS,
   truncate,
 } from './validation';
+import { isTrashExpired } from './trashRetention';
 
 function safeDisplayName(user: User): string {
   return truncate(user.displayName || user.email?.split('@')[0] || '팀원', SCHEMA_LIMITS.DISPLAY_NAME_MAX);
@@ -351,7 +352,8 @@ export async function uploadNasFile(
   parentId: string,
   file: File,
   user: User,
-  githubConfig: GitHubStorageConfig | null
+  githubConfig: GitHubStorageConfig | null,
+  onProgress?: (percent: number) => void
 ): Promise<string> {
   const nodeId = generateSafeId('fil');
   const cleanName = truncate(file.name, SCHEMA_LIMITS.NODE_NAME_MAX) || 'untitled';
@@ -359,7 +361,8 @@ export async function uploadNasFile(
 
   if (githubConfig && isOneDriveStorageConfig(githubConfig)) {
     // Microsoft OneDrive 모드: Worker에서 업로드 세션 URL을 받아 브라우저가 Graph로 직접 청크 PUT 합니다.
-    const odResult = await uploadFileToOneDrive(githubConfig, workspaceId, file, nodeId);
+    onProgress?.(5);
+    const odResult = await uploadFileToOneDrive(githubConfig, workspaceId, file, nodeId, onProgress);
     const path = `workspaces/${workspaceId}/nodes/${nodeId}`;
     try {
       await setDoc(doc(db, 'workspaces', workspaceId, 'nodes', nodeId), {
@@ -404,6 +407,7 @@ export async function uploadNasFile(
 
   if (githubConfig && isR2StorageConfig(githubConfig)) {
     // Cloudflare R2 모드: Worker에서 Presigned URL만 받아 브라우저가 R2로 직접 PUT 합니다.
+    onProgress?.(20);
     const r2Result = await uploadFileToR2(githubConfig, workspaceId, file, nodeId);
     const path = `workspaces/${workspaceId}/nodes/${nodeId}`;
     try {
@@ -452,8 +456,8 @@ export async function uploadNasFile(
       throw new Error('GitHub 무료 저장소 직접 업로드는 파일당 최대 24MB까지 지원합니다. 대용량 파일은 외부 링크 등록을 사용해 주세요.');
     }
 
+    onProgress?.(30);
     const ghResult = await uploadFileToGitHub(githubConfig, file, nodeId);
-
     const path = `workspaces/${workspaceId}/nodes/${nodeId}`;
     try {
       await setDoc(doc(db, 'workspaces', workspaceId, 'nodes', nodeId), {
@@ -501,6 +505,7 @@ export async function uploadNasFile(
     }
 
     const base64 = await fileToBase64(file);
+    onProgress?.(60);
     const path = `workspaces/${workspaceId}/nodes/${nodeId}`;
     try {
       const batch = writeBatch(db);
@@ -683,12 +688,78 @@ export async function trashOrRestoreNode(
   }
 }
 
+/** parentId 기준으로 어떤 항목의 모든 하위 항목(파일·폴더)을 모읍니다. */
+function collectDescendants(rootId: string, nodes: NasNode[]): NasNode[] {
+  const childrenByParent = new Map<string, NasNode[]>();
+  for (const node of nodes) {
+    const key = node.parentId || 'root';
+    const arr = childrenByParent.get(key);
+    if (arr) arr.push(node);
+    else childrenByParent.set(key, [node]);
+  }
+
+  const result: NasNode[] = [];
+  const seen = new Set<string>([rootId]);
+  const stack: string[] = [rootId];
+  while (stack.length > 0) {
+    const current = stack.pop() as string;
+    for (const child of childrenByParent.get(current) ?? []) {
+      if (seen.has(child.id)) continue;
+      seen.add(child.id);
+      result.push(child);
+      if (child.type === 'folder') stack.push(child.id);
+    }
+  }
+  return result;
+}
+
+/**
+ * 휴지통 목록에서 "최상위" 항목만 고릅니다.
+ * (이미 휴지통에 들어간 상위 폴더의 하위 항목은 상위 항목을 지울 때 함께 지워집니다)
+ */
+function pickTopLevelTrashNodes(nodes: NasNode[], targetIds: Set<string>): NasNode[] {
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const isUnderAnother = (node: NasNode): boolean => {
+    let parentId = node.parentId;
+    const seen = new Set<string>();
+    while (parentId && parentId !== 'root' && !seen.has(parentId)) {
+      seen.add(parentId);
+      if (targetIds.has(parentId)) return true;
+      parentId = byId.get(parentId)?.parentId ?? '';
+    }
+    return false;
+  };
+  return nodes.filter((node) => !isUnderAnother(node));
+}
+
 export async function permanentlyDeleteNode(
   workspaceId: string,
   node: NasNode,
   githubConfig: GitHubStorageConfig | null,
-  user: User
+  user: User,
+  options?: { allNodes?: NasNode[]; skipActivityLog?: boolean }
 ): Promise<void> {
+  // 폴더를 영구 삭제할 때는 안에 남아 있는 파일·하위 폴더도 함께 지웁니다.
+  // (그러지 않으면 보이지 않는 자식 문서가 남아 용량도 정리되지 않습니다)
+  if (node.type === 'folder' && options?.allNodes) {
+    const descendants = collectDescendants(node.id, options.allNodes);
+    const failures: string[] = [];
+    for (const child of descendants) {
+      try {
+        await permanentlyDeleteNode(workspaceId, child, githubConfig, user, {
+          skipActivityLog: true,
+        });
+      } catch (err) {
+        failures.push(err instanceof Error ? err.message : String(err));
+      }
+    }
+    if (failures.length > 0) {
+      throw new Error(
+        `폴더 안 항목 ${failures.length}개를 지우지 못해 폴더를 그대로 두었습니다. (${failures[0]})`
+      );
+    }
+  }
+
   const path = `workspaces/${workspaceId}/nodes/${node.id}`;
   try {
     if (node.type === 'file' && isOneDriveNode(node)) {
@@ -715,10 +786,105 @@ export async function permanentlyDeleteNode(
       }).catch(() => {});
     }
 
-    await logWorkspaceActivity(workspaceId, user, 'delete', node.name, '파일 영구 삭제');
+    if (!options?.skipActivityLog) {
+      await logWorkspaceActivity(
+        workspaceId,
+        user,
+        'delete',
+        node.name,
+        node.type === 'folder' ? '폴더 영구 삭제' : '파일 영구 삭제'
+      );
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
+}
+
+export interface TrashCleanupResult {
+  /** 영구 삭제한 최상위 항목 수 */
+  deleted: number;
+  /** 지우지 못한 최상위 항목 수 */
+  failed: number;
+}
+
+async function deleteTrashRoots(
+  workspaceId: string,
+  roots: NasNode[],
+  allNodes: NasNode[],
+  githubConfig: GitHubStorageConfig | null,
+  user: User
+): Promise<TrashCleanupResult> {
+  let deleted = 0;
+  let failed = 0;
+  for (const node of roots) {
+    try {
+      await permanentlyDeleteNode(workspaceId, node, githubConfig, user, {
+        allNodes,
+        skipActivityLog: true,
+      });
+      deleted += 1;
+    } catch (err) {
+      failed += 1;
+      console.warn('Trash permanent delete failed:', node.id, node.name, err);
+    }
+  }
+  return { deleted, failed };
+}
+
+/**
+ * 휴지통에서 30일이 지난 항목을 실제 저장소까지 영구 삭제합니다.
+ * 워크스페이스를 열 때 / 휴지통에 들어갈 때 호출합니다.
+ */
+export async function purgeExpiredTrash(
+  workspaceId: string,
+  nodes: NasNode[],
+  githubConfig: GitHubStorageConfig | null,
+  user: User,
+  now: number = Date.now()
+): Promise<TrashCleanupResult> {
+  const expired = nodes.filter((node) => node.isTrashed && isTrashExpired(node, now));
+  if (expired.length === 0) return { deleted: 0, failed: 0 };
+
+  const expiredIds = new Set(expired.map((node) => node.id));
+  const roots = pickTopLevelTrashNodes(expired, expiredIds);
+  const result = await deleteTrashRoots(workspaceId, roots, nodes, githubConfig, user);
+
+  if (result.deleted > 0) {
+    await logWorkspaceActivity(
+      workspaceId,
+      user,
+      'delete',
+      '휴지통 자동 정리',
+      `30일이 지난 휴지통 항목 ${result.deleted}건을 자동 영구 삭제`
+    );
+  }
+  return result;
+}
+
+/** 휴지통 비우기: 휴지통의 모든 항목을 즉시 영구 삭제합니다. */
+export async function emptyTrash(
+  workspaceId: string,
+  nodes: NasNode[],
+  githubConfig: GitHubStorageConfig | null,
+  user: User
+): Promise<TrashCleanupResult> {
+  const trashed = nodes.filter((node) => node.isTrashed);
+  if (trashed.length === 0) return { deleted: 0, failed: 0 };
+
+  const trashedIds = new Set(trashed.map((node) => node.id));
+  const roots = pickTopLevelTrashNodes(trashed, trashedIds);
+  const result = await deleteTrashRoots(workspaceId, roots, nodes, githubConfig, user);
+
+  if (result.deleted > 0) {
+    await logWorkspaceActivity(
+      workspaceId,
+      user,
+      'delete',
+      '휴지통 비우기',
+      `휴지통 항목 ${result.deleted}건 즉시 영구 삭제`
+    );
+  }
+  return result;
 }
 
 export async function fetchFileContent(

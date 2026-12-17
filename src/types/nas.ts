@@ -115,6 +115,13 @@ export interface NasNode {
   tags: string[];
   isStarred: boolean;
   isTrashed: boolean;
+  /**
+   * 휴지통 진입 시각 (선택).
+   * 현재 배포된 Firestore 규칙이 이 필드를 허용하지 않아 실제 저장은 하지 않고,
+   * 휴지통 이동 시 갱신되는 `updatedAt`을 진입 시각으로 사용합니다.
+   * (lib/trashRetention.ts 참고)
+   */
+  trashedAt?: Timestamp | null;
   createdBy: string;
   createdByName: string;
   updatedBy: string;
@@ -183,7 +190,7 @@ export interface UploadTask {
   originalDimensions?: string;
   /** 예: "1920×1280" */
   finalDimensions?: string;
-  status: 'compressing' | 'uploading' | 'done' | 'error';
+  status: 'pending' | 'compressing' | 'uploading' | 'done' | 'error';
   progress: number;
   provider: StorageEngine;
   errorMessage?: string;

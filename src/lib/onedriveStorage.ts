@@ -324,7 +324,8 @@ export async function fetchOneDriveAuthUrl(
 
 async function uploadOneDriveChunks(
   uploadUrl: string,
-  file: File
+  file: File,
+  onProgress?: (percent: number) => void
 ): Promise<Record<string, unknown>> {
   const size = file.size;
   const chunkSize = ONEDRIVE_CHUNK_BYTES;
@@ -373,15 +374,18 @@ async function uploadOneDriveChunks(
         const nextOffset = parseInt(String(ranges[0]).split('-')[0], 10);
         if (Number.isFinite(nextOffset) && nextOffset > offset) {
           offset = nextOffset;
+          onProgress?.(Math.min(99, Math.round((offset / size) * 100)));
           continue;
         }
       }
       offset = end + 1;
+      onProgress?.(Math.min(99, Math.round((offset / size) * 100)));
       continue;
     }
 
     if (res.status === 202) {
       offset = end + 1;
+      onProgress?.(Math.min(99, Math.round((offset / size) * 100)));
       continue;
     }
 
@@ -405,7 +409,8 @@ export async function uploadFileToOneDrive(
   config: GitHubStorageConfig,
   workspaceId: string,
   file: File,
-  nodeId: string
+  nodeId: string,
+  onProgress?: (percent: number) => void
 ): Promise<OneDriveUploadResult> {
   const view = readOneDriveConfig(config);
   const fileName = `${nodeId}_${sanitizeOneDriveFileName(file.name)}`.slice(0, 180);
@@ -435,7 +440,7 @@ export async function uploadFileToOneDrive(
   const uploadUrl = String(data.uploadUrl || '');
   if (!uploadUrl) throw new Error('OneDrive 업로드 세션 URL이 비어 있습니다.');
 
-  const item = await uploadOneDriveChunks(uploadUrl, file);
+  const item = await uploadOneDriveChunks(uploadUrl, file, onProgress);
   const itemId = typeof item.id === 'string' ? item.id : '';
   if (!itemId) {
     throw new Error('OneDrive 업로드가 완료되지 않았습니다. (항목 ID 없음)');

@@ -35,10 +35,14 @@ import {
   SCHEMA_LIMITS,
 } from '../lib/validation';
 import { NodeIcon } from './FileExplorer';
+import { folderSizeText, type FolderStats } from '../lib/folderSize';
+import { trashDaysLeftBadge, trashDaysLeftText } from '../lib/trashRetention';
 
 interface FileInspectorDrawerProps {
   workspaceId: string;
   node: NasNode;
+  /** 폴더일 때 하위 전체 크기·개수 (폴더 크기 표시용) */
+  folderStats?: FolderStats;
   user: User;
   currentRole: WorkspaceRole | null;
   githubConfig: GitHubStorageConfig | null;
@@ -51,6 +55,7 @@ interface FileInspectorDrawerProps {
 export function FileInspectorDrawer({
   workspaceId,
   node,
+  folderStats,
   user,
   currentRole,
   githubConfig,
@@ -238,7 +243,7 @@ export function FileInspectorDrawer({
                     : node.storageProvider === 'external_link'
                       ? '외부 링크'
                       : '폴더'}{' '}
-              · {node.type === 'folder' ? '디렉터리' : formatBytes(node.size)}
+              · {node.type === 'folder' ? folderSizeText(folderStats) : formatBytes(node.size)}
             </p>
           </div>
         </div>
@@ -393,6 +398,30 @@ export function FileInspectorDrawer({
                 {formatTimestamp(node.updatedAt)}
               </dd>
             </div>
+            {node.type === 'folder' && (
+              <>
+                <div className="flex justify-between gap-4">
+                  <dt className="text-slate-500">하위 항목</dt>
+                  <dd className="text-slate-700 tabular-nums text-right">
+                    파일 {folderStats?.files ?? 0}개 · 폴더 {folderStats?.folders ?? 0}개
+                  </dd>
+                </div>
+                <div className="flex justify-between gap-4">
+                  <dt className="text-slate-500">폴더 전체 크기</dt>
+                  <dd className="text-slate-900 font-semibold font-mono tabular-nums text-right">
+                    {formatBytes(folderStats?.bytes ?? 0)}
+                  </dd>
+                </div>
+              </>
+            )}
+            {node.isTrashed && (
+              <div className="flex justify-between gap-4">
+                <dt className="text-slate-500">휴지통 자동 삭제</dt>
+                <dd className="text-amber-700 font-medium text-right">
+                  {trashDaysLeftBadge(node)} · {trashDaysLeftText(node)}
+                </dd>
+              </div>
+            )}
             <div className="flex justify-between gap-4">
               <dt className="text-slate-500">MIME 유형</dt>
               <dd className="text-slate-700 font-mono text-right truncate max-w-[200px]">

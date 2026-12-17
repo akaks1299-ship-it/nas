@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   collection,
@@ -35,10 +35,12 @@ import {
 import {
   addExternalLinkNode,
   createFolder,
+  emptyTrash,
   ensureUserProfile,
   fetchFileContent,
   fetchSharedLinkDetail,
   permanentlyDeleteNode,
+  purgeExpiredTrash,
   toggleStarNode,
   trashOrRestoreNode,
   updateDefaultWorkspace,
@@ -71,6 +73,9 @@ import { SharedLinkModal, ShareLinksView } from './components/ShareLinksView';
 import { Sidebar } from './components/Sidebar';
 import { StorageSettingsView } from './components/StorageSettingsView';
 import { TeamManagementView } from './components/TeamManagementView';
+import { UploadProgressOverlay } from './components/UploadProgressOverlay';
+import { buildFolderStats } from './lib/folderSize';
+import { isTrashExpired } from './lib/trashRetention';
 
 // 검침앱(GUNCHIM)으로 이동하는 링크 (같은 탭 이동)
 const GUNCHIM_URL = 'https://akaks1299-ship-it.github.io/GUNCHIM/';
@@ -364,6 +369,42 @@ function NasWorkspaceApp() {
     return r2QuotaState(usedBytes, 0);
   }, [nodes, storageEngine, oneDriveQuota]);
 
+  // 폴더 크기(하위 전체 합계) — 목록·격자와 상세 패널이 같은 값을 씁니다.
+  const folderStats = useMemo(
+    () => buildFolderStats(nodes, activeNav === 'trash'),
+    [nodes, activeNav]
+  );
+
+  // 휴지통 30일 자동 삭제: 워크스페이스를 열 때 / 휴지통에 들어갈 때 한 번 검사합니다.
+  const nodesRef = useRef<NasNode[]>([]);
+  nodesRef.current = nodes;
+  const purgeCheckedRef = useRef<{ workspaceId: string; at: number } | null>(null);
+
+  useEffect(() => {
+    if (!authReady || !uid || !user || !workspace || nodesLoading) return;
+    const last = purgeCheckedRef.current;
+    const now = Date.now();
+    if (last && last.workspaceId === workspace.id && now - last.at < 30_000) return;
+    purgeCheckedRef.current = { workspaceId: workspace.id, at: now };
+
+    const snapshot = nodesRef.current;
+    const expired = snapshot.filter((node) => node.isTrashed && isTrashExpired(node, now));
+    if (expired.length === 0) return;
+
+    void (async () => {
+      try {
+        const result = await purgeExpiredTrash(workspace.id, snapshot, githubConfig, user, now);
+        if (result.deleted > 0) {
+          showToast(`휴지통에서 30일이 지난 항목 ${result.deleted}개를 자동 삭제했습니다.`);
+        } else if (result.failed > 0) {
+          showToast(`휴지통 자동 삭제 ${result.failed}건이 실패했습니다.`, 'error');
+        }
+      } catch (err) {
+        console.warn('Trash auto purge failed:', err);
+      }
+    })();
+  }, [authReady, uid, user, workspace, nodesLoading, activeNav, githubConfig]);
+
   // Handlers
   const handleSelectWorkspace = (wsId: string) => {
     setActiveWorkspaceId(wsId);
@@ -391,68 +432,58 @@ function NasWorkspaceApp() {
       id: generateSafeId('up'),
       fileName: file.name,
       size: file.size,
-      status: !preserveOriginal && isCompressibleImage(file) ? 'compressing' : 'uploading',
-      progress: 10,
+      status: 'pending',
+      progress: 0,
       provider: engine,
     }));
 
-    setUploadTasks((prev) => [...newTasks, ...prev].slice(0, 12));
-    const newTaskIds = new Set(newTasks.map((t) => t.id));
+    // 이미 진행 중인 업로드가 있으면 그 항목은 유지하고, 끝난 이전 목록은 정리합니다.
+    setUploadTasks((prev) => {
+      const stillActive = prev.filter(
+        (task) => task.status === 'pending' || task.status === 'compressing' || task.status === 'uploading'
+      );
+      return [...stillActive, ...newTasks].slice(0, 200);
+    });
 
-    // 1) 원본 화질 옵션이 꾸져 있으면 사진을 먼저 자동 압축합니다.
-    //    9GB 상한 검사와 업로드는 압축된 실제 크기를 기준으로 합니다.
+    const updateTask = (taskId: string, patch: Partial<UploadTask>) =>
+      setUploadTasks((prev) =>
+        prev.map((task) => (task.id === taskId ? { ...task, ...patch } : task))
+      );
+
+    // 1) 원본 화질 옵션이 꺼져 있으면 사진을 먼저 자동 압축합니다.
+    //    9GB/100GB 상한 검사와 업로드는 압축된 실제 크기를 기준으로 합니다.
     const preparedFiles: File[] = [];
-    let compressedCount = 0;
-    let compressedBefore = 0;
-    let compressedAfter = 0;
-
     for (let i = 0; i < files.length; i++) {
       const originalFile = files[i];
       const taskId = newTasks[i].id;
       let readyFile = originalFile;
 
       if (!preserveOriginal && isCompressibleImage(originalFile)) {
+        updateTask(taskId, { status: 'compressing', progress: 3 });
         try {
           const result = await compressImageForUpload(originalFile);
           readyFile = result.file;
           if (result.compressed) {
-            compressedCount++;
-            compressedBefore += result.originalSize;
-            compressedAfter += result.file.size;
-            setUploadTasks((prev) =>
-              prev.map((t) =>
-                t.id === taskId
-                  ? {
-                      ...t,
-                      fileName: result.file.name,
-                      originalName: originalFile.name,
-                      originalSize: result.originalSize,
-                      size: result.file.size,
-                      compressed: true,
-                      originalDimensions: `${result.originalWidth}×${result.originalHeight}`,
-                      finalDimensions: `${result.width}×${result.height}`,
-                      status: 'uploading',
-                      progress: 30,
-                    }
-                  : t
-              )
-            );
-          } else {
-            setUploadTasks((prev) =>
-              prev.map((t) => (t.id === taskId ? { ...t, status: 'uploading', progress: 30 } : t))
-            );
+            updateTask(taskId, {
+              fileName: result.file.name,
+              originalName: originalFile.name,
+              originalSize: result.originalSize,
+              size: result.file.size,
+              compressed: true,
+              originalDimensions: `${result.originalWidth}×${result.originalHeight}`,
+              finalDimensions: `${result.width}×${result.height}`,
+              progress: 0,
+            });
           }
         } catch (compressErr) {
           console.warn('Image compression skipped:', originalFile.name, compressErr);
-          setUploadTasks((prev) =>
-            prev.map((t) => (t.id === taskId ? { ...t, status: 'uploading', progress: 30 } : t))
-          );
         }
+        updateTask(taskId, { status: 'pending', progress: 0 });
       }
       preparedFiles.push(readyFile);
     }
 
-    // 9GB(R2) / 100GB(OneDrive) 안전 상한: 압축된 실제 업로드 크기 기준으로 초과분을 막습니다.
+    // 2) 저장 상한 검사 (압축된 실제 크기 기준으로 초과분을 막습니다)
     if (engine === 'r2' || engine === 'onedrive') {
       const incomingBytes = preparedFiles.reduce((sum, file) => sum + file.size, 0);
       try {
@@ -462,33 +493,43 @@ function NasWorkspaceApp() {
         const msg = quotaErr instanceof Error ? quotaErr.message : '저장 용량 상한 초과';
         showToast(msg, 'error');
         setUploadTasks((prev) =>
-          prev.map((t) => (newTaskIds.has(t.id) ? { ...t, status: 'error', errorMessage: msg } : t))
+          prev.map((task) =>
+            newTasks.some((created) => created.id === task.id) && task.status !== 'done'
+              ? { ...task, status: 'error', progress: 100, errorMessage: msg }
+              : task
+          )
         );
         return;
       }
     }
 
+    // 3) 순차 업로드 + 진행률 갱신 (전용 업로드 화면이 uploadTasks를 실시간으로 그립니다)
     for (let i = 0; i < preparedFiles.length; i++) {
       const file = preparedFiles[i];
       const taskId = newTasks[i].id;
+      updateTask(taskId, { status: 'uploading', progress: 2 });
       try {
-        await uploadNasFile(activeWorkspaceId, targetFolder, file, user, githubConfig);
-        setUploadTasks((prev) =>
-          prev.map((t) => (t.id === taskId ? { ...t, status: 'done', progress: 100 } : t))
-        );
+        await uploadNasFile(activeWorkspaceId, targetFolder, file, user, githubConfig, (percent) => {
+          updateTask(taskId, { progress: Math.max(2, Math.min(99, Math.round(percent))) });
+        });
+        updateTask(taskId, { status: 'done', progress: 100 });
       } catch (err) {
         const msg = err instanceof Error ? err.message : '업로드 실패';
-        setUploadTasks((prev) =>
-          prev.map((t) => (t.id === taskId ? { ...t, status: 'error', errorMessage: msg } : t))
-        );
-        showToast(msg, 'error');
+        updateTask(taskId, { status: 'error', progress: 100, errorMessage: msg });
       }
     }
+  };
 
-    if (compressedCount > 0) {
-      showToast(
-        `사진 ${compressedCount}장을 자동 압축해 업로드했습니다 (${formatBytes(compressedBefore)} → ${formatBytes(compressedAfter)}).`
-      );
+  /** 휴지통 비우기: 모든 항목을 즉시 영구 삭제합니다. */
+  const handleEmptyTrash = async () => {
+    if (!user || !workspace) return;
+    const result = await emptyTrash(workspace.id, nodes, githubConfig, user);
+    if (selectedNodeId) setSelectedNodeId(null);
+    if (result.deleted > 0) {
+      showToast(`휴지통을 비웠습니다 (${result.deleted}개 항목 영구 삭제).`);
+    }
+    if (result.failed > 0) {
+      showToast(`휴지통 항목 ${result.failed}개를 지우지 못했습니다. 잠시 후 다시 시도해 주세요.`, 'error');
     }
   };
 
@@ -648,9 +689,8 @@ function NasWorkspaceApp() {
                   githubConnected={workspace.githubConnected}
                   storageEngine={storageEngine}
                   storageUsage={storageUsage}
-                  uploadTasks={uploadTasks}
-                  onClearUploadTasks={() => setUploadTasks([])}
                   onUploadFiles={handleUploadFiles}
+                  onEmptyTrash={handleEmptyTrash}
                   onCreateFolder={async (name) => {
                     const parentId = activeNav === 'drive' ? currentFolderId : 'root';
                     const folderId = await createFolder(workspace.id, parentId, name, user);
@@ -675,7 +715,9 @@ function NasWorkspaceApp() {
                   }}
                   onPermanentDelete={async (node) => {
                     try {
-                      await permanentlyDeleteNode(workspace.id, node, githubConfig, user);
+                      await permanentlyDeleteNode(workspace.id, node, githubConfig, user, {
+                        allNodes: nodes,
+                      });
                       if (selectedNodeId === node.id) setSelectedNodeId(null);
                       showToast(`'${node.name}'을(를) 영구 삭제했습니다.`);
                     } catch (err) {
@@ -736,6 +778,7 @@ function NasWorkspaceApp() {
                   <FileInspectorDrawer
                     workspaceId={workspace.id}
                     node={selectedNode}
+                    folderStats={folderStats.get(selectedNode.id)}
                     user={user}
                     currentRole={currentRole}
                     githubConfig={githubConfig}
@@ -779,6 +822,23 @@ function NasWorkspaceApp() {
             setIncomingShare(null);
             window.history.replaceState({}, '', window.location.pathname);
           }}
+        />
+      )}
+
+      {/* 업로드 전용 진행 화면 (업로드가 시작되면 전체 화면으로 표시) */}
+      {uploadTasks.length > 0 && (
+        <UploadProgressOverlay
+          tasks={uploadTasks}
+          storageLabel={
+            storageEngine === 'onedrive'
+              ? 'Microsoft OneDrive'
+              : storageEngine === 'r2'
+                ? 'Cloudflare R2'
+                : storageEngine === 'github'
+                  ? 'GitHub'
+                  : 'Firebase'
+          }
+          onClose={() => setUploadTasks([])}
         />
       )}
 
