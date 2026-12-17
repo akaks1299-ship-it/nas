@@ -113,10 +113,12 @@ export function Sidebar({
           <a
             href={GUNCHIM_URL}
             title="검침앱(GUNCHIM)으로 이동"
+            aria-label="검침앱(GUNCHIM)으로 이동"
             className="flex items-center gap-1 h-7 px-2 rounded-lg bg-blue-50 text-blue-700 hover:bg-blue-100 text-[11px] font-bold transition-colors"
           >
             <Zap className="w-3.5 h-3.5" />
-            검침앱
+            {/* 모바일 메뉴 드로어에서는 브랜드 줄이 좁아 글자를 숨기고 ⚡ 아이콘만 보여 준다 */}
+            <span className="hidden lg:inline">검침앱</span>
           </a>
           <InstallAppButton variant="sidebar" />
           <button
