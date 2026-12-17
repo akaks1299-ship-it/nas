@@ -830,6 +830,23 @@ export function FileExplorer({
           </div>
         ) : viewMode === 'list' ? (
           <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+            {/* 뒤로 가기 줄은 표 밖에 둡니다. (tbody 첫 행이 colSpan=6 이면 table-fixed가
+                숨긴 열까지 6칸으로 나눠 모바일에서 이름 칸이 50px대로 찌그러들었습니다.) */}
+            {isInSubfolder && (
+              <button
+                type="button"
+                onClick={goToParentFolder}
+                className="w-full flex items-center gap-2.5 px-4 py-3 bg-slate-50/70 hover:bg-blue-50/60 border-b border-slate-200 text-left transition-colors"
+              >
+                <span className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-blue-100 text-blue-700 shrink-0">
+                  <ArrowLeft className="w-5 h-5" />
+                </span>
+                <span className="text-sm font-semibold text-slate-800">뒤로 가기</span>
+                <span className="text-xs font-medium text-slate-500 truncate">
+                  {parentFolderName}(으)로
+                </span>
+              </button>
+            )}
             <table className="w-full table-fixed text-left border-collapse">
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-medium text-slate-500">
@@ -875,31 +892,6 @@ export function FileExplorer({
                 </tr>
               </thead>
                 <tbody className="divide-y divide-slate-100 text-sm">
-                  {isInSubfolder && (
-                    <tr
-                      onClick={goToParentFolder}
-                      className="cursor-pointer bg-slate-50/70 hover:bg-blue-50/60 transition-colors"
-                    >
-                      <td colSpan={6} className="py-3 pl-4 pr-4">
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            goToParentFolder();
-                          }}
-                          className="inline-flex items-center gap-2.5 text-sm font-semibold text-slate-800 hover:text-blue-700"
-                        >
-                          <span className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-blue-100 text-blue-700">
-                            <ArrowLeft className="w-5 h-5" />
-                          </span>
-                          <span>뒤로 가기</span>
-                          <span className="text-xs font-medium text-slate-500">
-                            {parentFolderName}(으)로
-                          </span>
-                        </button>
-                      </td>
-                    </tr>
-                  )}
                   {visibleNodes.map((node) => {
                     const isSelected = selectedNodeId === node.id;
                     const canDeleteThis = isAdmin || (canEdit && node.createdBy === currentUserId);
