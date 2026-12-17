@@ -47,7 +47,7 @@ import {
   updateNasNodeMeta,
   uploadNasFile,
 } from './lib/nasService';
-import { formatBytes, generateSafeId } from './lib/validation';
+import { formatBytes, generateSafeId, canAdminWorkspace, canEditWorkspace } from './lib/validation';
 import { compressImageForUpload, isCompressibleImage } from './lib/imageCompression';
 import {
   assertR2Quota,
@@ -65,6 +65,7 @@ import {
   type OneDriveQuota,
 } from './lib/onedriveStorage';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { DownloadProgressOverlay, type DownloadJobState } from './components/DownloadProgressOverlay';
 import { FileExplorer } from './components/FileExplorer';
 import { FileInspectorDrawer } from './components/FileInspectorDrawer';
 import { LoginView } from './components/LoginView';
@@ -76,6 +77,7 @@ import { TeamManagementView } from './components/TeamManagementView';
 import { UploadProgressOverlay } from './components/UploadProgressOverlay';
 import { buildFolderStats } from './lib/folderSize';
 import { isTrashExpired } from './lib/trashRetention';
+import { downloadNodesAsZip, pickOutermost, safeZipSegment, todayStamp } from './lib/zipDownload';
 
 // 검침앱(GUNCHIM)으로 이동하는 링크 (같은 탭 이동)
 const GUNCHIM_URL = 'https://akaks1299-ship-it.github.io/GUNCHIM/';
@@ -108,6 +110,8 @@ function NasWorkspaceApp() {
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [uploadTasks, setUploadTasks] = useState<UploadTask[]>([]);
+  // 폴더 통째로 / 선택 항목 ZIP 다운로드 진행 상황
+  const [downloadJob, setDownloadJob] = useState<DownloadJobState | null>(null);
   const [toast, setToast] = useState<ToastState | null>(null);
   // OneDrive 실제 드라이브 잔여 용량(참고 표시) — NAS 저장 상한(100GB)과 별개
   const [oneDriveQuota, setOneDriveQuota] = useState<OneDriveQuota | null>(null);
@@ -533,8 +537,143 @@ function NasWorkspaceApp() {
     }
   };
 
+  /** 폴더 통째로 / 선택 항목을 ZIP 하나로 묶어 내려받습니다. */
+  const runZipDownload = async (roots: NasNode[], zipFileName: string) => {
+    if (!activeWorkspaceId || roots.length === 0) return;
+    const safeName = zipFileName.endsWith('.zip') ? zipFileName : `${zipFileName}.zip`;
+    setDownloadJob({
+      title: safeName,
+      phase: 'preparing',
+      totalFiles: 0,
+      fetchedFiles: 0,
+      currentName: '',
+      percent: 0,
+      failures: [],
+    });
+
+    let lastPaint = 0;
+    try {
+      const result = await downloadNodesAsZip({
+        workspaceId: activeWorkspaceId,
+        githubConfig,
+        roots,
+        allNodes: nodes,
+        zipFileName: safeName,
+        onProgress: (state) => {
+          const now = Date.now();
+          if (state.phase !== 'done' && now - lastPaint < 120) return;
+          lastPaint = now;
+          setDownloadJob((prev) => (prev ? { ...prev, ...state } : prev));
+        },
+      });
+      setDownloadJob((prev) =>
+        prev
+          ? {
+              ...prev,
+              phase: 'done',
+              percent: 100,
+              currentName: '',
+              failures: result.failures,
+              fileCount: result.fileCount,
+              zipBytes: result.zipBytes,
+            }
+          : prev
+      );
+      if (result.failures.length > 0) {
+        showToast(`ZIP에 담지 못한 파일이 ${result.failures.length}개 있습니다.`, 'error');
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'ZIP 다운로드 실패';
+      setDownloadJob((prev) => (prev ? { ...prev, error: message } : prev));
+      showToast(message, 'error');
+    }
+  };
+
+  /** 여러 개 선택 후 다운로드: 파일 1개만 선택하면 바로, 그 외에는 ZIP 하나로 묶습니다. */
+  const handleDownloadSelection = (targets: NasNode[]) => {
+    if (targets.length === 0) return;
+    if (targets.length === 1 && targets[0].type === 'file') {
+      void handleDownloadNode(targets[0]);
+      return;
+    }
+    if (targets.length === 1) {
+      void runZipDownload(targets, `${safeZipSegment(targets[0].name)}.zip`);
+      return;
+    }
+    void runZipDownload(targets, `경남회관-NAS-선택파일-${todayStamp()}.zip`);
+  };
+
+  /** 선택 항목을 한 번에 휴지통으로 보내거나 복원합니다. (상위 폴더를 고르면 하위 항목은 함께 처리) */
+  const handleBulkTrashOrRestore = async (targets: NasNode[], toTrash: boolean) => {
+    if (!user || !workspace || targets.length === 0) return { ok: 0, failed: 0 };
+    const tops = pickOutermost(
+      targets.filter((node) => (toTrash ? !node.isTrashed : node.isTrashed)),
+      nodes
+    );
+    let ok = 0;
+    let failed = 0;
+    for (const node of tops) {
+      try {
+        await trashOrRestoreNode(workspace.id, node, toTrash, user);
+        ok += 1;
+        if (selectedNodeId === node.id) setSelectedNodeId(null);
+      } catch (err) {
+        failed += 1;
+        console.warn('Bulk trash/restore failed:', node.id, node.name, err);
+      }
+    }
+    if (ok > 0) {
+      showToast(
+        toTrash
+          ? `${ok}개 항목을 휴지통으로 이동했습니다.`
+          : `${ok}개 항목을 복원했습니다.`
+      );
+    }
+    if (failed > 0) {
+      showToast(`${failed}개 항목을 처리하지 못했습니다.`, 'error');
+    }
+    return { ok, failed };
+  };
+
+  /** 선택 항목을 한 번에 영구 삭제합니다. (권한이 없는 항목은 건너뜁니다) */
+  const handleBulkPermanentDelete = async (targets: NasNode[]) => {
+    if (!user || !workspace || targets.length === 0) {
+      return { ok: 0, failed: 0, skipped: 0 };
+    }
+    const isAdmin = canAdminWorkspace(currentRole);
+    const canEdit = canEditWorkspace(currentRole);
+    const allowed = targets.filter(
+      (node) => isAdmin || (canEdit && node.createdBy === user.uid)
+    );
+    const skipped = targets.length - allowed.length;
+    const tops = pickOutermost(allowed, nodes);
+    let ok = 0;
+    let failed = 0;
+    for (const node of tops) {
+      try {
+        await permanentlyDeleteNode(workspace.id, node, githubConfig, user, { allNodes: nodes });
+        ok += 1;
+        if (selectedNodeId === node.id) setSelectedNodeId(null);
+      } catch (err) {
+        failed += 1;
+        console.warn('Bulk permanent delete failed:', node.id, node.name, err);
+      }
+    }
+    if (ok > 0) showToast(`${ok}개 항목을 영구 삭제했습니다.`);
+    if (failed > 0) showToast(`${failed}개 항목을 지우지 못했습니다.`, 'error');
+    if (skipped > 0 && failed === 0) {
+      showToast(`${skipped}개 항목은 권한이 없어 건너뛰었습니다.`, 'error');
+    }
+    return { ok, failed, skipped };
+  };
+
   const handleDownloadNode = async (node: NasNode) => {
     if (!activeWorkspaceId) return;
+    if (node.type === 'folder') {
+      // 폴더는 통째로 ZIP으로 묶어서 내려받습니다.
+      await runZipDownload([node], `${safeZipSegment(node.name)}.zip`);
+      return;
+    }
     if (node.storageProvider === 'external_link') {
       const a = document.createElement('a');
       a.href = node.externalUrl;
@@ -734,6 +873,9 @@ function NasWorkspaceApp() {
                     showToast('항목 정보가 수정되었습니다.');
                   }}
                   onDownloadNode={handleDownloadNode}
+                  onDownloadSelection={handleDownloadSelection}
+                  onBulkTrashOrRestore={handleBulkTrashOrRestore}
+                  onBulkPermanentDelete={handleBulkPermanentDelete}
                   onOpenStorageSetup={() => setActiveNav('storage')}
                 />
               )}
@@ -840,6 +982,11 @@ function NasWorkspaceApp() {
           }
           onClose={() => setUploadTasks([])}
         />
+      )}
+
+      {/* ZIP 다운로드 진행 화면 (폴더 통째로 · 여러 개 선택) */}
+      {downloadJob && (
+        <DownloadProgressOverlay job={downloadJob} onClose={() => setDownloadJob(null)} />
       )}
 
       {/* Toast Notification */}

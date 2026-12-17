@@ -258,6 +258,20 @@ export function FileInspectorDrawer({
       </div>
 
       {/* Action Bar */}
+      {node.type === 'folder' && (
+        <div className="px-5 py-3 border-b border-slate-200 flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => onDownload(node)}
+            title="이 폴더와 하위 폴더의 파일을 ZIP 하나로 내려받습니다"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors whitespace-nowrap"
+          >
+            <Download className="w-3.5 h-3.5" />
+            폴더 통째로 ZIP 다운로드
+          </button>
+        </div>
+      )}
+
       {node.type === 'file' && (
         <div className="px-5 py-3 border-b border-slate-200 flex flex-wrap items-center gap-2">
           {node.storageProvider === 'external_link' ? (

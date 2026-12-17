@@ -2,6 +2,7 @@ import React, { useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowUpDown,
+  CheckSquare,
   ChevronRight,
   Download,
   ExternalLink,
@@ -73,6 +74,14 @@ interface FileExplorerProps {
   onPermanentDelete: (node: NasNode) => void;
   onRenameOrMove: (node: NasNode, newName: string, newParentId: string) => Promise<void>;
   onDownloadNode: (node: NasNode) => void;
+  /** 선택한 여러 항목 내려받기 (파일 1개는 바로, 2개 이상·폴더 포함은 ZIP 하나로) */
+  onDownloadSelection: (nodes: NasNode[]) => void;
+  /** 선택한 여러 항목을 한 번에 휴지통으로 보내거나 복원 */
+  onBulkTrashOrRestore: (nodes: NasNode[], toTrash: boolean) => Promise<{ ok: number; failed: number }>;
+  /** 선택한 여러 항목을 한 번에 영구 삭제 */
+  onBulkPermanentDelete: (
+    nodes: NasNode[]
+  ) => Promise<{ ok: number; failed: number; skipped: number }>;
   onOpenStorageSetup: () => void;
 }
 
@@ -125,6 +134,9 @@ export function FileExplorer({
   onPermanentDelete,
   onRenameOrMove,
   onDownloadNode,
+  onDownloadSelection,
+  onBulkTrashOrRestore,
+  onBulkPermanentDelete,
   onOpenStorageSetup,
 }: FileExplorerProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -160,6 +172,14 @@ export function FileExplorer({
   const [emptyTrashOpen, setEmptyTrashOpen] = useState(false);
   const [emptyTrashBusy, setEmptyTrashBusy] = useState(false);
   const [emptyTrashError, setEmptyTrashError] = useState<string | null>(null);
+
+  // 다중 선택 모드 (선택 버튼으로 켜고, 상단 선택 바에서 다운로드·삭제·취소)
+  const [selectionMode, setSelectionMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  // 선택 항목 영구 삭제 확인 모달
+  const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [bulkError, setBulkError] = useState<string | null>(null);
 
   const canEdit = canEditWorkspace(currentRole);
   const isAdmin = canAdminWorkspace(currentRole);
@@ -328,6 +348,76 @@ export function FileExplorer({
     } else {
       setSortField(field);
       setSortDir(field === 'name' ? 'asc' : 'desc');
+    }
+  };
+
+  /* ── 다중 선택 ──────────────────────────────────────────────── */
+  const exitSelectionMode = () => {
+    setSelectionMode(false);
+    setSelectedIds(new Set());
+  };
+
+  const toggleSelectMode = () => {
+    if (selectionMode) {
+      exitSelectionMode();
+      return;
+    }
+    setSelectedIds(new Set());
+    setSelectionMode(true);
+  };
+
+  const toggleSelected = (id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  // 지금 화면에 보이는 항목만 선택 대상으로 삼습니다. (필터·검색 결과 기준)
+  const selectedNodes = useMemo(
+    () => visibleNodes.filter((node) => selectedIds.has(node.id)),
+    [visibleNodes, selectedIds]
+  );
+  const allVisibleSelected =
+    visibleNodes.length > 0 && visibleNodes.every((node) => selectedIds.has(node.id));
+
+  const toggleSelectAll = () => {
+    setSelectedIds(allVisibleSelected ? new Set() : new Set(visibleNodes.map((node) => node.id)));
+  };
+
+  const handleSelectionDownload = () => {
+    if (selectedNodes.length === 0) return;
+    onDownloadSelection(selectedNodes);
+  };
+
+  const handleBulkTrash = async (toTrash: boolean) => {
+    if (selectedNodes.length === 0) return;
+    setBulkBusy(true);
+    setBulkError(null);
+    try {
+      await onBulkTrashOrRestore(selectedNodes, toTrash);
+      exitSelectionMode();
+    } catch (err) {
+      setBulkError(err instanceof Error ? err.message : '선택 항목을 처리하지 못했습니다.');
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+
+  const handleBulkDeleteConfirm = async () => {
+    if (selectedNodes.length === 0) return;
+    setBulkBusy(true);
+    setBulkError(null);
+    try {
+      await onBulkPermanentDelete(selectedNodes);
+      setBulkDeleteOpen(false);
+      exitSelectionMode();
+    } catch (err) {
+      setBulkError(err instanceof Error ? err.message : '선택 항목을 영구 삭제하지 못했습니다.');
+    } finally {
+      setBulkBusy(false);
     }
   };
 
@@ -755,8 +845,96 @@ export function FileExplorer({
               <LayoutGrid className="w-3.5 h-3.5" />
             </button>
           </div>
+          <button
+            type="button"
+            onClick={toggleSelectMode}
+            aria-pressed={selectionMode}
+            title={selectionMode ? '선택 모드 종료' : '여러 개 선택해서 한 번에 다운로드·삭제'}
+            className={`inline-flex items-center gap-1 px-2 py-1.5 text-[11px] sm:text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
+              selectionMode
+                ? 'text-white bg-blue-600 border-blue-600 hover:bg-blue-700'
+                : 'text-slate-700 bg-white border-slate-200 hover:bg-slate-50'
+            }`}
+          >
+            <CheckSquare className="w-3.5 h-3.5" />
+            {selectionMode ? '선택 중' : '선택'}
+          </button>
         </div>
       </div>
+
+      {/* 선택 액션 바: 1개 이상 선택하면 상단에 고정 표시 */}
+      {selectionMode && (
+        <div className="sticky top-0 z-20 px-3 sm:px-6 py-2 bg-blue-50 border-b border-blue-200 flex flex-wrap items-center gap-1.5 sm:gap-2 text-[11px] sm:text-xs">
+          <span className="font-bold text-blue-900 tabular-nums shrink-0 whitespace-nowrap">
+            {selectedNodes.length}개 선택
+          </span>
+          <button
+            type="button"
+            onClick={toggleSelectAll}
+            disabled={visibleNodes.length === 0}
+            className="shrink-0 px-2 py-1 rounded-md bg-white border border-blue-200 text-blue-800 font-medium hover:bg-blue-100 disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap"
+          >
+            {allVisibleSelected ? '전체 해제' : '전체 선택'}
+          </button>
+          <span className="flex-1" />
+          <button
+            type="button"
+            onClick={handleSelectionDownload}
+            disabled={selectedNodes.length === 0}
+            title="선택한 항목 다운로드 (2개 이상·폴더는 ZIP 하나로 묶음)"
+            className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed font-semibold whitespace-nowrap"
+          >
+            <Download className="w-3.5 h-3.5" />
+            다운로드
+          </button>
+          {mode === 'trash' ? (
+            <>
+              <button
+                type="button"
+                onClick={() => void handleBulkTrash(false)}
+                disabled={selectedNodes.length === 0 || bulkBusy}
+                className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-slate-800 bg-white border border-slate-300 hover:bg-slate-100 disabled:opacity-40 disabled:cursor-not-allowed font-semibold whitespace-nowrap"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                복원
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setBulkError(null);
+                  setBulkDeleteOpen(true);
+                }}
+                disabled={selectedNodes.length === 0 || bulkBusy}
+                className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-white bg-red-600 hover:bg-red-700 disabled:opacity-40 disabled:cursor-not-allowed font-semibold whitespace-nowrap"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                영구 삭제
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              onClick={() => void handleBulkTrash(true)}
+              disabled={selectedNodes.length === 0 || bulkBusy}
+              className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-white bg-red-600 hover:bg-red-700 disabled:opacity-40 disabled:cursor-not-allowed font-semibold whitespace-nowrap"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              삭제
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={exitSelectionMode}
+            disabled={bulkBusy}
+            className="shrink-0 px-2 py-1.5 rounded-md text-slate-600 hover:bg-white hover:text-slate-900 disabled:opacity-40 whitespace-nowrap"
+          >
+            취소
+          </button>
+          {bulkError && (
+            <p className="w-full text-[11px] text-red-600 leading-snug">{bulkError}</p>
+          )}
+        </div>
+      )}
 
       {/* Main Content Area */}
       {/* 모바일은 좌우 여백을 px-4(상단 툴바와 같은 선)로 줄여 이름 칸 폭을 더 확보합니다. */}
@@ -894,6 +1072,7 @@ export function FileExplorer({
                 <tbody className="divide-y divide-slate-100 text-sm">
                   {visibleNodes.map((node) => {
                     const isSelected = selectedNodeId === node.id;
+                    const isChecked = selectionMode && selectedIds.has(node.id);
                     const canDeleteThis = isAdmin || (canEdit && node.createdBy === currentUserId);
                     const sourceFolder = sourceFolderLabel(node);
                     const stats = node.type === 'folder' ? folderStats.get(node.id) : undefined;
@@ -910,30 +1089,50 @@ export function FileExplorer({
                       <tr
                         key={node.id}
                         onClick={() => {
+                          if (selectionMode) {
+                            toggleSelected(node.id);
+                            return;
+                          }
                           if (node.type === 'folder' && mode === 'drive') {
                             onChangeFolder(node.id);
                           } else {
                             onSelectNode(node);
                           }
                         }}
-                        className={`cursor-pointer transition-colors ${
-                          isSelected ? 'bg-blue-50/60' : 'hover:bg-slate-50'
+                        className={`transition-colors cursor-pointer ${
+                          isChecked
+                            ? 'bg-blue-50/70'
+                            : isSelected
+                              ? 'bg-blue-50/60'
+                              : 'hover:bg-slate-50'
                         }`}
                       >
                         <td className="py-2.5 pl-4 pr-2 min-w-0">
                           <div className="flex items-center gap-2 sm:gap-2.5 min-w-0">
-                            <span className="shrink-0 inline-flex">
-                              {isImageThumbnailNode(node) ? (
-                                <NodeThumbnail
-                                  workspaceId={workspaceId}
-                                  node={node}
-                                  githubConfig={githubConfig}
-                                  variant="list"
-                                />
-                              ) : (
-                                <NodeIcon node={node} className="w-4 h-4 shrink-0" />
-                              )}
-                            </span>
+                            {selectionMode ? (
+                              // 선택 모드에서는 아이콘 자리에 체크박스를 두어 이름 칸 폭을 Dani지 않습니다.
+                              <input
+                                type="checkbox"
+                                checked={isChecked}
+                                onClick={(e) => e.stopPropagation()}
+                                onChange={() => toggleSelected(node.id)}
+                                aria-label={`${node.name} 선택`}
+                                className="h-4 w-4 shrink-0 rounded border-slate-300 accent-blue-600 cursor-pointer"
+                              />
+                            ) : (
+                              <span className="shrink-0 inline-flex">
+                                {isImageThumbnailNode(node) ? (
+                                  <NodeThumbnail
+                                    workspaceId={workspaceId}
+                                    node={node}
+                                    githubConfig={githubConfig}
+                                    variant="list"
+                                  />
+                                ) : (
+                                  <NodeIcon node={node} className="w-4 h-4 shrink-0" />
+                                )}
+                              </span>
+                            )}
                             <div className="min-w-0 flex-1">
                               <p
                                 className="text-sm font-medium text-slate-900 truncate"
@@ -991,6 +1190,7 @@ export function FileExplorer({
                           className="py-2.5 pl-1 pr-3 text-right whitespace-nowrap shrink-0"
                           onClick={(e) => e.stopPropagation()}
                         >
+                          {selectionMode ? null : (
                           <div className="inline-flex items-center gap-0.5 justify-end">
                             {mode !== 'trash' ? (
                               <>
@@ -1008,11 +1208,11 @@ export function FileExplorer({
                                     />
                                   </button>
                                 )}
-                                {node.type === 'file' && (
+                                {node.storageProvider !== 'external_link' && (
                                   <button
                                     type="button"
                                     onClick={() => onDownloadNode(node)}
-                                    title="다운로드"
+                                    title={node.type === 'folder' ? '폴더 통째로 ZIP 다운로드' : '다운로드'}
                                     className="p-1 sm:p-1.5 text-slate-400 hover:text-slate-900 rounded-md transition-colors"
                                   >
                                     <Download className="w-3.5 h-3.5" />
@@ -1071,6 +1271,7 @@ export function FileExplorer({
                               </>
                             )}
                           </div>
+                          )}
                         </td>
                       </tr>
                     );
@@ -1098,11 +1299,16 @@ export function FileExplorer({
             )}
             {visibleNodes.map((node) => {
               const isSelected = selectedNodeId === node.id;
+              const isChecked = selectionMode && selectedIds.has(node.id);
               const sourceFolder = sourceFolderLabel(node);
               return (
                 <div
                   key={node.id}
                   onClick={() => {
+                    if (selectionMode) {
+                      toggleSelected(node.id);
+                      return;
+                    }
                     if (node.type === 'folder' && mode === 'drive') {
                       onChangeFolder(node.id);
                     } else {
@@ -1110,12 +1316,24 @@ export function FileExplorer({
                     }
                   }}
                   className={`p-4 bg-white rounded-xl border transition-colors cursor-pointer flex flex-col justify-between gap-3 ${
-                    isSelected
-                      ? 'border-blue-500 ring-1 ring-blue-500/20'
-                      : 'border-slate-200 hover:border-slate-300'
+                    isChecked
+                      ? 'border-blue-500 ring-1 ring-blue-500/20 bg-blue-50/40'
+                      : isSelected
+                        ? 'border-blue-500 ring-1 ring-blue-500/20'
+                        : 'border-slate-200 hover:border-slate-300'
                   }`}
                 >
                   <div className="flex items-start justify-between gap-2">
+                    {selectionMode && (
+                      <input
+                        type="checkbox"
+                        checked={isChecked}
+                        onClick={(e) => e.stopPropagation()}
+                        onChange={() => toggleSelected(node.id)}
+                        aria-label={`${node.name} 선택`}
+                        className="mt-0.5 h-4 w-4 shrink-0 rounded border-slate-300 accent-blue-600 cursor-pointer"
+                      />
+                    )}
                     {isImageThumbnailNode(node) ? (
                       <div className="relative w-full">
                         <NodeThumbnail
@@ -1124,7 +1342,7 @@ export function FileExplorer({
                           githubConfig={githubConfig}
                           variant="grid"
                         />
-                        {mode !== 'trash' && canEdit && (
+                        {mode !== 'trash' && canEdit && !selectionMode && (
                           <button
                             type="button"
                             onClick={(e) => {
@@ -1144,7 +1362,7 @@ export function FileExplorer({
                     ) : (
                       <>
                         <NodeIcon node={node} className="w-5 h-5 shrink-0 mt-0.5" />
-                        {mode !== 'trash' && canEdit && (
+                        {mode !== 'trash' && canEdit && !selectionMode && (
                           <button
                             type="button"
                             onClick={(e) => {
@@ -1163,28 +1381,44 @@ export function FileExplorer({
                       </>
                     )}
                   </div>
-                  <div className="min-w-0">
-                    <p className="text-sm font-medium text-slate-900 truncate" title={node.name}>
+                  <div className="flex items-end justify-between gap-2 min-w-0">
+                    <div className="min-w-0">
+                      <p className="text-sm font-medium text-slate-900 truncate" title={node.name}>
                         {node.name}
                       </p>
-                    <p className="text-xs text-slate-500 mt-1 font-mono tabular-nums truncate">
-                      {providerLabel(node)} ·{' '}
-                      {node.type === 'folder'
-                        ? folderSizeText(folderStats.get(node.id))
-                        : node.storageProvider === 'external_link'
-                          ? 'URL'
-                          : formatBytes(node.size)}
-                    </p>
-                    {mode === 'trash' && (
-                      <p className="text-[11px] text-amber-700 mt-0.5 truncate">
-                        <span className="inline-flex items-center rounded bg-amber-100 px-1 py-px font-semibold tabular-nums">
-                          {trashDaysLeftBadge(node, nowMs)}
-                        </span>{' '}
-                        {trashDaysLeftText(node, nowMs)}
+                      <p className="text-xs text-slate-500 mt-1 font-mono tabular-nums truncate">
+                        {providerLabel(node)} ·{' '}
+                        {node.type === 'folder'
+                          ? folderSizeText(folderStats.get(node.id))
+                          : node.storageProvider === 'external_link'
+                            ? 'URL'
+                            : formatBytes(node.size)}
                       </p>
-                    )}
-                    {sourceFolder && (
-                      <p className="text-[11px] text-slate-400 truncate mt-0.5">{sourceFolder} 폴더</p>
+                      {mode === 'trash' && (
+                        <p className="text-[11px] text-amber-700 mt-0.5 truncate">
+                          <span className="inline-flex items-center rounded bg-amber-100 px-1 py-px font-semibold tabular-nums">
+                            {trashDaysLeftBadge(node, nowMs)}
+                          </span>{' '}
+                          {trashDaysLeftText(node, nowMs)}
+                        </p>
+                      )}
+                      {sourceFolder && (
+                        <p className="text-[11px] text-slate-400 truncate mt-0.5">{sourceFolder} 폴더</p>
+                      )}
+                    </div>
+                    {node.type === 'folder' && mode !== 'trash' && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onDownloadNode(node);
+                        }}
+                        title="폴더 통째로 ZIP 다운로드"
+                        className="shrink-0 inline-flex items-center gap-1 px-1.5 py-1 rounded-md text-[11px] font-medium text-slate-600 bg-slate-50 border border-slate-200 hover:bg-slate-100 hover:text-slate-900"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span className="hidden sm:inline">ZIP</span>
+                      </button>
                     )}
                   </div>
                 </div>
@@ -1227,6 +1461,45 @@ export function FileExplorer({
               >
                 <Trash2 className="w-3.5 h-3.5" />
                 {emptyTrashBusy ? '지우는 중...' : '바로 지우기'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: 선택 항목 영구 삭제 확인 */}
+      {bulkDeleteOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="선택 항목 영구 삭제 확인"
+        >
+          <div className="w-full max-w-sm bg-white border border-slate-200 rounded-xl shadow-lg p-6">
+            <h3 className="text-base font-semibold text-slate-900 mb-1">선택한 항목 영구 삭제</h3>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              선택한 <span className="font-semibold text-slate-900">{selectedNodes.length}개</span>{' '}
+              항목을 지금 바로 영구 삭제합니다. OneDrive·R2·GitHub의 원본까지 함께 지워지며 되돌릴
+              수 없습니다.
+            </p>
+            {bulkError && <p className="text-xs text-red-600 mt-3">{bulkError}</p>}
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setBulkDeleteOpen(false)}
+                disabled={bulkBusy}
+                className="px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 rounded-lg disabled:opacity-60"
+              >
+                취소
+              </button>
+              <button
+                type="button"
+                onClick={handleBulkDeleteConfirm}
+                disabled={bulkBusy || selectedNodes.length === 0}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-red-600 hover:bg-red-700 disabled:opacity-50 rounded-lg"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                {bulkBusy ? '지우는 중...' : `${selectedNodes.length}개 영구 삭제`}
               </button>
             </div>
           </div>

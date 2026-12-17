@@ -892,6 +892,25 @@ export async function fetchFileContent(
   node: NasNode,
   githubConfig: GitHubStorageConfig | null
 ): Promise<{ blob: Blob; objectUrl: string; textPreview: string | null }> {
+  const blob = await fetchNasNodeBlob(workspaceId, node, githubConfig);
+
+  const objectUrl = URL.createObjectURL(blob);
+  let textPreview: string | null = null;
+  if (isTextPreviewable(node.mimeType, node.name) && blob.size <= 350 * 1024) {
+    textPreview = await blob.text();
+  }
+  return { blob, objectUrl, textPreview };
+}
+
+/**
+ * 파일·폴더 노드의 본문을 Blob으로 가져옵니다. (미리보기 URL을 만들지 않습니다)
+ * 폴더 통째로 ZIP 만들기처럼 여러 파일을 연속으로 읽을 때 사용합니다.
+ */
+export async function fetchNasNodeBlob(
+  workspaceId: string,
+  node: NasNode,
+  githubConfig: GitHubStorageConfig | null
+): Promise<Blob> {
   let blob: Blob;
 
   if (node.storageProvider === 'github' && (node.githubPath || '').startsWith('onedrive://')) {
@@ -923,12 +942,7 @@ export async function fetchFileContent(
     throw new Error('외부 링크 항목은 새 탭에서 직접 열어주세요.');
   }
 
-  const objectUrl = URL.createObjectURL(blob);
-  let textPreview: string | null = null;
-  if (isTextPreviewable(node.mimeType, node.name) && blob.size <= 350 * 1024) {
-    textPreview = await blob.text();
-  }
-  return { blob, objectUrl, textPreview };
+  return blob;
 }
 
 export async function migrateInlineNodeToGitHub(
