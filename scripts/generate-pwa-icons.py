@@ -5,6 +5,11 @@
 그대로 쓰기 때문에 배경은 가장자리까지 꽉 채우고, 글리프(폴더+구름)는
 안전 영역(지름 80% 원) 안쪽에만 배치한다.
 
+색은 2026-12-17에 파란색(#3b82f6→#1d4ed8)에서 앰버/골드 계열 노란색
+(#fbbf24→#f59e0b)으로 바꿨다. 흰 글리프와 노란 배경은 밝기 차가 크지 않아
+(명암비 1.7~2.2:1) 작은 크기에서 경계가 뭉개지므로, 글리프 바깥쪽에
+짙은 앰버(#b45309, 투명도 약 25%) 테두리를 1~2px 깔아 윤곽을 잡아 준다.
+
     python3 scripts/generate-pwa-icons.py
 """
 
@@ -12,20 +17,23 @@ from PIL import Image, ImageChops, ImageDraw
 
 S = 4  # 슈퍼샘플링 배율 (안티에일리어싱)
 
+BG_TOP = (251, 191, 36)    # #fbbf24
+BG_BOTTOM = (245, 158, 11)  # #f59e0b
+EDGE_COLOR = (180, 83, 9)   # #b45309 — 흰 글리프 윤곽용 짙은 앰버
+EDGE_ALPHA = 60             # 0~255
+
 
 def lerp(a, b, t):
     return tuple(round(a[i] + (b[i] - a[i]) * t) for i in range(3))
 
 
 def make_base(size):
-    """위→아래 파란색 그라데이션 배경."""
-    top = (59, 130, 246)    # #3b82f6
-    bottom = (29, 78, 216)  # #1d4ed8
-    img = Image.new('RGB', (size, size), bottom)
-    d = ImageDraw.Draw(img)
-    for y in range(size):
-        d.line([(0, y), (size, y)], fill=lerp(top, bottom, y / (size - 1)))
-    return img
+    """위→아래 노란색(앰버) 그라데이션 배경."""
+    strip = Image.new('RGB', (1, 256))
+    px = strip.load()
+    for y in range(256):
+        px[0, y] = lerp(BG_TOP, BG_BOTTOM, y / 255)
+    return strip.resize((size, size), Image.BILINEAR)
 
 
 def folder_and_cloud(size):
@@ -66,19 +74,36 @@ def folder_and_cloud(size):
     return glyph, cloud
 
 
+def dilate(mask, radius):
+    """마스크를 상하좌우로 radius 픽셀만큼 넓힌다(모폴로지 팽창, 4방향)."""
+    out = mask
+    for _ in range(radius):
+        acc = out
+        for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+            acc = ImageChops.lighter(acc, ImageChops.offset(out, dx, dy))
+        out = acc
+    return out
+
+
 def render(target):
     size = target * S
-    img = make_base(size)
     glyph, cloud = folder_and_cloud(size)
 
     # 폴더 안쪽에 구름 모양 구멍을 뚫는다(배경이 그대로 비쳐 보임).
     opening = ImageChops.subtract(glyph, cloud)
+    mask = opening.resize((target, target), Image.LANCZOS)
+
+    img = make_base(target)
+
+    # 작은 크기에서도 흰 글리프 윤곽이 살아 있게 바깥쪽에 짙은 앰버 테두리를 깐다.
+    edge = max(1, round(target * 0.004))  # 512 → 2px, 192 → 1px
+    ring = ImageChops.subtract(dilate(mask, edge), mask)
+    ring = ring.point(lambda v: round(v * EDGE_ALPHA / 255))
+    img = Image.composite(Image.new('RGB', (target, target), EDGE_COLOR), img, ring)
 
     # 흰색 글리프 얹기
-    white = Image.new('RGB', (size, size), (255, 255, 255))
-    out = Image.composite(white, img, opening)
-
-    return out.resize((target, target), Image.LANCZOS)
+    white = Image.new('RGB', (target, target), (255, 255, 255))
+    return Image.composite(white, img, mask)
 
 
 def main():
