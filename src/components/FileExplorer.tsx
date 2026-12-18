@@ -667,7 +667,13 @@ export function FileExplorer({
       const target = e.target as HTMLElement | null;
       if (target) {
         const tag = target.tagName;
-        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable) return;
+        if (tag === 'INPUT') {
+          // 글자를 치는 입력칸에서는 무시하되, 선택 모드 체크박스에 포커스가 남은 때는 계속 동작합니다.
+          const type = (target as HTMLInputElement).type;
+          if (type !== 'checkbox' && type !== 'radio') return;
+        } else if (tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable) {
+          return;
+        }
         if (typeof target.closest === 'function' && target.closest('[contenteditable="true"]')) return;
       }
       // 모달·진행 오버레이가 열려 있으면 무시
