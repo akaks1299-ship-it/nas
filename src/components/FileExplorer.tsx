@@ -730,7 +730,17 @@ export function FileExplorer({
   ) => {
     const label =
       g.ids.length > 1 ? `📦 ${g.ids.length}개 이동 중` : `📦 ${g.node.name}`;
-    setTouchDrag({ x: clientX, y: clientY, label });
+    // 배지가 화면 밖(왼쪽·위)으로 잘리지 않도록 위치를 뷰포트 안으로 보정합니다.
+    const vw = window.innerWidth || document.documentElement.clientWidth;
+    const vh = window.innerHeight || document.documentElement.clientHeight;
+    let estWidth = 0;
+    for (const ch of label) {
+      estWidth += (ch.codePointAt(0) ?? 0) > 0x2e80 ? 13 : 7.5;
+    }
+    const half = Math.min(240, 26 + estWidth) / 2 + 6;
+    const bx = Math.min(Math.max(clientX, half), Math.max(half, vw - half));
+    const by = Math.min(Math.max(clientY, 52), Math.max(52, vh - 8));
+    setTouchDrag({ x: Math.round(bx), y: Math.round(by), label });
     const hit = findDropTargetAt(clientX, clientY);
     let key: string | null = null;
     let targetParentId: string | null = null;
@@ -760,6 +770,7 @@ export function FileExplorer({
     g.ids = ids;
     g.node = node;
     dragNodeIdsRef.current = ids;
+    setTouchArmedKey(null);
     setDraggingIds(ids);
     setDragOverKey(null);
     try {

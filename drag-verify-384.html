@@ -15,7 +15,7 @@
 </style>
 </head>
 <body>
-<iframe id="app" src="/nas/?v=307fb26" title="경남회관 NAS 384px 미리보기"></iframe>
+<iframe id="app" src="/nas/?v=2" title="경남회관 NAS 384px 미리보기"></iframe>
 <div id="panel">
   <h1>경남회관 NAS 모바일 터치 드래그·⋮ 메뉴 검증용 임시 페이지 (384px iframe)</h1>
   <div class="bar">
@@ -126,7 +126,7 @@ function readState() {
   }
   const targets = Array.from(d.querySelectorAll('[data-drop-target-key]')).map((el) => ({
     key: el.getAttribute('data-drop-target-key'),
-    highlighted: /ring-blue-500/.test(el.className || '') || /\bbg-blue-50\b/.test(el.className || ''),
+    highlighted: /ring-blue-500/.test(el.className || ''),
   }));
   const armed = Array.from(d.querySelectorAll('[data-node-id]'))
     .filter((el) => /outline-blue-300|ring-blue-300/.test(el.className || ''))
