@@ -202,8 +202,8 @@ export function FileExplorer({
   const [searchQuery, setSearchQuery] = useState('');
   const [category, setCategory] = useState<FileCategory>('all');
   const [viewMode, setViewMode] = useState<'list' | 'grid'>('list');
-  const [sortField, setSortField] = useState<SortField>('updatedAt');
-  const [sortDir, setSortDir] = useState<SortDirection>('desc');
+  const [sortField, setSortField] = useState<SortField>('name');
+  const [sortDir, setSortDir] = useState<SortDirection>('asc');
   const [isDraggingOver, setIsDraggingOver] = useState(false);
   // 기본값 OFF = 사진 자동 압축 업로드, 사용자가 직접 체크해야만 원본 화질로 업로드합니다.
   const [preserveOriginal, setPreserveOriginal] = useState(false);
@@ -433,12 +433,13 @@ export function FileExplorer({
 
     return [...list].sort((a, b) => {
       // Keep folders first in drive view unless sorting by size
-      if (mode === 'drive' && a.type !== b.type) {
+      // (이름 정렬에서는 모든 보기에서 폴더를 먼저, 그 다음 파일을 자연순(1, 2, 10 · 한글/영문)으로 정렬합니다)
+      if (a.type !== b.type && (mode === 'drive' || sortField === 'name')) {
         return a.type === 'folder' ? -1 : 1;
       }
       let cmp = 0;
       if (sortField === 'name') {
-        cmp = a.name.localeCompare(b.name, 'ko');
+        cmp = a.name.localeCompare(b.name, 'ko', { numeric: true, sensitivity: 'base' });
       } else if (sortField === 'size') {
         const sizeOf = (node: NasNode) =>
           node.type === 'folder' ? folderStats.get(node.id)?.bytes ?? 0 : node.size;

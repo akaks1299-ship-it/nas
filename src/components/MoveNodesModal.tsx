@@ -50,7 +50,7 @@ export function MoveNodesModal({ nodes, targets, onClose, onMove }: MoveNodesMod
       else childrenOf.set(key, [node]);
     }
     for (const arr of childrenOf.values()) {
-      arr.sort((a, b) => a.name.localeCompare(b.name, 'ko'));
+      arr.sort((a, b) => a.name.localeCompare(b.name, 'ko', { numeric: true, sensitivity: 'base' }));
     }
 
     // 옮길 항목 자신 + 그 하위 폴더는 이동 대상에서 뺍니다(순환 이동 방지).

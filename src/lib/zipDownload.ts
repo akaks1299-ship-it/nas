@@ -170,7 +170,7 @@ export function collectZipEntries(roots: NasNode[], allNodes: NasNode[]): ZipEnt
       const current = queue.shift() as { node: NasNode; prefix: string };
       const children = (childrenOf.get(current.node.id) ?? [])
         .slice()
-        .sort((a, b) => (a.type === b.type ? a.name.localeCompare(b.name, 'ko') : a.type === 'folder' ? -1 : 1));
+        .sort((a, b) => (a.type === b.type ? a.name.localeCompare(b.name, 'ko', { numeric: true, sensitivity: 'base' }) : a.type === 'folder' ? -1 : 1));
       for (const child of children) {
         const childPath = `${current.prefix}/${safeZipSegment(child.name)}`;
         if (child.type === 'folder') {
