@@ -102,6 +102,10 @@ const CATEGORY_TABS: { id: FileCategory; label: string }[] = [
 
 // 내부 파일·폴더 이동 드래그에만 쓰는 커스텀 MIME (외부 파일 업로드 드롭과 구분)
 const NAS_NODE_DRAG_MIME = 'application/x-nas-node-ids';
+// 텍스트 파일 이름: 확장자로 볼 수 있는 꼬리(.txt·.md·.json 등)만 확장자로 인정합니다.
+const TEXT_FILE_EXTENSION_RE = /\.[A-Za-z0-9]{1,10}$/;
+// OneDrive·Windows에서 파일 이름에 쓸 수 없는 문자(제어문자 포함)
+const INVALID_FILENAME_CHARS_RE = /[\\/:*?"<>|\u0000-\u001f]/;
 // 마우스 롱프레스(길게 눌러 선택) 시간과 허용 흔들림
 const LONG_PRESS_MS = 480;
 const LONG_PRESS_MOVE_TOLERANCE = 8;
@@ -208,6 +212,12 @@ export function FileExplorer({
   const [photoFolderName, setPhotoFolderName] = useState('');
   const [photoPreserveOriginal, setPhotoPreserveOriginal] = useState(false);
 
+  // 텍스트 파일 만들기 모달 (이름 + 내용을 입력해 현재 폴더에 업로드)
+  const [textModalOpen, setTextModalOpen] = useState(false);
+  const [textFileName, setTextFileName] = useState('');
+  const [textContent, setTextContent] = useState('');
+  const [textError, setTextError] = useState<string | null>(null);
+
   // Modals
   const [newFolderOpen, setNewFolderOpen] = useState(false);
   const [newFolderName, setNewFolderName] = useState('');
@@ -270,6 +280,16 @@ export function FileExplorer({
 
   const canEdit = canEditWorkspace(currentRole);
   const isAdmin = canAdminWorkspace(currentRole);
+
+  // 텍스트 파일 최종 이름: 확장자를 쓰지 않았으면 .txt를 붙이고, 끝의 점·공백은 정리합니다.
+  const textFileBaseName = textFileName.trim().replace(/[. ]+$/g, '');
+  const textFinalName = textFileBaseName
+    ? TEXT_FILE_EXTENSION_RE.test(textFileBaseName)
+      ? textFileBaseName
+      : `${textFileBaseName}.txt`
+    : '';
+  // UTF-8 바이트 수 (한글 1자 = 3바이트)
+  const textByteLength = useMemo(() => new TextEncoder().encode(textContent).length, [textContent]);
   // 저장소 안내 배너는 평소 숨기고, 저장 상한의 80% 이상 사용 중일 때만 표시합니다.
   const showStorageBanner = Boolean(
     storageUsage &&
@@ -298,6 +318,9 @@ export function FileExplorer({
     () => nodes.filter((n) => n.type === 'folder' && !n.isTrashed),
     [nodes]
   );
+
+  const textTargetFolderLabel =
+    mode === 'drive' && breadcrumbs.length > 0 ? breadcrumbs[breadcrumbs.length - 1].name : '전체 파일';
 
   // 폴더 크기: 하위 폴더까지 포함한 파일 용량 합계 (목록·격자·상세 공통)
   //   · 일반 화면: 휴지통에 들어간 파일은 뺍니다.
@@ -1149,6 +1172,7 @@ export function FileExplorer({
         linkModalOpen ||
         Boolean(editNode) ||
         Boolean(pendingPhotoFiles) ||
+        textModalOpen ||
         emptyTrashOpen ||
         bulkDeleteOpen ||
         Boolean(moveTargets) ||
@@ -1303,6 +1327,7 @@ export function FileExplorer({
     linkModalOpen,
     editNode,
     pendingPhotoFiles,
+    textModalOpen,
     emptyTrashOpen,
     bulkDeleteOpen,
     moveTargets,
@@ -1314,6 +1339,20 @@ export function FileExplorer({
     onSelectNode,
     onChangeFolder,
   ]);
+
+  /* ── 텍스트 파일 만들기 모달: Esc 닫기(업로드 중이 아닐 때) ─── */
+
+  useEffect(() => {
+    if (!textModalOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.isComposing || modalBusy) return;
+      e.preventDefault();
+      setTextModalOpen(false);
+      setTextError(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [textModalOpen, modalBusy]);
 
   /* ── 우클릭 컨텍스트 메뉴 ───────────────────────────────────── */
 
@@ -1421,6 +1460,49 @@ export function FileExplorer({
     if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
       beginUpload(e.dataTransfer.files);
     }
+  };
+
+  const openTextModal = () => {
+    setTextFileName('');
+    setTextContent('');
+    setTextError(null);
+    setTextModalOpen(true);
+  };
+
+  const closeTextModal = () => {
+    if (modalBusy) return;
+    setTextModalOpen(false);
+    setTextError(null);
+  };
+
+  /** 텍스트 파일 만들기: 입력한 내용을 UTF-8 텍스트 파일로 만들어 일반 파일 업로드 흐름에 태웁니다. */
+  const submitTextFile = (e: React.FormEvent) => {
+    e.preventDefault();
+    const finalName = textFinalName;
+    if (!finalName) {
+      setTextError('파일 이름을 입력해 주세요.');
+      return;
+    }
+    if (INVALID_FILENAME_CHARS_RE.test(textFileName) || INVALID_FILENAME_CHARS_RE.test(finalName)) {
+      setTextError('파일 이름에 쓸 수 없는 문자가 있습니다. ( \\ / : * ? " < > | )');
+      return;
+    }
+    if (finalName === '.' || finalName === '..') {
+      setTextError('사용할 수 없는 파일 이름입니다.');
+      return;
+    }
+    if (finalName.length > SCHEMA_LIMITS.NODE_NAME_MAX) {
+      setTextError(`파일 이름은 ${SCHEMA_LIMITS.NODE_NAME_MAX}자 이하로 입력해 주세요.`);
+      return;
+    }
+    if (textContent.trim().length === 0) {
+      setTextError('내용을 입력해야 업로드할 수 있습니다.');
+      return;
+    }
+    const file = new File([textContent], finalName, { type: 'text/plain;charset=utf-8' });
+    setTextModalOpen(false);
+    setTextError(null);
+    onUploadFiles([file], { preserveOriginal });
   };
 
   const submitPhotoFolderUpload = async (e: React.FormEvent) => {
@@ -1650,7 +1732,7 @@ export function FileExplorer({
         {mode !== 'trash' && canEdit && (
           <div
             className={`grid w-full gap-1.5 sm:flex sm:w-auto sm:flex-nowrap sm:items-center sm:justify-end sm:gap-2 sm:shrink-0 ${
-              mode === 'drive' ? 'grid-cols-3' : 'grid-cols-2'
+              mode === 'drive' ? 'grid-cols-2' : 'grid-cols-3'
             }`}
           >
             {mode === 'drive' && (
@@ -1681,6 +1763,15 @@ export function FileExplorer({
             >
               <FileImage className="w-3.5 h-3.5 shrink-0" />
               사진 여러 장
+            </button>
+            <button
+              type="button"
+              onClick={openTextModal}
+              aria-label="텍스트 파일 작성"
+              className="inline-flex items-center justify-center gap-1 sm:gap-1.5 px-2 sm:px-3 py-1.5 sm:py-2 text-xs font-medium text-emerald-700 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 rounded-lg transition-colors whitespace-nowrap min-w-0"
+            >
+              <FileText className="w-3.5 h-3.5 shrink-0" />
+              텍스트 작성
             </button>
           </div>
         )}
@@ -3043,6 +3134,106 @@ export function FileExplorer({
                   className="px-4 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed rounded-lg"
                 >
                   {modalBusy ? '폴더 생성 중...' : '폴더 만들어 업로드'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: 텍스트 파일 만들기 (이름 + 내용 → 현재 폴더에 업로드) */}
+      {textModalOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="텍스트 파일 만들기"
+        >
+          <div className="w-full max-w-lg max-h-[90vh] overflow-y-auto bg-white border border-slate-200 rounded-xl shadow-lg p-5 sm:p-6">
+            <h3 className="text-base font-semibold text-slate-900 mb-1">📝 텍스트 파일 만들기</h3>
+            <p className="text-xs text-slate-500 mb-4 leading-relaxed">
+              입력한 내용을{' '}
+              <span className="font-medium text-slate-700">{textFinalName || '텍스트 파일'}</span>(으)로 만들어{' '}
+              <span className="font-medium text-slate-700">「{textTargetFolderLabel}」</span>에 업로드합니다.
+            </p>
+            <form onSubmit={submitTextFile} className="space-y-3.5">
+              <div>
+                <label
+                  htmlFor="text-file-name"
+                  className="block text-xs font-medium text-slate-700 mb-1"
+                >
+                  파일 이름 <span className="text-red-500">*</span>
+                </label>
+                <input
+                  id="text-file-name"
+                  type="text"
+                  autoFocus
+                  maxLength={SCHEMA_LIMITS.NODE_NAME_MAX}
+                  value={textFileName}
+                  onChange={(e) => {
+                    setTextFileName(e.target.value);
+                    if (textError) setTextError(null);
+                  }}
+                  placeholder="예: 메모.txt"
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-blue-600"
+                />
+                <p className="text-[11px] text-slate-500 mt-1 truncate">
+                  {textFileName.trim() ? (
+                    <>
+                      저장 파일 이름:{' '}
+                      <span className="font-medium text-slate-700">{textFinalName || '—'}</span>
+                    </>
+                  ) : (
+                    '확장자를 쓰지 않으면 자동으로 .txt가 붙습니다. (.md · .log · .csv · .json 등은 그대로 저장)'
+                  )}
+                </p>
+              </div>
+              <div>
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <label
+                    htmlFor="text-file-content"
+                    className="block text-xs font-medium text-slate-700"
+                  >
+                    내용 <span className="text-red-500">*</span>
+                  </label>
+                  <span className="text-[11px] text-slate-500 tabular-nums whitespace-nowrap">
+                    {textContent.length.toLocaleString()}자 · {formatBytes(textByteLength)} (UTF-8)
+                  </span>
+                </div>
+                <textarea
+                  id="text-file-content"
+                  rows={10}
+                  value={textContent}
+                  onChange={(e) => {
+                    setTextContent(e.target.value);
+                    if (textError) setTextError(null);
+                  }}
+                  placeholder="여기에 내용을 입력하거나 붙여넣으세요."
+                  className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg focus:outline-none focus:border-blue-600 resize-y leading-relaxed"
+                />
+              </div>
+              {textError && <p className="text-xs text-red-600">{textError}</p>}
+              {!textError && (!textFinalName || textContent.trim().length === 0) && (
+                <p className="text-[11px] text-amber-700">
+                  파일 이름과 내용을 모두 입력하면 올리기 버튼이 활성화됩니다.
+                </p>
+              )}
+              <div className="flex justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={closeTextModal}
+                  disabled={modalBusy}
+                  className="px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 rounded-lg disabled:opacity-60"
+                >
+                  취소
+                </button>
+                <button
+                  type="submit"
+                  disabled={!textFinalName || textContent.trim().length === 0 || modalBusy}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed rounded-lg"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  올리기
                 </button>
               </div>
             </form>
