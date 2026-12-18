@@ -1,0 +1,430 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NAS 모바일 드래그·버튼 검증(임시) — 384px</title>
+<style>
+  html, body { margin: 0; padding: 0; background: #f8fafc; color: #0f172a; font-family: system-ui, sans-serif; }
+  #app { position: absolute; left: 0; top: 0; width: 384px; height: 860px; border: 0; display: block; background: #fff; }
+  #panel { position: absolute; left: 400px; top: 0; width: 900px; padding: 10px 12px; box-sizing: border-box; }
+  pre { background: #0f172a; color: #e2e8f0; padding: 8px; font-size: 12px; white-space: pre-wrap; margin: 0; max-height: 900px; overflow: auto; }
+</style>
+</head>
+<body>
+<iframe id="app" src="/nas/?v=ec32397" title="경남회관 NAS 384px 미리보기"></iframe>
+<div id="panel"><pre id="out">대기 중…</pre></div>
+<script>
+const frame = document.getElementById('app');
+const out = document.getElementById('out');
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const doc = () => frame.contentDocument;
+const win = () => frame.contentWindow;
+
+let touchSeq = 701;
+let ctx = null;
+
+function nameOf(el) {
+  const p = el.querySelector('p[title]');
+  return p ? p.textContent.trim() : '';
+}
+function rowByName(name) {
+  const d = doc();
+  if (!d) return null;
+  for (const el of d.querySelectorAll('[data-node-id]')) {
+    if (nameOf(el) === name) return el;
+  }
+  return null;
+}
+function bodyPoint(el) {
+  const r = el.getBoundingClientRect();
+  return {
+    x: Math.round(r.left + Math.min(90, r.width * 0.3)),
+    y: Math.round(r.top + Math.min(r.height / 2, 60)),
+  };
+}
+function centerOf(el) {
+  const r = el.getBoundingClientRect();
+  return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+}
+function makeTouch(target, x, y, id) {
+  const W = win();
+  return new W.Touch({
+    identifier: id,
+    target,
+    clientX: x,
+    clientY: y,
+    pageX: x,
+    pageY: y,
+    screenX: x,
+    screenY: y,
+    radiusX: 6,
+    radiusY: 6,
+    force: 1,
+  });
+}
+function fireTouch(type, target, id, x, y, active = true) {
+  const W = win();
+  const touch = makeTouch(target, x, y, id);
+  const touches = active ? [touch] : [];
+  const ev = new W.TouchEvent(type, {
+    bubbles: true,
+    cancelable: true,
+    composed: true,
+    touches,
+    targetTouches: touches,
+    changedTouches: [touch],
+  });
+  target.dispatchEvent(ev);
+  return ev;
+}
+function firePointerCancel(target, x, y) {
+  const W = win();
+  const ev = new W.PointerEvent('pointercancel', {
+    bubbles: true,
+    cancelable: true,
+    composed: true,
+    pointerId: 91,
+    pointerType: 'touch',
+    isPrimary: true,
+    clientX: x,
+    clientY: y,
+    button: 0,
+    buttons: 0,
+  });
+  target.dispatchEvent(ev);
+  return ev;
+}
+function actionInfo(el) {
+  const r = el.getBoundingClientRect();
+  const cs = doc().defaultView.getComputedStyle(el);
+  return {
+    kind: el.getAttribute('data-action') || (el.hasAttribute('data-drag-handle') ? 'drag-handle' : el.hasAttribute('data-node-menu-button') ? 'menu' : 'other'),
+    visible: cs.display !== 'none' && cs.visibility !== 'hidden' && r.width > 0 && r.height > 0,
+    left: Math.round(r.left * 10) / 10,
+    right: Math.round(r.right * 10) / 10,
+    top: Math.round(r.top * 10) / 10,
+    bottom: Math.round(r.bottom * 10) / 10,
+    w: Math.round(r.width * 10) / 10,
+    h: Math.round(r.height * 10) / 10,
+    aria: el.getAttribute('aria-label'),
+    title: el.getAttribute('title'),
+  };
+}
+function rowInfo(el) {
+  const d = doc();
+  const r = el.getBoundingClientRect();
+  const buttons = Array.from(el.querySelectorAll('[data-action], [data-drag-handle], [data-node-menu-button]')).map(actionInfo);
+  const visibleButtons = buttons.filter((b) => b.visible).sort((a, b) => a.left - b.left);
+  const overlaps = [];
+  for (let i = 1; i < visibleButtons.length; i += 1) {
+    if (visibleButtons[i].left < visibleButtons[i - 1].right - 0.5) {
+      overlaps.push([visibleButtons[i - 1].kind, visibleButtons[i].kind]);
+    }
+  }
+  const nameP = el.querySelector('p[title]');
+  const nr = nameP ? nameP.getBoundingClientRect() : null;
+  const cs = d.defaultView.getComputedStyle(el);
+  const vw = d.documentElement.clientWidth;
+  return {
+    name: nameOf(el),
+    tag: el.tagName,
+    draggable: el.draggable,
+    touchAction: cs.touchAction,
+    row: { left: Math.round(r.left), top: Math.round(r.top), right: Math.round(r.right), w: Math.round(r.width), h: Math.round(r.height) },
+    nameText: nr ? { left: Math.round(nr.left), right: Math.round(nr.right), w: Math.round(nr.width) } : null,
+    buttons: visibleButtons,
+    buttonKinds: visibleButtons.map((b) => b.kind),
+    allInsideRow: visibleButtons.every((b) => b.left >= r.left - 1 && b.right <= r.right + 1),
+    allInsideViewport: visibleButtons.every((b) => b.left >= 0 && b.right <= vw + 0.5),
+    overlaps,
+  };
+}
+function readState() {
+  const d = doc();
+  if (!d) return { error: 'no iframe doc' };
+  const bodyText = d.body.innerText;
+  const rows = Array.from(d.querySelectorAll('[data-node-id]'));
+  const badge = d.querySelector('[data-touch-drag-badge]');
+  const hint = d.querySelector('[data-touch-armed-hint]');
+  const menu = d.querySelector('[role="menu"]');
+  const toastEl = d.querySelector('[role="status"]');
+  const armedRows = rows.filter((el) => /outline-blue-300|ring-blue-300/.test(el.className || '')).map(nameOf);
+  const dragOver = Array.from(d.querySelectorAll('[data-drop-target-key]'))
+    .filter((el) => /ring-blue-500|ring-inset ring-blue-500/.test(el.className || '') && el.getAttribute('data-drop-target-key') !== 'back')
+    .map((el) => el.getAttribute('data-drop-target-key'));
+  const selBtn = d.querySelector('button[aria-pressed]:not([data-action])');
+  return {
+    vw: d.documentElement.clientWidth,
+    vh: d.documentElement.clientHeight,
+    rows: rows.map(nameOf),
+    rowInfos: rows.map(rowInfo),
+    badge: badge ? badge.textContent.trim() : null,
+    hint: hint ? hint.textContent.trim() : null,
+    armedRows,
+    dragOver,
+    menuOpen: Boolean(menu),
+    menuItems: menu ? Array.from(menu.querySelectorAll('[role="menuitem"]')).map((b) => b.textContent.trim()) : [],
+    selectionBar: (bodyText.match(/(\d+개 선택)/) || [])[1] || null,
+    selMode: selBtn ? selBtn.textContent.trim() : null,
+    checkboxes: Array.from(d.querySelectorAll('input[type="checkbox"]:checked')).map((i) => i.getAttribute('aria-label')).filter((l) => l && l !== '원본 화질로 올리기'),
+    toast: toastEl ? toastEl.innerText.replace(/\s+/g, ' ').replace('알림 닫기', '').trim() : null,
+    headings: Array.from(d.querySelectorAll('h3')).map((h) => h.textContent.trim()),
+    view: (() => { const b = d.querySelector('button[aria-label="그리드 보기"]'); return b && /bg-white/.test(b.className) ? 'grid' : 'list'; })(),
+    path: Array.from(d.querySelectorAll('button[data-drop-target-key^="crumb:"]')).map((b) => b.textContent.trim()),
+  };
+}
+function log(v) {
+  out.textContent = typeof v === 'string' ? v : JSON.stringify(v, null, 2);
+}
+
+async function waitReady(timeout = 25000) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < timeout) {
+    if (doc() && doc().querySelectorAll('[data-node-id]').length > 0 && doc().querySelector('button[aria-label="그리드 보기"]')) {
+      await wait(500);
+      return true;
+    }
+    await wait(250);
+  }
+  return false;
+}
+
+async function clickButtonByText(text) {
+  const d = doc();
+  const b = Array.from(d.querySelectorAll('button')).find((x) => x.textContent.replace(/\s+/g, ' ').trim() === text);
+  if (b) {
+    b.click();
+    await wait(300);
+  }
+  return Boolean(b);
+}
+
+async function resetToRootList() {
+  await waitReady();
+  const d = doc();
+  if (d.querySelector('[role="menu"]')) {
+    d.dispatchEvent(new (win().KeyboardEvent)('keydown', { key: 'Escape', bubbles: true }));
+    await wait(150);
+  }
+  const crumbRoot = d.querySelector('button[data-drop-target-key="crumb:root"]');
+  if (crumbRoot) {
+    crumbRoot.click();
+    await wait(500);
+  }
+  const listBtn = d.querySelector('button[aria-label="목록 보기"]');
+  if (listBtn) listBtn.click();
+  const selBtn = d.querySelector('button[aria-pressed]:not([data-action])');
+  if (selBtn && /선택 중/.test(selBtn.textContent)) {
+    await clickButtonByText('취소');
+  }
+  await wait(350);
+}
+
+async function navTo(label) {
+  const d = doc();
+  const menuBtn = d.querySelector('button[aria-label="메뉴 열기"]');
+  if (menuBtn && menuBtn.getBoundingClientRect().width > 0) {
+    menuBtn.click();
+    await wait(450);
+  }
+  const candidates = Array.from(d.querySelectorAll('button')).filter((b) => {
+    const t = b.textContent.replace(/\s+/g, ' ').trim();
+    return t.startsWith(label) && b.getBoundingClientRect().width > 0;
+  });
+  if (candidates.length > 0) {
+    candidates[0].click();
+    await wait(900);
+    return true;
+  }
+  return false;
+}
+
+async function createFolders(names) {
+  const d = doc();
+  for (const name of names) {
+    if (rowByName(name)) continue;
+    const btn = Array.from(d.querySelectorAll('button')).find((b) => b.textContent.replace(/\s+/g, ' ').trim() === '새 폴더');
+    if (!btn) return { ok: false, error: 'no 새 폴더 button', state: readState() };
+    btn.click();
+    await wait(300);
+    const input = d.querySelector('input[placeholder="폴더 이름 입력"]');
+    if (!input) return { ok: false, error: 'no folder input' };
+    const setter = Object.getOwnPropertyDescriptor(win().HTMLInputElement.prototype, 'value').set;
+    setter.call(input, name);
+    input.dispatchEvent(new (win().Event)('input', { bubbles: true }));
+    await wait(80);
+    const submit = Array.from(d.querySelectorAll('form button[type="submit"]')).find((b) => /생성/.test(b.textContent));
+    if (!submit) return { ok: false, error: 'no submit button' };
+    submit.click();
+    const t0 = Date.now();
+    while (Date.now() - t0 < 8000) {
+      if (rowByName(name)) break;
+      await wait(200);
+    }
+    await wait(350);
+  }
+  return { ok: names.every((n) => Boolean(rowByName(n))), rows: readState().rows };
+}
+
+/* ── 터치 드래그 단계 helpers ─────────────────────────────── */
+function ensureContext() {
+  if (!ctx) throw new Error('no active touch context');
+  return ctx;
+}
+
+/** 핸들 터치 시작(0ms 즉시 드래그) */
+function handleStart(name) {
+  const src = rowByName(name);
+  if (!src) throw new Error('row not found: ' + name);
+  src.scrollIntoView({ block: 'center' });
+  const handle = src.querySelector('[data-drag-handle]');
+  if (!handle) throw new Error('no drag handle on ' + name);
+  const p = centerOf(handle);
+  const id = ++touchSeq;
+  ctx = { name, id, el: handle, x: p.x, y: p.y, lastEvent: null };
+  ctx.lastEvent = fireTouch('touchstart', handle, id, p.x, p.y, true);
+  ctx.startedAt = Date.now();
+  return { name, handlePoint: p, handleTouchAction: win().getComputedStyle(handle).touchAction, state: readState() };
+}
+
+function handleMove(x, y) {
+  const c = ensureContext();
+  c.x = x;
+  c.y = y;
+  c.lastEvent = fireTouch('touchmove', c.el, c.id, x, y, true);
+  return { defaultPrevented: c.lastEvent.defaultPrevented, state: readState() };
+}
+
+function moveToRowY(targetName) {
+  const target = rowByName(targetName);
+  if (!target) throw new Error('target not found: ' + targetName);
+  const p = bodyPoint(target);
+  return { point: p, ...handleMove(p.x, p.y) };
+}
+
+function moveToCrumbRoot() {
+  const d = doc();
+  const target = d.querySelector('button[data-drop-target-key="crumb:root"]');
+  if (!target) throw new Error('no crumb root');
+  const p = centerOf(target);
+  return { point: p, ...handleMove(p.x, p.y) };
+}
+
+function touchEnd(x, y) {
+  const c = ensureContext();
+  const px = x !== undefined ? x : c.x;
+  const py = y !== undefined ? y : c.y;
+  const ev = fireTouch('touchend', c.el, c.id, px, py, false);
+  ctx = null;
+  return { defaultPrevented: ev.defaultPrevented };
+}
+
+function touchCancel(x, y) {
+  const c = ensureContext();
+  const px = x !== undefined ? x : c.x;
+  const py = y !== undefined ? y : c.y;
+  fireTouch('touchcancel', c.el, c.id, px, py, false);
+  ctx = null;
+}
+
+/** 본문 터치 시작(롱프레스 대기) */
+function bodyStart(name) {
+  const src = rowByName(name);
+  if (!src) throw new Error('row not found: ' + name);
+  src.scrollIntoView({ block: 'center' });
+  const p = bodyPoint(src);
+  const id = ++touchSeq;
+  ctx = { name, id, el: src, x: p.x, y: p.y, lastEvent: null };
+  fireTouch('touchstart', src, id, p.x, p.y, true);
+  return { name, point: p, state: readState() };
+}
+
+function bodyMove(dx, dy) {
+  const c = ensureContext();
+  c.x += dx || 0;
+  c.y += dy || 0;
+  c.lastEvent = fireTouch('touchmove', c.el, c.id, c.x, c.y, true);
+  return { x: c.x, y: c.y, defaultPrevented: c.lastEvent.defaultPrevented, state: readState() };
+}
+
+function bodyMoveToRow(targetName) {
+  const target = rowByName(targetName);
+  if (!target) throw new Error('target not found: ' + targetName);
+  const p = bodyPoint(target);
+  const c = ensureContext();
+  c.x = p.x;
+  c.y = p.y;
+  c.lastEvent = fireTouch('touchmove', c.el, c.id, c.x, c.y, true);
+  return { point: p, defaultPrevented: c.lastEvent.defaultPrevented, state: readState() };
+}
+
+function bodyPointerCancel() {
+  const c = ensureContext();
+  const ev = firePointerCancel(c.el, c.x, c.y);
+  return { defaultPrevented: ev.defaultPrevented, state: readState() };
+}
+
+function bodyContextMenu() {
+  const c = ensureContext();
+  const ev = new (win().MouseEvent)('contextmenu', { bubbles: true, cancelable: true, composed: true, clientX: c.x, clientY: c.y });
+  c.el.dispatchEvent(ev);
+  return { defaultPrevented: ev.defaultPrevented, state: readState() };
+}
+
+function bodyTouchEnd() {
+  return touchEnd();
+}
+
+async function tapButton(name, selector) {
+  const row = rowByName(name);
+  if (!row) throw new Error('row not found: ' + name);
+  const btn = row.querySelector(selector);
+  if (!btn) throw new Error('button not found: ' + selector + ' on ' + name);
+  btn.scrollIntoView({ block: 'center' });
+  const p = centerOf(btn);
+  fireTouch('touchstart', btn, ++touchSeq, p.x, p.y, true);
+  fireTouch('touchend', btn, touchSeq, p.x, p.y, false);
+  btn.click();
+  await wait(700);
+  return { rect: actionInfo(btn), state: readState() };
+}
+
+async function switchView(which) {
+  const d = doc();
+  const label = which === 'grid' ? '그리드 보기' : '목록 보기';
+  const btn = d.querySelector('button[aria-label="' + label + '"]');
+  if (btn) btn.click();
+  await wait(500);
+  return readState();
+}
+
+window.V = {
+  waitReady,
+  state: readState,
+  log,
+  resetToRootList,
+  navTo,
+  createFolders,
+  handleStart,
+  handleMove,
+  moveToRowY,
+  moveToCrumbRoot,
+  touchEnd,
+  touchCancel,
+  bodyStart,
+  bodyMove,
+  bodyMoveToRow,
+  bodyPointerCancel,
+  bodyContextMenu,
+  bodyTouchEnd,
+  tapButton,
+  switchView,
+  clickButtonByText,
+  rowByName,
+  centerOf,
+  bodyPoint,
+};
+</script>
+</body>
+</html>
