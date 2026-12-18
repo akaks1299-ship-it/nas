@@ -64,7 +64,8 @@ import {
 import { isTrashExpired } from './trashRetention';
 
 function safeDisplayName(user: User): string {
-  return truncate(user.displayName || user.email?.split('@')[0] || '팀원', SCHEMA_LIMITS.DISPLAY_NAME_MAX);
+  // firestore.rules의 displayName 검증(size >= 1)을 항상 통과하도록 공백만 있는 이름도 기본값으로 대체합니다.
+  return truncate(user.displayName || user.email?.split('@')[0] || '팀원', SCHEMA_LIMITS.DISPLAY_NAME_MAX) || '팀원';
 }
 
 function safePhotoURL(user: User): string {
@@ -235,9 +236,17 @@ export async function joinWorkspaceByInvite(
   department: string
 ): Promise<{ workspaceId: string; workspaceName: string }> {
   const code = rawInviteCode.trim().toUpperCase();
-  if (!code || code.length < SCHEMA_LIMITS.INVITE_CODE_MIN || !SCHEMA_LIMITS.ID_PATTERN.test(code)) {
+  if (
+    !code ||
+    code.length < SCHEMA_LIMITS.INVITE_CODE_MIN ||
+    code.length > SCHEMA_LIMITS.INVITE_CODE_MAX ||
+    !SCHEMA_LIMITS.ID_PATTERN.test(code)
+  ) {
     throw new Error('올바른 형식의 초대 코드를 입력해 주세요. (예: TV-AB12CD34)');
   }
+
+  // 뒤에서 users/{uid} 문서를 갱신(updateDefaultWorkspace)하므로 프로필 문서가 먼저 있도록 보장합니다.
+  await ensureUserProfile(user);
 
   let inviteSnap;
   try {
@@ -259,19 +268,12 @@ export async function joinWorkspaceByInvite(
   const cleanDept = truncate(department || '구성원', SCHEMA_LIMITS.DEPARTMENT_MAX);
 
   try {
-    // Check if already a member
-    const existingMember = await getDoc(doc(db, 'workspaces', wsId, 'members', user.uid));
-    if (existingMember.exists()) {
-      const memRef = doc(db, 'users', user.uid, 'memberships', wsId);
-      const memSnap = await getDoc(memRef);
-      if (!memSnap.exists()) {
-        await setDoc(memRef, {
-          workspaceId: wsId,
-          workspaceName: truncate(invite.workspaceName, SCHEMA_LIMITS.WORKSPACE_NAME_MAX),
-          role: existingMember.data().role || invite.role,
-          joinedAt: serverTimestamp(),
-        });
-      }
+    // 이미 참여 중인지 확인합니다.
+    // workspaces/{wsId}/members/{uid}는 아직 워크스페이스 멤버가 아닌 사용자가 읽을 수 없어
+    // Permission Denied가 나므로, 본인만 읽을 수 있는 비공개 색인(users/{uid}/memberships/{wsId})으로 확인합니다.
+    const membershipRef = doc(db, 'users', user.uid, 'memberships', wsId);
+    const existingMembership = await getDoc(membershipRef);
+    if (existingMembership.exists()) {
       return { workspaceId: wsId, workspaceName: invite.workspaceName };
     }
 
