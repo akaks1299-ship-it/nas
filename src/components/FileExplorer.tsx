@@ -109,7 +109,8 @@ const INVALID_FILENAME_CHARS_RE = /[\\/:*?"<>|\u0000-\u001f]/;
 // 마우스 롱프레스(길게 눌러 선택) 시간과 허용 흔들림
 const LONG_PRESS_MS = 480;
 const LONG_PRESS_MOVE_TOLERANCE = 8;
-// 모바일 터치: 길게 누른 뒤(320ms) 손가락을 떼지 않고 10px 이상 끌면 터치 드래그 이동으로 전환합니다.
+// 모바일 터치: 항목 본문을 길게 누르면(320ms) 선택 모드로 진입하고,
+// 드래그 이동은 ⋮⋮ 핸들을 누른 뒤 10px 이상 끌 때만 시작합니다.
 const TOUCH_LONG_PRESS_MS = 320;
 const TOUCH_DRAG_START_DISTANCE = 10;
 
@@ -257,8 +258,7 @@ export function FileExplorer({
   const longPressStartRef = useRef<{ x: number; y: number; pointerId: number } | null>(null);
   const longPressTriggeredRef = useRef(false);
   const longPressClickResetRef = useRef<number | null>(null);
-  // 모바일 터치 드래그 이동 상태
-  const [touchArmedKey, setTouchArmedKey] = useState<string | null>(null);
+  // 터치 드래그 이동 상태
   const [touchDrag, setTouchDrag] = useState<{ x: number; y: number; label: string } | null>(null);
   const touchGestureRef = useRef<TouchDragGesture | null>(null);
   // 터치 입력에서는 HTML5 draggable을 끕니다(안드로이드 Chrome 기본 드래그·진동·pointercancel 차단).
@@ -757,7 +757,6 @@ export function FileExplorer({
   };
 
   const resetTouchVisualState = () => {
-    setTouchArmedKey(null);
     setTouchDrag(null);
     setDraggingIds([]);
     setDragOverKey(null);
@@ -844,6 +843,8 @@ export function FileExplorer({
     clientX: number,
     clientY: number
   ) => {
+    // 드래그 이동은 ⋮⋮ 핸들에서 시작한 터치 제스처에서만 허용합니다.
+    if (!g.fromHandle) return;
     if (!(mode === 'drive' && canEdit)) return;
     const byId = new Map(nodes.map((n) => [n.id, n]));
     const node = byId.get(g.node.id) ?? g.node;
@@ -856,7 +857,6 @@ export function FileExplorer({
     g.ids = ids;
     g.node = node;
     dragNodeIdsRef.current = ids;
-    setTouchArmedKey(null);
     setDraggingIds(ids);
     setDragOverKey(null);
     try {
@@ -908,8 +908,9 @@ export function FileExplorer({
   };
 
   /** 네이티브 touch 이벤트(touchmove/touchend/touchcancel)로 제스처를 끝까지 추적합니다.
-   *  · 길게 누르기 전에 움직이면 브라우저 스크롤에 맡기고 취소
-   *  · armed/dragging 중에는 touchmove를 passive:false로 막아 스크롤·롱프레스 메뉴를 차단
+   *  · 롱프레스(본문 선택) 전에 움직이면 제스처를 취소하고 브라우저 스크롤에 맡깁니다.
+   *  · armed/dragging 중에는 touchmove를 passive:false로 막아 스크롤·롱프레스 메뉴를 차단합니다.
+   *  · ⋮⋮ 핸들 제스처(fromHandle)만 10px 이상 끌면 드래그 이동으로 전환합니다. 본문 롱프레스는 드래그로 바뀌지 않습니다.
    *  · pointercancel이 와도 이 touch 추적은 계속되어 touchend에서 드롭이 완료됩니다. */
   const attachTouchTracking = (g: TouchDragGesture) => {
     const onMove = (ev: TouchEvent) => {
@@ -927,11 +928,12 @@ export function FileExplorer({
         return;
       }
       if (ev.cancelable) ev.preventDefault();
-      if (!g.dragging) {
-        if (dist >= TOUCH_DRAG_START_DISTANCE) startTouchDrag(g, x, y);
+      if (g.dragging) {
+        updateTouchDragHover(g, x, y);
         return;
       }
-      updateTouchDragHover(g, x, y);
+      // 핸들에서 시작한 제스처만 끌면 드래그 이동으로 전환합니다. (본문 롱프레스 = 선택 전용)
+      if (g.fromHandle && dist >= TOUCH_DRAG_START_DISTANCE) startTouchDrag(g, x, y);
     };
 
     const onEnd = (ev: TouchEvent) => {
@@ -943,22 +945,10 @@ export function FileExplorer({
         void finishTouchDrag(g, x, y, false);
         return;
       }
-      const wasArmed = g.armed;
+      // 본문 롱프레스 선택 뒤에 손을 떼면 발생하는 click이 선택을 풀지 않도록 한 번 무시합니다.
+      if (g.armed && !g.fromHandle) swallowNextClickBriefly();
+      // 본문 롱프레스 선택은 타이머가 발동한 순간 이미 처리됐고, 핸들 탭은 아무 동작도 하지 않습니다.
       cancelTouchGesture(g);
-      if (wasArmed) {
-        // 움직이지 않고 제자리에서 손가락을 떼면 선택 모드로 진입합니다.
-        swallowNextClickBriefly();
-        if (!selectionMode) {
-          setSelectedIds(new Set([g.node.id]));
-          setSelectionMode(true);
-        }
-        vibrate(15);
-        try {
-          window.getSelection()?.removeAllRanges();
-        } catch {
-          /* ignore */
-        }
-      }
     };
 
     const onCancel = (ev: TouchEvent) => {
@@ -979,8 +969,8 @@ export function FileExplorer({
     document.addEventListener('touchcancel', onCancel, { passive: false });
   };
 
-  /** 항목 본문 터치: 320ms 길게 누르면 드래그 대기(armed), 이어서 10px 이상 움직이면 드래그 이동.
-   *  제자리에서 떼면 선택 모드로 진입합니다. */
+  /** 항목 본문 터치: 320ms 길게 누르면 선택 모드로 진입하고 해당 항목을 체크합니다.
+   *  본문에서 드래그 이동은 시작하지 않습니다. (드래그는 ⋮⋮ 핸들 전용) */
   const handleNodeTouchStart = (e: React.TouchEvent, node: NasNode) => {
     if (e.touches.length !== 1) return;
     const el = e.target as HTMLElement | null;
@@ -1018,10 +1008,17 @@ export function FileExplorer({
     g.timer = window.setTimeout(() => {
       g.timer = null;
       if (touchGestureRef.current !== g) return;
-      // 아직 선택 모드로 들어가지 않고 '드래그 대기' 상태로 둡니다.
-      // 1회성 짧은 햅틱과 파란 링으로 '이제 끌면 이동'을 알립니다.
+      // 본문 롱프레스: 바로 선택 모드로 진입하고 이 항목을 체크합니다. (드래그 대기 상태 없음)
       g.armed = true;
-      setTouchArmedKey(node.id);
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        next.add(node.id);
+        return next;
+      });
+      setSelectionMode(true);
+      setKeyboardFocusId(node.id);
+      lastAnchorIdRef.current = node.id;
+      swallowNextClickBriefly();
       vibrate(15);
       try {
         window.getSelection()?.removeAllRanges();
@@ -1031,7 +1028,8 @@ export function FileExplorer({
     }, TOUCH_LONG_PRESS_MS);
   };
 
-  /** 드래그 핸들(⋮⋮) 터치: 기다림 없이(0ms) 즉시 드래그 이동을 시작합니다. */
+  /** ⋮⋮ 드래그 핸들 터치: 누른 채 10px 이상 끌면 드래그 이동을 시작합니다.
+   *  핸들을 그냥 탭하면 아무 일도 일어나지 않습니다. */
   const handleDragHandleTouchStart = (e: React.TouchEvent, node: NasNode) => {
     e.stopPropagation();
     if (e.touches.length !== 1) return;
@@ -1060,7 +1058,6 @@ export function FileExplorer({
     };
     touchGestureRef.current = g;
     attachTouchTracking(g);
-    startTouchDrag(g, t.clientX, t.clientY);
   };
 
   const handleDragHandleClick = (e: React.MouseEvent) => {
@@ -1370,8 +1367,9 @@ export function FileExplorer({
     if (
       longPressStartRef.current ||
       longPressTriggeredRef.current ||
-      (g && (g.armed || g.dragging))
+      g
     ) {
+      // 터치 롱프레스(선택) 중에는 안드로이드 기본 컨텍스트 메뉴가 끼어들지 않게 막습니다.
       e.preventDefault();
       return;
     }
@@ -2197,9 +2195,6 @@ export function FileExplorer({
                         {...(mode === 'drive' && node.type === 'folder'
                           ? { 'data-drop-target-key': node.id, 'data-drop-folder-id': node.id }
                           : {})}
-                        draggable={mode === 'drive' && canEdit && !touchUi}
-                        onDragStart={(e) => handleNodeDragStart(e, node)}
-                        onDragEnd={handleNodeDragEnd}
                         onDragOver={
                           node.type === 'folder'
                             ? (e) => handleDragOverTarget(e, node.id, node.id)
@@ -2223,16 +2218,12 @@ export function FileExplorer({
                         onContextMenu={(e) => openContextMenu(e, node)}
                         onClick={(e) => handleItemClick(e, node)}
                         style={
-                          touchArmedKey === node.id || draggingIds.includes(node.id)
-                            ? { touchAction: 'none' }
-                            : undefined
+                          draggingIds.includes(node.id) ? { touchAction: 'none' } : undefined
                         }
                         className={`transition-colors cursor-pointer ${
                           mode === 'drive' && canEdit ? 'nas-drag-item' : ''
                         } ${
-                          touchArmedKey === node.id
-                            ? 'outline outline-2 outline-offset-[-2px] outline-blue-300 bg-blue-50/50'
-                            : dragOverKey === node.id
+                          dragOverKey === node.id
                             ? 'bg-blue-50 ring-2 ring-inset ring-blue-500'
                             : isChecked
                               ? 'bg-blue-50/70'
@@ -2241,12 +2232,31 @@ export function FileExplorer({
                                 : keyboardFocusId === node.id
                                   ? 'bg-slate-100'
                                   : 'hover:bg-slate-50'
-                        } ${keyboardFocusId === node.id && dragOverKey !== node.id && touchArmedKey !== node.id ? 'outline outline-2 outline-offset-[-2px] outline-slate-300' : ''} ${
+                        } ${keyboardFocusId === node.id && dragOverKey !== node.id ? 'outline outline-2 outline-offset-[-2px] outline-slate-300' : ''} ${
                           draggingIds.includes(node.id) ? 'opacity-60' : ''
                         }`}
                       >
-                        <td className="py-2.5 pl-2.5 pr-1.5 sm:pl-4 sm:pr-2 min-w-0">
+                        <td className="py-2.5 pl-2 sm:pl-3 pr-1.5 sm:pr-2 min-w-0">
                           <div className="flex items-center gap-1.5 sm:gap-2.5 min-w-0">
+                            {mode === 'drive' && canEdit && (
+                              // 끌기 핸들(⋮⋮)은 모든 행의 맨 앞(왼쪽)에 둡니다. 드래그 이동은 이 핸들에서만 시작합니다.
+                              <button
+                                type="button"
+                                data-drag-handle={node.id}
+                                draggable={!touchUi}
+                                onDragStart={(e) => handleNodeDragStart(e, node)}
+                                onDragEnd={handleNodeDragEnd}
+                                aria-label={`${node.name} 끌어서 이동`}
+                                title="잡아서 폴더로 끌어 이동"
+                                onTouchStart={(e) => handleDragHandleTouchStart(e, node)}
+                                onClick={handleDragHandleClick}
+                                onContextMenu={(e) => e.preventDefault()}
+                                style={{ touchAction: 'none' }}
+                                className="nas-drag-handle -ml-1 inline-flex shrink-0 items-center justify-center p-1 sm:p-1.5 text-slate-400 hover:text-slate-900 rounded-md cursor-grab active:cursor-grabbing"
+                              >
+                                <GripVertical className="w-3.5 h-3.5" />
+                              </button>
+                            )}
                             {selectionMode ? (
                               // 선택 모드에서는 아이콘 자리에 체크박스를 두어 이름 칸 폭을 Dani지 않습니다.
                               <input
@@ -2335,21 +2345,6 @@ export function FileExplorer({
                         >
                           {selectionMode ? null : (
                           <div className="inline-flex items-center gap-0.5 sm:gap-1 justify-end align-middle">
-                            {mode === 'drive' && canEdit && (
-                              <button
-                                type="button"
-                                data-drag-handle={node.id}
-                                aria-label={`${node.name} 끌어서 이동`}
-                                title="잡아서 폴더로 끌어 이동"
-                                onTouchStart={(e) => handleDragHandleTouchStart(e, node)}
-                                onClick={handleDragHandleClick}
-                                onContextMenu={(e) => e.preventDefault()}
-                                style={{ touchAction: 'none' }}
-                                className="nas-drag-handle inline-flex items-center justify-center p-1 sm:p-1.5 text-slate-400 hover:text-slate-900 rounded-md cursor-grab active:cursor-grabbing"
-                              >
-                                <GripVertical className="w-3.5 h-3.5" />
-                              </button>
-                            )}
                             {mode !== 'trash' ? (
                               <>
                                 {canEdit && (
@@ -2498,9 +2493,6 @@ export function FileExplorer({
                   {...(mode === 'drive' && node.type === 'folder'
                     ? { 'data-drop-target-key': node.id, 'data-drop-folder-id': node.id }
                     : {})}
-                  draggable={mode === 'drive' && canEdit && !touchUi}
-                  onDragStart={(e) => handleNodeDragStart(e, node)}
-                  onDragEnd={handleNodeDragEnd}
                   onDragOver={
                     node.type === 'folder'
                       ? (e) => handleDragOverTarget(e, node.id, node.id)
@@ -2524,16 +2516,12 @@ export function FileExplorer({
                   onContextMenu={(e) => openContextMenu(e, node)}
                   onClick={(e) => handleItemClick(e, node)}
                   style={
-                    touchArmedKey === node.id || draggingIds.includes(node.id)
-                      ? { touchAction: 'none' }
-                      : undefined
+                    draggingIds.includes(node.id) ? { touchAction: 'none' } : undefined
                   }
                   className={`p-4 bg-white rounded-xl border transition-colors cursor-pointer flex flex-col justify-between gap-3 ${
                     mode === 'drive' && canEdit ? 'nas-drag-item' : ''
                   } ${
-                    touchArmedKey === node.id
-                      ? 'border-blue-400 ring-2 ring-blue-300 bg-blue-50/50'
-                      : dragOverKey === node.id
+                    dragOverKey === node.id
                       ? 'border-blue-500 ring-2 ring-blue-500 bg-blue-50'
                       : isChecked
                         ? 'border-blue-500 ring-1 ring-blue-500/20 bg-blue-50/40'
@@ -2544,72 +2532,93 @@ export function FileExplorer({
                             : 'border-slate-200 hover:border-slate-300'
                   } ${draggingIds.includes(node.id) ? 'opacity-60' : ''}`}
                 >
-                  <div className="flex items-start justify-between gap-2">
-                    {selectionMode && (
-                      <input
-                        type="checkbox"
-                        checked={isChecked}
-                        onClick={(e) => e.stopPropagation()}
-                        onChange={() => {
-                          toggleSelected(node.id);
-                          lastAnchorIdRef.current = node.id;
-                        }}
-                        aria-label={`${node.name} 선택`}
-                        className="mt-0.5 h-4 w-4 shrink-0 rounded border-slate-300 accent-blue-600 cursor-pointer"
-                      />
+                  <div className="flex items-start gap-1.5">
+                    {mode === 'drive' && canEdit && (
+                      // 끌기 핸들(⋮⋮)은 카드 맨 앞(왼쪽 위)에 둡니다. 드래그 이동은 이 핸들에서만 시작합니다.
+                      <button
+                        type="button"
+                        data-drag-handle={node.id}
+                        draggable={!touchUi}
+                        onDragStart={(e) => handleNodeDragStart(e, node)}
+                        onDragEnd={handleNodeDragEnd}
+                        aria-label={`${node.name} 끌어서 이동`}
+                        title="잡아서 폴더로 끌어 이동"
+                        onTouchStart={(e) => handleDragHandleTouchStart(e, node)}
+                        onClick={handleDragHandleClick}
+                        onContextMenu={(e) => e.preventDefault()}
+                        style={{ touchAction: 'none' }}
+                        className="nas-drag-handle -ml-1 inline-flex shrink-0 items-center justify-center p-1 sm:p-1.5 text-slate-400 hover:text-slate-900 rounded-md cursor-grab active:cursor-grabbing"
+                      >
+                        <GripVertical className="w-3.5 h-3.5" />
+                      </button>
                     )}
-                    {isImageThumbnailNode(node) ? (
-                      <div className="relative w-full">
-                        <NodeThumbnail
-                          workspaceId={workspaceId}
-                          node={node}
-                          githubConfig={githubConfig}
-                          variant="grid"
+                    <div className="flex items-start justify-between gap-2 min-w-0 flex-1">
+                      {selectionMode && (
+                        <input
+                          type="checkbox"
+                          checked={isChecked}
+                          onClick={(e) => e.stopPropagation()}
+                          onChange={() => {
+                            toggleSelected(node.id);
+                            lastAnchorIdRef.current = node.id;
+                          }}
+                          aria-label={`${node.name} 선택`}
+                          className="mt-0.5 h-4 w-4 shrink-0 rounded border-slate-300 accent-blue-600 cursor-pointer"
                         />
-                        {mode !== 'trash' && canEdit && !selectionMode && (
-                          <button
-                            type="button"
-                            data-action="star"
-                            aria-label={node.isStarred ? `${node.name} 즐겨찾기 해제` : `${node.name} 즐겨찾기`}
-                            aria-pressed={node.isStarred}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onToggleStar(node);
-                            }}
-                            className="absolute top-1.5 right-1.5 p-1 bg-white/90 border border-slate-200 text-slate-500 hover:text-amber-500 rounded-md shadow-xs"
-                          >
-                            <Star
-                              className={`w-3.5 h-3.5 ${
-                                node.isStarred ? 'fill-amber-400 text-amber-500' : ''
-                              }`}
-                            />
-                          </button>
-                        )}
-                      </div>
-                    ) : (
-                      <>
-                        <NodeIcon node={node} className="w-5 h-5 shrink-0 mt-0.5" />
-                        {mode !== 'trash' && canEdit && !selectionMode && (
-                          <button
-                            type="button"
-                            data-action="star"
-                            aria-label={node.isStarred ? `${node.name} 즐겨찾기 해제` : `${node.name} 즐겨찾기`}
-                            aria-pressed={node.isStarred}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onToggleStar(node);
-                            }}
-                            className="p-1 text-slate-400 hover:text-amber-500 rounded"
-                          >
-                            <Star
-                              className={`w-3.5 h-3.5 ${
-                                node.isStarred ? 'fill-amber-400 text-amber-500' : ''
-                              }`}
-                            />
-                          </button>
-                        )}
-                      </>
-                    )}
+                      )}
+                      {isImageThumbnailNode(node) ? (
+                        <div className="relative w-full min-w-0">
+                          <NodeThumbnail
+                            workspaceId={workspaceId}
+                            node={node}
+                            githubConfig={githubConfig}
+                            variant="grid"
+                          />
+                          {mode !== 'trash' && canEdit && !selectionMode && (
+                            <button
+                              type="button"
+                              data-action="star"
+                              aria-label={node.isStarred ? `${node.name} 즐겨찾기 해제` : `${node.name} 즐겨찾기`}
+                              aria-pressed={node.isStarred}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onToggleStar(node);
+                              }}
+                              className="absolute top-1.5 right-1.5 p-1 bg-white/90 border border-slate-200 text-slate-500 hover:text-amber-500 rounded-md shadow-xs"
+                            >
+                              <Star
+                                className={`w-3.5 h-3.5 ${
+                                  node.isStarred ? 'fill-amber-400 text-amber-500' : ''
+                                }`}
+                              />
+                            </button>
+                          )}
+                        </div>
+                      ) : (
+                        <>
+                          <NodeIcon node={node} className="w-5 h-5 shrink-0 mt-0.5" />
+                          {mode !== 'trash' && canEdit && !selectionMode && (
+                            <button
+                              type="button"
+                              data-action="star"
+                              aria-label={node.isStarred ? `${node.name} 즐겨찾기 해제` : `${node.name} 즐겨찾기`}
+                              aria-pressed={node.isStarred}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onToggleStar(node);
+                              }}
+                              className="p-1 text-slate-400 hover:text-amber-500 rounded"
+                            >
+                              <Star
+                                className={`w-3.5 h-3.5 ${
+                                  node.isStarred ? 'fill-amber-400 text-amber-500' : ''
+                                }`}
+                              />
+                            </button>
+                          )}
+                        </>
+                      )}
+                    </div>
                   </div>
                   <div className="min-w-0">
                     <p className="text-sm font-medium text-slate-900 truncate" title={node.name}>
@@ -2637,21 +2646,6 @@ export function FileExplorer({
                   </div>
                   {!selectionMode && (
                     <div className="-mx-0.5 flex items-center justify-end gap-0.5 sm:mx-0 sm:gap-1">
-                      {mode === 'drive' && canEdit && (
-                        <button
-                          type="button"
-                          data-drag-handle={node.id}
-                          aria-label={`${node.name} 끌어서 이동`}
-                          title="잡아서 폴더로 끌어 이동"
-                          onTouchStart={(e) => handleDragHandleTouchStart(e, node)}
-                          onClick={handleDragHandleClick}
-                          onContextMenu={(e) => e.preventDefault()}
-                          style={{ touchAction: 'none' }}
-                          className="nas-drag-handle inline-flex items-center justify-center p-1 sm:p-1.5 text-slate-400 hover:text-slate-900 rounded-md cursor-grab active:cursor-grabbing"
-                        >
-                          <GripVertical className="w-3.5 h-3.5" />
-                        </button>
-                      )}
                       {mode !== 'trash' ? (
                         <>
                           {canEdit && (
@@ -2789,17 +2783,6 @@ export function FileExplorer({
           className="z-[80] pointer-events-none select-none max-w-[240px] px-2.5 py-1.5 rounded-full bg-slate-900/90 text-white text-xs font-medium shadow-lg whitespace-nowrap truncate"
         >
           {touchDrag.label}
-        </div>
-      )}
-
-      {/* 본문 롱프레스로 드래그 대기(armed) 상태일 때의 안내 */}
-      {touchArmedKey && !touchDrag && (
-        <div
-          data-touch-armed-hint=""
-          aria-hidden="true"
-          className="fixed left-1/2 bottom-5 -translate-x-1/2 z-[85] pointer-events-none select-none px-3 py-1.5 rounded-full bg-blue-600 text-white text-[11px] font-semibold shadow-lg whitespace-nowrap"
-        >
-          ✋ 이제 끌어서 폴더로 이동 · 그냥 떼면 선택
         </div>
       )}
 
