@@ -1,5 +1,10 @@
 import type { GitHubStorageConfig, NasNode } from '../types/nas';
 import { auth } from './firebase';
+import {
+  readResponseBlobWithProgress,
+  throwIfAborted,
+  type DownloadTransferOptions,
+} from './downloadTransfer';
 
 /**
  * Cloudflare R2 무료 저장소(10GB) 클라이언트
@@ -168,9 +173,12 @@ export async function presignR2(
   workerUrl: string,
   method: 'PUT' | 'GET' | 'HEAD' | 'DELETE',
   key: string,
-  expiresIn = 3600
+  expiresIn = 3600,
+  signal?: AbortSignal
 ): Promise<string> {
+  throwIfAborted(signal);
   const token = await requireIdToken();
+  throwIfAborted(signal);
   const base = (workerUrl || DEFAULT_R2_WORKER_URL).trim().replace(/\/+$/, '');
   const res = await fetch(`${base}/presign`, {
     method: 'POST',
@@ -179,6 +187,7 @@ export async function presignR2(
       'Content-Type': 'application/json',
     },
     body: JSON.stringify({ method, key, expiresIn }),
+    signal,
   });
   const data = await res.json().catch(() => null);
   if (!res.ok || !data || data.ok !== true || typeof data.url !== 'string') {
@@ -217,18 +226,21 @@ export async function uploadFileToR2(
 export async function downloadFileFromR2(
   config: GitHubStorageConfig | null | undefined,
   path: string,
-  mimeType: string
+  mimeType: string,
+  options?: DownloadTransferOptions
 ): Promise<Blob> {
+  const signal = options?.signal;
+  throwIfAborted(signal);
   const parsed = parseR2Path(path);
   if (!parsed) throw new Error('R2 객체 경로를 해석할 수 없습니다.');
   const view = readR2Config(config);
-  const url = await presignR2(view.workerUrl, 'GET', parsed.key, 900);
-  const res = await fetch(url, { method: 'GET' });
+  const url = await presignR2(view.workerUrl, 'GET', parsed.key, 900, signal);
+  throwIfAborted(signal);
+  const res = await fetch(url, { method: 'GET', signal });
   if (!res.ok) {
     throw new Error(`R2 다운로드 실패 (HTTP ${res.status}). 잠시 후 다시 시도해 주세요.`);
   }
-  const blob = await res.blob();
-  return mimeType ? new Blob([blob], { type: mimeType }) : blob;
+  return readResponseBlobWithProgress(res, mimeType, options);
 }
 
 export async function deleteFileFromR2(

@@ -1,6 +1,7 @@
 import JSZip from 'jszip';
 import type { GitHubStorageConfig, NasNode } from '../types/nas';
 import { fetchNasNodeBlob } from './nasService';
+import { createAbortError, isAbortError, throwIfAborted } from './downloadTransfer';
 
 /**
  * 폴더 통째로 / 여러 항목 선택해서 ZIP 하나로 내려받기.
@@ -42,6 +43,8 @@ export interface ZipDownloadOptions {
   allNodes: NasNode[];
   /** 내려받을 ZIP 파일 이름 (예: `공용 문서함.zip`) */
   zipFileName: string;
+  /** 다운로드 취소용 AbortSignal — 파일 수집·ZIP 생성 단계에서 확인해 즉시 중단합니다. */
+  signal?: AbortSignal;
   onProgress?: (state: ZipProgressState) => void;
 }
 
@@ -201,7 +204,8 @@ export function triggerFileDownload(blob: Blob, fileName: string): void {
  * (진행률은 onProgress로 알려 줍니다)
  */
 export async function downloadNodesAsZip(options: ZipDownloadOptions): Promise<ZipDownloadResult> {
-  const { workspaceId, githubConfig, roots, allNodes, zipFileName, onProgress } = options;
+  const { workspaceId, githubConfig, roots, allNodes, zipFileName, onProgress, signal } = options;
+  throwIfAborted(signal);
   const entries = collectZipEntries(roots, allNodes);
   const failures: string[] = [];
   const totalFiles = entries.length;
@@ -229,6 +233,7 @@ export async function downloadNodesAsZip(options: ZipDownloadOptions): Promise<Z
   let totalBytes = 0;
 
   for (let i = 0; i < entries.length; i += 1) {
+    throwIfAborted(signal);
     const entry = entries[i];
     report({
       phase: 'fetching',
@@ -242,17 +247,23 @@ export async function downloadNodesAsZip(options: ZipDownloadOptions): Promise<Z
         // 원본 파일이 아니라 외부 주소만 있으므로 바로가기(.url) 파일로 담습니다.
         zip.file(entry.path, externalLinkFileBody(entry.node.externalUrl), { compression: 'DEFLATE' });
       } else {
-        const blob = await fetchNasNodeBlob(workspaceId, entry.node, githubConfig);
+        const blob = await fetchNasNodeBlob(workspaceId, entry.node, githubConfig, { signal });
+        throwIfAborted(signal);
         zip.file(entry.path, blob, { compression: compressionFor(entry.path) });
         totalBytes += blob.size;
       }
       fileCount += 1;
     } catch (err) {
+      // 취소는 실패 목록에 삼키지 않고 전체 ZIP 다운로드를 즉시 중단합니다.
+      if (isAbortError(err) || signal?.aborted) {
+        throw isAbortError(err) ? err : createAbortError();
+      }
       const message = err instanceof Error ? err.message : String(err);
       failures.push(`${entry.path} — ${message}`);
     }
   }
 
+  throwIfAborted(signal);
   report({
     phase: 'zipping',
     fetchedFiles: totalFiles,
@@ -261,6 +272,7 @@ export async function downloadNodesAsZip(options: ZipDownloadOptions): Promise<Z
     failures,
   });
 
+  throwIfAborted(signal);
   const blob = await zip.generateAsync(
     { type: 'blob', compression: 'DEFLATE', compressionOptions: { level: 6 } },
     (meta) => {
@@ -273,6 +285,7 @@ export async function downloadNodesAsZip(options: ZipDownloadOptions): Promise<Z
       });
     }
   );
+  throwIfAborted(signal);
 
   report({
     phase: 'done',

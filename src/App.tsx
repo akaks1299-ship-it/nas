@@ -68,6 +68,7 @@ import {
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { InstallAppButton } from './components/InstallAppButton';
 import { DownloadProgressOverlay, type DownloadJobState } from './components/DownloadProgressOverlay';
+import { MultiDownloadChoiceModal } from './components/MultiDownloadChoiceModal';
 import { FileExplorer } from './components/FileExplorer';
 import { FileInspectorDrawer } from './components/FileInspectorDrawer';
 import { LoginView } from './components/LoginView';
@@ -81,6 +82,27 @@ import { UploadProgressOverlay } from './components/UploadProgressOverlay';
 import { buildFolderStats } from './lib/folderSize';
 import { isTrashExpired } from './lib/trashRetention';
 import { downloadNodesAsZip, pickOutermost, safeZipSegment, todayStamp } from './lib/zipDownload';
+import { createAbortError, isAbortError } from './lib/downloadTransfer';
+
+/** 취소 가능한 짧은 대기 (여러 파일을 순서대로 저장할 때 파일 사이 간격용) */
+function waitWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(createAbortError());
+      return;
+    }
+    let timer = 0;
+    const onAbort = () => {
+      window.clearTimeout(timer);
+      reject(createAbortError());
+    };
+    timer = window.setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
 
 // 검침앱(GUNCHIM)으로 이동하는 링크 (같은 탭 이동)
 const GUNCHIM_URL = 'https://akaks1299-ship-it.github.io/GUNCHIM/';
@@ -125,8 +147,12 @@ function NasWorkspaceApp() {
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [uploadTasks, setUploadTasks] = useState<UploadTask[]>([]);
-  // 폴더 통째로 / 선택 항목 ZIP 다운로드 진행 상황
+  // 폴더 통째로 / 선택 항목 ZIP 다운로드 · 파일 하나/여러 파일 다운로드 진행 상황
   const [downloadJob, setDownloadJob] = useState<DownloadJobState | null>(null);
+  // 파일만 2개 이상 선택했을 때 「하나씩 바로 받기 / ZIP으로 묶어 받기」 선택을 기다리는 대상
+  const [multiDownloadChoice, setMultiDownloadChoice] = useState<NasNode[] | null>(null);
+  // 진행 중인 다운로드 요청을 취소하기 위한 AbortController (단일 · 여러 파일 · ZIP 공통)
+  const downloadAbortRef = useRef<AbortController | null>(null);
   const [toast, setToast] = useState<ToastState | null>(null);
   // OneDrive 실제 드라이브 잔여 용량(참고 표시) — NAS 저장 상한(100GB)과 별개
   const [oneDriveQuota, setOneDriveQuota] = useState<OneDriveQuota | null>(null);
@@ -613,10 +639,19 @@ function NasWorkspaceApp() {
     }
   };
 
+  /** 진행 중인 다운로드(단일 파일 · 여러 파일 · ZIP)를 취소합니다. */
+  const handleCancelDownload = () => {
+    downloadAbortRef.current?.abort();
+  };
+
   /** 폴더 통째로 / 선택 항목을 ZIP 하나로 묶어 내려받습니다. */
   const runZipDownload = async (roots: NasNode[], zipFileName: string) => {
     if (!activeWorkspaceId || roots.length === 0) return;
     const safeName = zipFileName.endsWith('.zip') ? zipFileName : `${zipFileName}.zip`;
+    // 이전 다운로드가 남아 있으면 먼저 취소하고 새 요청을 시작합니다.
+    downloadAbortRef.current?.abort();
+    const controller = new AbortController();
+    downloadAbortRef.current = controller;
     setDownloadJob({
       title: safeName,
       phase: 'preparing',
@@ -625,6 +660,7 @@ function NasWorkspaceApp() {
       currentName: '',
       percent: 0,
       failures: [],
+      mode: 'zip',
     });
 
     let lastPaint = 0;
@@ -635,6 +671,7 @@ function NasWorkspaceApp() {
         roots,
         allNodes: nodes,
         zipFileName: safeName,
+        signal: controller.signal,
         onProgress: (state) => {
           const now = Date.now();
           if (state.phase !== 'done' && now - lastPaint < 120) return;
@@ -659,13 +696,172 @@ function NasWorkspaceApp() {
         showToast(`ZIP에 담지 못한 파일이 ${result.failures.length}개 있습니다.`, 'error');
       }
     } catch (err) {
+      if (controller.signal.aborted || isAbortError(err)) {
+        setDownloadJob(null);
+        showToast('다운로드를 취소했습니다.');
+        return;
+      }
       const message = err instanceof Error ? err.message : 'ZIP 다운로드 실패';
       setDownloadJob((prev) => (prev ? { ...prev, error: message } : prev));
       showToast(message, 'error');
+    } finally {
+      if (downloadAbortRef.current === controller) downloadAbortRef.current = null;
     }
   };
 
-  /** 여러 개 선택 후 다운로드: 파일 1개만 선택하면 바로, 그 외에는 ZIP 하나로 묶습니다. */
+  /** 여러 파일을 압축 없이 파일별로 순서대로 바로 저장합니다. (「하나씩 바로 받기」) */
+  const runMultiFileDownload = async (targets: NasNode[]) => {
+    if (!activeWorkspaceId || targets.length === 0) return;
+    const files = targets.filter((node) => node.type === 'file');
+    if (files.length === 0) return;
+    const totalFiles = files.length;
+
+    downloadAbortRef.current?.abort();
+    const controller = new AbortController();
+    downloadAbortRef.current = controller;
+    const { signal } = controller;
+
+    setDownloadJob({
+      title: `선택한 파일 ${totalFiles}개 · 하나씩 바로 받기`,
+      phase: 'preparing',
+      totalFiles,
+      fetchedFiles: 0,
+      currentName: files[0]?.name ?? '',
+      percent: 0,
+      failures: [],
+      mode: 'multi',
+      fileCount: 0,
+      loadedBytes: 0,
+      totalBytes: Math.max(0, Number(files[0]?.size) || 0),
+    });
+
+    const failures: string[] = [];
+    let savedCount = 0;
+    let lastPaint = 0;
+
+    const triggerSave = (blob: Blob, name: string) => {
+      const objectUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = objectUrl;
+      a.download = name;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      window.setTimeout(() => URL.revokeObjectURL(objectUrl), 15000);
+    };
+
+    try {
+      for (let i = 0; i < files.length; i += 1) {
+        if (signal.aborted) throw createAbortError();
+        const node = files[i];
+        setDownloadJob((prev) =>
+          prev
+            ? {
+                ...prev,
+                phase: 'fetching',
+                fetchedFiles: i,
+                currentName: node.name,
+                loadedBytes: 0,
+                totalBytes: Math.max(0, Number(node.size) || 0),
+                percent: Math.round((i / totalFiles) * 100),
+                failures: [...failures],
+              }
+            : prev
+        );
+        lastPaint = 0;
+
+        try {
+          if (node.storageProvider === 'external_link') {
+            throw new Error('외부 링크 항목은 하나씩 바로 받기를 지원하지 않습니다. ZIP으로 묶어 받으면 .url 파일로 저장됩니다.');
+          }
+          const { blob, objectUrl } = await fetchFileContent(activeWorkspaceId, node, githubConfig, {
+            signal,
+            onProgress: (loaded, total) => {
+              const now = Date.now();
+              if (now - lastPaint < 100) return;
+              lastPaint = now;
+              setDownloadJob((prev) => {
+                if (!prev) return prev;
+                const currentTotal = total > 0 ? total : Math.max(0, Number(node.size) || 0);
+                return {
+                  ...prev,
+                  phase: 'fetching',
+                  loadedBytes: loaded,
+                  totalBytes: currentTotal,
+                  percent: Math.min(
+                    99,
+                    Math.round(((i + (currentTotal > 0 ? Math.min(1, loaded / currentTotal) : 0)) / totalFiles) * 100)
+                  ),
+                };
+              });
+            },
+          });
+          if (signal.aborted) {
+            URL.revokeObjectURL(objectUrl);
+            throw createAbortError();
+          }
+
+          // 받은 Blob을 브라우저 다운로드로 즉시 저장합니다. (fetchFileContent의 objectUrl은 미리보기용이므로 따로 정리)
+          URL.revokeObjectURL(objectUrl);
+          triggerSave(blob, node.name);
+          savedCount += 1;
+        } catch (err) {
+          if (signal.aborted || isAbortError(err)) throw createAbortError();
+          const message = err instanceof Error ? err.message : String(err);
+          failures.push(`${node.name} — ${message}`);
+        }
+
+        if (signal.aborted) throw createAbortError();
+        setDownloadJob((prev) =>
+          prev
+            ? {
+                ...prev,
+                fetchedFiles: i + 1,
+                fileCount: savedCount,
+                percent: Math.min(99, Math.round(((i + 1) / totalFiles) * 100)),
+                failures: [...failures],
+              }
+            : prev
+        );
+
+        // 브라우저가 연속 저장을 누락하지 않도록 파일 사이에 짧은 간격을 둡니다.
+        if (i < files.length - 1) {
+          await waitWithSignal(250, signal);
+        }
+      }
+
+      if (signal.aborted) throw createAbortError();
+      setDownloadJob((prev) =>
+        prev
+          ? {
+              ...prev,
+              phase: 'done',
+              percent: 100,
+              fetchedFiles: totalFiles,
+              currentName: '',
+              fileCount: savedCount,
+              failures: [...failures],
+            }
+          : prev
+      );
+      if (failures.length > 0) {
+        showToast(`저장하지 못한 파일이 ${failures.length}개 있습니다.`, 'error');
+      }
+    } catch (err) {
+      if (signal.aborted || isAbortError(err)) {
+        setDownloadJob(null);
+        showToast('다운로드를 취소했습니다.');
+        return;
+      }
+      const message = err instanceof Error ? err.message : '다운로드 실패';
+      setDownloadJob((prev) => (prev ? { ...prev, error: message } : prev));
+      showToast(message, 'error');
+    } finally {
+      if (downloadAbortRef.current === controller) downloadAbortRef.current = null;
+    }
+  };
+
+  /** 여러 개 선택 후 다운로드: 파일 1개면 바로, 파일 2개 이상은 받는 방식을 물어보고, 폴더가 섞이면 바로 ZIP으로 묶습니다. */
   const handleDownloadSelection = (targets: NasNode[]) => {
     if (targets.length === 0) return;
     if (targets.length === 1 && targets[0].type === 'file') {
@@ -676,6 +872,12 @@ function NasWorkspaceApp() {
       void runZipDownload(targets, `${safeZipSegment(targets[0].name)}.zip`);
       return;
     }
+    // 파일만 2개 이상이면 「하나씩 바로 받기 / ZIP으로 묶어 받기」를 고르게 합니다.
+    if (targets.every((node) => node.type === 'file')) {
+      setMultiDownloadChoice(targets);
+      return;
+    }
+    // 폴더가 1개라도 섞여 있으면 폴더째 개별 저장이 안 되므로 바로 ZIP으로 묶습니다.
     void runZipDownload(targets, `경남회관-NAS-선택파일-${todayStamp()}.zip`);
   };
 
@@ -787,18 +989,88 @@ function NasWorkspaceApp() {
       return;
     }
 
+    // 단일 파일도 진행 창(DownloadProgressOverlay)을 띄우고 진행률·취소를 지원합니다.
+    downloadAbortRef.current?.abort();
+    const controller = new AbortController();
+    downloadAbortRef.current = controller;
+    const { signal } = controller;
+    const expectedTotal = Math.max(0, Number(node.size) || 0);
+    setDownloadJob({
+      title: node.name,
+      phase: 'preparing',
+      totalFiles: 1,
+      fetchedFiles: 0,
+      currentName: node.name,
+      percent: 0,
+      failures: [],
+      mode: 'single',
+      loadedBytes: 0,
+      totalBytes: expectedTotal,
+    });
+
+    let lastPaint = 0;
     try {
-      showToast(`'${node.name}' 다운로드 준비 중...`);
-      const { objectUrl } = await fetchFileContent(activeWorkspaceId, node, githubConfig);
+      const { blob, objectUrl } = await fetchFileContent(activeWorkspaceId, node, githubConfig, {
+        signal,
+        onProgress: (loaded, total) => {
+          const now = Date.now();
+          const effectiveTotal = total > 0 ? total : expectedTotal;
+          const isFinal = effectiveTotal > 0 && loaded >= effectiveTotal;
+          if (!isFinal && now - lastPaint < 100) return;
+          lastPaint = now;
+          setDownloadJob((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  phase: 'fetching',
+                  loadedBytes: loaded,
+                  totalBytes: effectiveTotal,
+                  percent:
+                    effectiveTotal > 0
+                      ? Math.min(99, Math.round((loaded / effectiveTotal) * 100))
+                      : prev.percent,
+                }
+              : prev
+          );
+        },
+      });
+      if (signal.aborted) {
+        URL.revokeObjectURL(objectUrl);
+        throw createAbortError();
+      }
+
       const a = document.createElement('a');
       a.href = objectUrl;
       a.download = node.name;
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
-      window.setTimeout(() => URL.revokeObjectURL(objectUrl), 10000);
+      window.setTimeout(() => URL.revokeObjectURL(objectUrl), 15000);
+
+      setDownloadJob((prev) =>
+        prev
+          ? {
+              ...prev,
+              phase: 'done',
+              percent: 100,
+              fetchedFiles: 1,
+              currentName: '',
+              loadedBytes: blob.size,
+              totalBytes: prev.totalBytes && prev.totalBytes > 0 ? prev.totalBytes : blob.size,
+            }
+          : prev
+      );
     } catch (err) {
-      showToast(err instanceof Error ? err.message : '다운로드 실패', 'error');
+      if (signal.aborted || isAbortError(err)) {
+        setDownloadJob(null);
+        showToast('다운로드를 취소했습니다.');
+        return;
+      }
+      const message = err instanceof Error ? err.message : '다운로드 실패';
+      setDownloadJob((prev) => (prev ? { ...prev, error: message } : prev));
+      showToast(message, 'error');
+    } finally {
+      if (downloadAbortRef.current === controller) downloadAbortRef.current = null;
     }
   };
 
@@ -1110,9 +1382,31 @@ function NasWorkspaceApp() {
         />
       )}
 
-      {/* ZIP 다운로드 진행 화면 (폴더 통째로 · 여러 개 선택) */}
+      {/* 파일 2개 이상 선택 시 다운로드 방식 선택 창 (하나씩 바로 받기 / ZIP으로 묶어 받기) */}
+      {multiDownloadChoice && (
+        <MultiDownloadChoiceModal
+          targets={multiDownloadChoice}
+          onDownloadIndividually={() => {
+            const targets = multiDownloadChoice;
+            setMultiDownloadChoice(null);
+            void runMultiFileDownload(targets);
+          }}
+          onDownloadZip={() => {
+            const targets = multiDownloadChoice;
+            setMultiDownloadChoice(null);
+            void runZipDownload(targets, `경남회관-NAS-선택파일-${todayStamp()}.zip`);
+          }}
+          onClose={() => setMultiDownloadChoice(null)}
+        />
+      )}
+
+      {/* 다운로드 진행 화면 (단일 파일 · 여러 파일 순차 · 폴더/선택 항목 ZIP) */}
       {downloadJob && (
-        <DownloadProgressOverlay job={downloadJob} onClose={() => setDownloadJob(null)} />
+        <DownloadProgressOverlay
+          job={downloadJob}
+          onClose={() => setDownloadJob(null)}
+          onCancel={handleCancelDownload}
+        />
       )}
 
       {/* Toast Notification */}

@@ -62,6 +62,10 @@ import {
   truncate,
 } from './validation';
 import { isTrashExpired } from './trashRetention';
+import {
+  throwIfAborted,
+  type DownloadTransferOptions,
+} from './downloadTransfer';
 
 function safeDisplayName(user: User): string {
   // firestore.rules의 displayName 검증(size >= 1)을 항상 통과하도록 공백만 있는 이름도 기본값으로 대체합니다.
@@ -983,9 +987,10 @@ export async function emptyTrash(
 export async function fetchFileContent(
   workspaceId: string,
   node: NasNode,
-  githubConfig: GitHubStorageConfig | null
+  githubConfig: GitHubStorageConfig | null,
+  options?: DownloadTransferOptions
 ): Promise<{ blob: Blob; objectUrl: string; textPreview: string | null }> {
-  const blob = await fetchNasNodeBlob(workspaceId, node, githubConfig);
+  const blob = await fetchNasNodeBlob(workspaceId, node, githubConfig, options);
 
   const objectUrl = URL.createObjectURL(blob);
   let textPreview: string | null = null;
@@ -1002,22 +1007,30 @@ export async function fetchFileContent(
 export async function fetchNasNodeBlob(
   workspaceId: string,
   node: NasNode,
-  githubConfig: GitHubStorageConfig | null
+  githubConfig: GitHubStorageConfig | null,
+  options?: DownloadTransferOptions
 ): Promise<Blob> {
+  const signal = options?.signal;
+  throwIfAborted(signal);
   let blob: Blob;
 
   if (node.storageProvider === 'github' && (node.githubPath || '').startsWith('onedrive://')) {
     // OneDrive·GitHub·R2 어느 엔진이 연결돼 있든 OneDrive 파일은 기본 Worker로 계속 열립니다.
-    blob = await downloadFileFromOneDrive(githubConfig, node.githubPath, node.mimeType);
+    blob = await downloadFileFromOneDrive(githubConfig, node.githubPath, node.mimeType, options);
   } else if (node.storageProvider === 'github' && (node.githubPath || '').startsWith('r2://')) {
     // R2 호환: 저장 엔진을 OneDrive로 바꾼 뒤에도 DEFAULT_R2_WORKER_URL을 통해 기존 r2:// 파일을
     // 계속 다운로드·미리보기·삭제할 수 있도록 R2 설정이 없으면 기본 Worker를 사용합니다.
-    blob = await downloadFileFromR2(isR2StorageConfig(githubConfig) ? githubConfig : null, node.githubPath, node.mimeType);
+    blob = await downloadFileFromR2(
+      isR2StorageConfig(githubConfig) ? githubConfig : null,
+      node.githubPath,
+      node.mimeType,
+      options
+    );
   } else if (node.storageProvider === 'github') {
     if (!githubConfig) {
       throw new Error('GitHub 저장소 연결 정보가 없습니다. 관리자에게 저장소 연동을 요청해 주세요.');
     }
-    blob = await downloadFileFromGitHub(githubConfig, node.githubPath, node.githubSha, node.mimeType);
+    blob = await downloadFileFromGitHub(githubConfig, node.githubPath, node.githubSha, node.mimeType, options);
   } else if (node.storageProvider === 'firebase_inline') {
     const path = `workspaces/${workspaceId}/blobs/${node.id}`;
     let snap;
@@ -1026,15 +1039,19 @@ export async function fetchNasNodeBlob(
     } catch (error) {
       handleFirestoreError(error, OperationType.GET, path);
     }
+    throwIfAborted(signal);
     if (!snap.exists()) {
       throw new Error('저장된 파일 본문을 찾을 수 없습니다.');
     }
     const data = snap.data();
     blob = base64ToBlob(String(data.contentBase64 || ''), node.mimeType);
+    throwIfAborted(signal);
+    options?.onProgress?.(blob.size, blob.size);
   } else {
     throw new Error('외부 링크 항목은 새 탭에서 직접 열어주세요.');
   }
 
+  throwIfAborted(signal);
   return blob;
 }
 

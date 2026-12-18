@@ -1,5 +1,10 @@
 import type { GitHubStorageConfig } from '../types/nas';
 import { SCHEMA_LIMITS } from './validation';
+import {
+  readResponseBlobWithProgress,
+  throwIfAborted,
+  type DownloadTransferOptions,
+} from './downloadTransfer';
 
 const GITHUB_API_BASE = 'https://api.github.com';
 
@@ -211,45 +216,34 @@ export async function downloadFileFromGitHub(
   config: Pick<GitHubStorageConfig, 'owner' | 'repo' | 'branch' | 'accessToken'>,
   githubPath: string,
   githubSha: string,
-  mimeType: string
+  mimeType: string,
+  options?: DownloadTransferOptions
 ): Promise<Blob> {
-  // First fetch contents JSON (works for files <= 1MB directly, and returns sha for larger files)
+  const signal = options?.signal;
+  throwIfAborted(signal);
+  // raw 미디어 타입으로 받으면 base64 JSON 대신 실제 파일 바이트를 그대로 스트리밍할 수 있습니다.
+  // (Contents API는 1MB 이하, Git Blobs API는 최대 100MB까지 raw 응답을 지원합니다)
+  const rawHeaders = authHeaders(config.accessToken, 'application/vnd.github.raw+json');
   const contentUrl = `${GITHUB_API_BASE}/repos/${encodeURIComponent(config.owner)}/${encodeURIComponent(config.repo)}/contents/${encodeGitHubPath(githubPath)}?ref=${encodeURIComponent(config.branch)}`;
 
   const res = await fetch(contentUrl, {
-    headers: authHeaders(config.accessToken),
+    headers: rawHeaders,
+    signal,
   });
 
   if (res.ok) {
-    const json = await res.json();
-    if (json && typeof json.content === 'string' && json.content.length > 0) {
-      return base64ToBlob(json.content, mimeType);
-    }
-    // Larger than 1MB: fallback to Git Blobs API (supports up to 100MB!)
-    const blobSha = json?.sha || githubSha;
-    if (blobSha) {
-      const blobRes = await fetch(
-        `${GITHUB_API_BASE}/repos/${encodeURIComponent(config.owner)}/${encodeURIComponent(config.repo)}/git/blobs/${encodeURIComponent(blobSha)}`,
-        { headers: authHeaders(config.accessToken) }
-      );
-      if (blobRes.ok) {
-        const blobJson = await blobRes.json();
-        if (typeof blobJson.content === 'string') {
-          return base64ToBlob(blobJson.content, mimeType);
-        }
-      }
-    }
-  } else if (githubSha) {
-    // Direct Git Blob API fallback when Contents API rejects >1MB
+    return readResponseBlobWithProgress(res, mimeType, options);
+  }
+  throwIfAborted(signal);
+
+  // 1MB를 넘는 파일 등 Contents API가 거절하면 Git Blobs API로 대체합니다.
+  if (githubSha) {
     const blobRes = await fetch(
       `${GITHUB_API_BASE}/repos/${encodeURIComponent(config.owner)}/${encodeURIComponent(config.repo)}/git/blobs/${encodeURIComponent(githubSha)}`,
-      { headers: authHeaders(config.accessToken) }
+      { headers: rawHeaders, signal }
     );
     if (blobRes.ok) {
-      const blobJson = await blobRes.json();
-      if (typeof blobJson.content === 'string') {
-        return base64ToBlob(blobJson.content, mimeType);
-      }
+      return readResponseBlobWithProgress(blobRes, mimeType, options);
     }
   }
 

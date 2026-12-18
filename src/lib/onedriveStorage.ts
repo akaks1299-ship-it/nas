@@ -1,5 +1,12 @@
 import type { GitHubStorageConfig, NasNode } from '../types/nas';
 import { auth } from './firebase';
+import {
+  createAbortError,
+  isAbortError,
+  readResponseBlobWithProgress,
+  throwIfAborted,
+  type DownloadTransferOptions,
+} from './downloadTransfer';
 
 /**
  * Microsoft OneDrive (1TB) 무료 저장소 클라이언트
@@ -186,7 +193,7 @@ async function requireIdToken(): Promise<string> {
 async function workerJson(
   workerUrl: string,
   path: string,
-  init: { method?: string; body?: unknown } = {}
+  init: { method?: string; body?: unknown; signal?: AbortSignal } = {}
 ): Promise<{ res: Response; data: Record<string, unknown> | null }> {
   const token = await requireIdToken();
   const base = (workerUrl || DEFAULT_ONEDRIVE_WORKER_URL).trim().replace(/\/+$/, '');
@@ -194,6 +201,7 @@ async function workerJson(
     Authorization: `Bearer ${token}`,
   };
   const requestInit: RequestInit = { method: init.method || 'GET', headers };
+  if (init.signal) requestInit.signal = init.signal;
   if (init.body !== undefined) {
     headers['Content-Type'] = 'application/json';
     requestInit.body = JSON.stringify(init.body);
@@ -473,8 +481,11 @@ export async function fetchOneDriveDirectDownloadUrl(
 export async function downloadFileFromOneDrive(
   config: GitHubStorageConfig | null | undefined,
   path: string,
-  mimeType: string
+  mimeType: string,
+  options?: DownloadTransferOptions
 ): Promise<Blob> {
+  const signal = options?.signal;
+  throwIfAborted(signal);
   const itemId = parseOneDrivePath(path);
   if (!itemId) throw new Error('OneDrive 항목 경로를 해석할 수 없습니다.');
   const workerUrl = resolveOneDriveWorkerUrl(config);
@@ -482,34 +493,39 @@ export async function downloadFileFromOneDrive(
   const { res, data } = await workerJson(workerUrl, '/onedrive/download-url', {
     method: 'POST',
     body: { itemId },
+    signal,
   });
+  throwIfAborted(signal);
   let blob: Blob | null = null;
 
   if (res.ok && data && data.ok === true && typeof data.downloadUrl === 'string') {
     try {
-      const direct = await fetch(String(data.downloadUrl), { method: 'GET' });
+      const direct = await fetch(String(data.downloadUrl), { method: 'GET', signal });
       if (direct.ok) {
-        blob = await direct.blob();
+        blob = await readResponseBlobWithProgress(direct, mimeType, options);
       }
-    } catch {
+    } catch (err) {
+      if (isAbortError(err) || signal?.aborted) throw createAbortError();
       // CORS·네트워크로 직접 다운로드가 막히면 Worker 프록시로 대체합니다.
     }
   }
 
   if (!blob) {
+    throwIfAborted(signal);
     const token = await requireIdToken();
+    throwIfAborted(signal);
     const proxy = await fetch(
       `${workerUrl}/onedrive/content?itemId=${encodeURIComponent(itemId)}`,
-      { method: 'GET', headers: { Authorization: `Bearer ${token}` } }
+      { method: 'GET', headers: { Authorization: `Bearer ${token}` }, signal }
     );
     if (!proxy.ok) {
       const detail = data && typeof data.error === 'string' ? data.error : `HTTP ${proxy.status}`;
       throw new Error(`OneDrive 다운로드 실패 (HTTP ${proxy.status}) ${detail}`.slice(0, 240));
     }
-    blob = await proxy.blob();
+    return readResponseBlobWithProgress(proxy, mimeType, options);
   }
 
-  return mimeType ? new Blob([blob], { type: mimeType }) : blob;
+  return blob;
 }
 
 export async function deleteFileFromOneDrive(
