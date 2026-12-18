@@ -205,6 +205,20 @@ export function FileExplorer({
   const longPressTimerRef = useRef<number | null>(null);
   const longPressStartRef = useRef<{ x: number; y: number; pointerId: number } | null>(null);
   const longPressTriggeredRef = useRef(false);
+  // Shift+클릭 범위 선택 기준이 되는 마지막으로 클릭·체크한 항목
+  const lastAnchorIdRef = useRef<string | null>(null);
+
+  // 우클릭 컨텍스트 메뉴
+  const [contextMenu, setContextMenu] = useState<{
+    x: number;
+    y: number;
+    node: NasNode;
+  } | null>(null);
+  const [contextMenuPos, setContextMenuPos] = useState<{ left: number; top: number } | null>(null);
+  const contextMenuRef = useRef<HTMLDivElement | null>(null);
+
+  // 키보드 ↑/↓ 포커스 커서
+  const [keyboardFocusId, setKeyboardFocusId] = useState<string | null>(null);
 
   const canEdit = canEditWorkspace(currentRole);
   const isAdmin = canAdminWorkspace(currentRole);
@@ -410,6 +424,56 @@ export function FileExplorer({
 
   const toggleSelectAll = () => {
     setSelectedIds(allVisibleSelected ? new Set() : new Set(visibleNodes.map((node) => node.id)));
+  };
+
+  /** 항목 클릭 한 번 공통 처리
+   *  · 일반 클릭 = 바로 열기(폴더 진입 / 파일 상세)
+   *  · Ctrl(Cmd)+클릭 = 개별 선택(선택 모드가 아니면 선택 모드로 진입)
+   *  · Shift+클릭 = 마지막으로 클릭한 기준 항목부터 현재 항목까지 범위 선택 */
+  const handleItemClick = (e: React.MouseEvent, node: NasNode) => {
+    if (consumeLongPressClick()) return;
+    const index = visibleNodes.findIndex((n) => n.id === node.id);
+    if (e.shiftKey) {
+      e.preventDefault();
+      const anchorId = lastAnchorIdRef.current ?? selectedNodeId;
+      const anchorIndex = anchorId ? visibleNodes.findIndex((n) => n.id === anchorId) : -1;
+      if (anchorIndex >= 0 && index >= 0) {
+        const [from, to] = anchorIndex <= index ? [anchorIndex, index] : [index, anchorIndex];
+        setSelectedIds(new Set(visibleNodes.slice(from, to + 1).map((n) => n.id)));
+        setSelectionMode(true);
+        setKeyboardFocusId(node.id);
+        return;
+      }
+      setSelectedIds(new Set([node.id]));
+      setSelectionMode(true);
+      lastAnchorIdRef.current = node.id;
+      return;
+    }
+    if (e.ctrlKey || e.metaKey) {
+      e.preventDefault();
+      if (selectionMode) {
+        toggleSelected(node.id);
+      } else {
+        setSelectedIds(new Set([node.id]));
+        setSelectionMode(true);
+      }
+      lastAnchorIdRef.current = node.id;
+      setKeyboardFocusId(node.id);
+      return;
+    }
+    if (selectionMode) {
+      toggleSelected(node.id);
+      lastAnchorIdRef.current = node.id;
+      setKeyboardFocusId(node.id);
+      return;
+    }
+    lastAnchorIdRef.current = node.id;
+    setKeyboardFocusId(node.id);
+    if (node.type === 'folder' && mode === 'drive') {
+      onChangeFolder(node.id);
+    } else {
+      onSelectNode(node);
+    }
   };
 
   const handleSelectionDownload = () => {
@@ -658,39 +722,143 @@ export function FileExplorer({
     };
   }, []);
 
-  /* ── Delete 키 삭제 ───────────────────────────────────────── */
+  /* ── 키보드: Delete · F2 · Esc · ↑/↓ · Enter · Ctrl/Cmd+A ─── */
 
   useEffect(() => {
-    if (!canEdit) return;
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== 'Delete' || e.repeat || e.isComposing) return;
+      if (e.isComposing) return;
       const target = e.target as HTMLElement | null;
+      let editableFocused = false;
       if (target) {
         const tag = target.tagName;
         if (tag === 'INPUT') {
           // 글자를 치는 입력칸에서는 무시하되, 선택 모드 체크박스에 포커스가 남은 때는 계속 동작합니다.
           const type = (target as HTMLInputElement).type;
-          if (type !== 'checkbox' && type !== 'radio') return;
+          editableFocused = type !== 'checkbox' && type !== 'radio';
         } else if (tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable) {
-          return;
+          editableFocused = true;
         }
-        if (typeof target.closest === 'function' && target.closest('[contenteditable="true"]')) return;
+        if (typeof target.closest === 'function' && target.closest('[contenteditable="true"]')) {
+          editableFocused = true;
+        }
       }
       // 모달·진행 오버레이가 열려 있으면 무시
-      if (document.querySelector('[role="dialog"]')) return;
-      if (
+      const modalOpen =
+        Boolean(document.querySelector('[role="dialog"]')) ||
         newFolderOpen ||
         linkModalOpen ||
-        editNode ||
-        pendingPhotoFiles ||
+        Boolean(editNode) ||
+        Boolean(pendingPhotoFiles) ||
         emptyTrashOpen ||
         bulkDeleteOpen ||
-        moveTargets ||
+        Boolean(moveTargets) ||
         modalBusy ||
-        bulkBusy
-      ) {
+        bulkBusy;
+
+      // Esc: 우클릭 메뉴 → 선택 모드 → 키보드 포커스 순으로 닫기
+      if (e.key === 'Escape') {
+        if (editableFocused || modalOpen) return;
+        if (contextMenu) {
+          e.preventDefault();
+          setContextMenu(null);
+          return;
+        }
+        if (selectionMode) {
+          e.preventDefault();
+          exitSelectionMode();
+          return;
+        }
+        if (keyboardFocusId) {
+          e.preventDefault();
+          setKeyboardFocusId(null);
+        }
         return;
       }
+      if (editableFocused || modalOpen || contextMenu) return;
+
+      // Ctrl/Cmd+A: 지금 화면에 보이는 항목 전체 선택
+      if ((e.ctrlKey || e.metaKey) && (e.key === 'a' || e.key === 'A')) {
+        if (visibleNodes.length === 0) return;
+        e.preventDefault();
+        setSelectedIds(new Set(visibleNodes.map((n) => n.id)));
+        setSelectionMode(true);
+        lastAnchorIdRef.current = visibleNodes[0].id;
+        return;
+      }
+
+      if (e.repeat && e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+
+      // ↑/↓: 포커스·선택 이동 (스크롤 따라가기)
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        if (visibleNodes.length === 0) return;
+        e.preventDefault();
+        const currentId =
+          keyboardFocusId ??
+          (selectionMode && selectedNodes.length === 1 ? selectedNodes[0].id : null) ??
+          selectedNodeId;
+        const curIdx = currentId ? visibleNodes.findIndex((n) => n.id === currentId) : -1;
+        const nextIdx =
+          curIdx < 0
+            ? e.key === 'ArrowDown'
+              ? 0
+              : visibleNodes.length - 1
+            : Math.min(
+                visibleNodes.length - 1,
+                Math.max(0, curIdx + (e.key === 'ArrowDown' ? 1 : -1))
+              );
+        const nextNode = visibleNodes[nextIdx];
+        setKeyboardFocusId(nextNode.id);
+        lastAnchorIdRef.current = nextNode.id;
+        if (selectionMode) setSelectedIds(new Set([nextNode.id]));
+        window.requestAnimationFrame(() => {
+          try {
+            const el = document.querySelector(`[data-node-id="${CSS.escape(nextNode.id)}"]`);
+            el?.scrollIntoView({ block: 'nearest' });
+          } catch {
+            /* ignore */
+          }
+        });
+        return;
+      }
+
+      // Enter: 폴더면 진입, 파일이면 상세 열기
+      if (e.key === 'Enter') {
+        if (selectionMode) return;
+        const targetNode = keyboardFocusId
+          ? visibleNodes.find((n) => n.id === keyboardFocusId)
+          : selectedNodeId
+            ? visibleNodes.find((n) => n.id === selectedNodeId)
+            : null;
+        if (!targetNode) return;
+        e.preventDefault();
+        if (targetNode.type === 'folder' && mode === 'drive') onChangeFolder(targetNode.id);
+        else onSelectNode(targetNode);
+        return;
+      }
+
+      if (!canEdit) return;
+
+      // F2: 이름 바꾸기
+      if (e.key === 'F2') {
+        if (mode === 'trash') return;
+        const renameTarget = selectionMode
+          ? selectedNodes.length === 1
+            ? selectedNodes[0]
+            : null
+          : selectedNodeId
+            ? visibleNodes.find((n) => n.id === selectedNodeId) ?? null
+            : null;
+        if (!renameTarget) return;
+        e.preventDefault();
+        setEditNode(renameTarget);
+        setEditName(renameTarget.name);
+        setEditParentId(renameTarget.parentId);
+        setModalError(null);
+        return;
+      }
+
+      if (e.key !== 'Delete') return;
+
       if (selectionMode && selectedNodes.length > 0) {
         e.preventDefault();
         if (mode === 'trash') {
@@ -729,6 +897,8 @@ export function FileExplorer({
     selectedNodes,
     selectedNodeId,
     visibleNodes,
+    contextMenu,
+    keyboardFocusId,
     newFolderOpen,
     linkModalOpen,
     editNode,
@@ -741,7 +911,64 @@ export function FileExplorer({
     handleBulkTrash,
     onTrashOrRestore,
     onPermanentDelete,
+    onSelectNode,
+    onChangeFolder,
   ]);
+
+  /* ── 우클릭 컨텍스트 메뉴 ───────────────────────────────────── */
+
+  // 메뉴가 향하는 항목: 선택 모드에서 체크된 항목 위에서 우클릭했으면 체크된 전체, 아니면 그 항목만
+  const contextMenuTargets = useMemo(() => {
+    if (!contextMenu) return [] as NasNode[];
+    if (selectionMode && selectedIds.has(contextMenu.node.id) && selectedNodes.length > 0) {
+      return selectedNodes;
+    }
+    return [contextMenu.node];
+  }, [contextMenu, selectionMode, selectedIds, selectedNodes]);
+
+  const openContextMenu = (e: React.MouseEvent, node: NasNode) => {
+    if (longPressStartRef.current || longPressTriggeredRef.current) {
+      e.preventDefault();
+      return;
+    }
+    e.preventDefault();
+    setContextMenu({ x: e.clientX, y: e.clientY, node });
+    setKeyboardFocusId(node.id);
+  };
+
+  useEffect(() => {
+    if (!contextMenu) {
+      setContextMenuPos(null);
+      return;
+    }
+    const el = contextMenuRef.current;
+    if (el) {
+      const rect = el.getBoundingClientRect();
+      const left = Math.max(8, Math.min(contextMenu.x, window.innerWidth - rect.width - 8));
+      const top = Math.max(8, Math.min(contextMenu.y, window.innerHeight - rect.height - 8));
+      setContextMenuPos({ left, top });
+    }
+    const onPointerDown = (ev: PointerEvent) => {
+      if (
+        contextMenuRef.current &&
+        ev.target instanceof Node &&
+        contextMenuRef.current.contains(ev.target)
+      ) {
+        return;
+      }
+      setContextMenu(null);
+    };
+    const onScroll = () => setContextMenu(null);
+    const onResize = () => setContextMenu(null);
+    document.addEventListener('pointerdown', onPointerDown, true);
+    window.addEventListener('scroll', onScroll, true);
+    window.addEventListener('resize', onResize);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true);
+      window.removeEventListener('scroll', onScroll, true);
+      window.removeEventListener('resize', onResize);
+    };
+  }, [contextMenu]);
 
   const isImageFile = (file: File) =>
     (file.type || '').toLowerCase().startsWith('image/') ||
@@ -877,6 +1104,8 @@ export function FileExplorer({
         : mode === 'starred'
           ? '중요 파일'
           : '휴지통';
+
+  const menuItemClass = 'w-full flex items-center gap-2 px-3 py-1.5 text-left hover:bg-slate-50 transition-colors whitespace-nowrap';
 
   const providerLabel = (node: NasNode) => {
     if (node.type === 'folder') return '폴더';
@@ -1448,6 +1677,7 @@ export function FileExplorer({
                     return (
                       <tr
                         key={node.id}
+                        data-node-id={node.id}
                         draggable={mode === 'drive' && canEdit}
                         onDragStart={(e) => handleNodeDragStart(e, node)}
                         onDragEnd={handleNodeDragEnd}
@@ -1470,23 +1700,8 @@ export function FileExplorer({
                         onPointerMove={handleNodePointerMove}
                         onPointerUp={handleNodePointerEnd}
                         onPointerCancel={handleNodePointerEnd}
-                        onContextMenu={(e) => {
-                          if (longPressStartRef.current || longPressTriggeredRef.current) {
-                            e.preventDefault();
-                          }
-                        }}
-                        onClick={() => {
-                          if (consumeLongPressClick()) return;
-                          if (selectionMode) {
-                            toggleSelected(node.id);
-                            return;
-                          }
-                          if (node.type === 'folder' && mode === 'drive') {
-                            onChangeFolder(node.id);
-                          } else {
-                            onSelectNode(node);
-                          }
-                        }}
+                        onContextMenu={(e) => openContextMenu(e, node)}
+                        onClick={(e) => handleItemClick(e, node)}
                         className={`transition-colors cursor-pointer ${
                           dragOverKey === node.id
                             ? 'bg-blue-50 ring-2 ring-inset ring-blue-500'
@@ -1494,8 +1709,12 @@ export function FileExplorer({
                               ? 'bg-blue-50/70'
                               : isSelected
                                 ? 'bg-blue-50/60'
-                                : 'hover:bg-slate-50'
-                        } ${draggingIds.includes(node.id) ? 'opacity-60' : ''}`}
+                                : keyboardFocusId === node.id
+                                  ? 'bg-slate-100'
+                                  : 'hover:bg-slate-50'
+                        } ${keyboardFocusId === node.id && dragOverKey !== node.id ? 'outline outline-2 outline-offset-[-2px] outline-slate-300' : ''} ${
+                          draggingIds.includes(node.id) ? 'opacity-60' : ''
+                        }`}
                       >
                         <td className="py-2.5 pl-4 pr-2 min-w-0">
                           <div className="flex items-center gap-2 sm:gap-2.5 min-w-0">
@@ -1505,7 +1724,10 @@ export function FileExplorer({
                                 type="checkbox"
                                 checked={isChecked}
                                 onClick={(e) => e.stopPropagation()}
-                                onChange={() => toggleSelected(node.id)}
+                                onChange={() => {
+                                  toggleSelected(node.id);
+                                  lastAnchorIdRef.current = node.id;
+                                }}
                                 aria-label={`${node.name} 선택`}
                                 className="h-4 w-4 shrink-0 rounded border-slate-300 accent-blue-600 cursor-pointer"
                               />
@@ -1701,6 +1923,7 @@ export function FileExplorer({
               return (
                 <div
                   key={node.id}
+                  data-node-id={node.id}
                   draggable={mode === 'drive' && canEdit}
                   onDragStart={(e) => handleNodeDragStart(e, node)}
                   onDragEnd={handleNodeDragEnd}
@@ -1723,23 +1946,8 @@ export function FileExplorer({
                   onPointerMove={handleNodePointerMove}
                   onPointerUp={handleNodePointerEnd}
                   onPointerCancel={handleNodePointerEnd}
-                  onContextMenu={(e) => {
-                    if (longPressStartRef.current || longPressTriggeredRef.current) {
-                      e.preventDefault();
-                    }
-                  }}
-                  onClick={() => {
-                    if (consumeLongPressClick()) return;
-                    if (selectionMode) {
-                      toggleSelected(node.id);
-                      return;
-                    }
-                    if (node.type === 'folder' && mode === 'drive') {
-                      onChangeFolder(node.id);
-                    } else {
-                      onSelectNode(node);
-                    }
-                  }}
+                  onContextMenu={(e) => openContextMenu(e, node)}
+                  onClick={(e) => handleItemClick(e, node)}
                   className={`p-4 bg-white rounded-xl border transition-colors cursor-pointer flex flex-col justify-between gap-3 ${
                     dragOverKey === node.id
                       ? 'border-blue-500 ring-2 ring-blue-500 bg-blue-50'
@@ -1747,7 +1955,9 @@ export function FileExplorer({
                         ? 'border-blue-500 ring-1 ring-blue-500/20 bg-blue-50/40'
                         : isSelected
                           ? 'border-blue-500 ring-1 ring-blue-500/20'
-                          : 'border-slate-200 hover:border-slate-300'
+                          : keyboardFocusId === node.id
+                            ? 'border-slate-300 ring-2 ring-slate-200 bg-slate-50'
+                            : 'border-slate-200 hover:border-slate-300'
                   } ${draggingIds.includes(node.id) ? 'opacity-60' : ''}`}
                 >
                   <div className="flex items-start justify-between gap-2">
@@ -1756,7 +1966,10 @@ export function FileExplorer({
                         type="checkbox"
                         checked={isChecked}
                         onClick={(e) => e.stopPropagation()}
-                        onChange={() => toggleSelected(node.id)}
+                        onChange={() => {
+                          toggleSelected(node.id);
+                          lastAnchorIdRef.current = node.id;
+                        }}
                         aria-label={`${node.name} 선택`}
                         className="mt-0.5 h-4 w-4 shrink-0 rounded border-slate-300 accent-blue-600 cursor-pointer"
                       />
@@ -1870,6 +2083,175 @@ export function FileExplorer({
           </div>
         )}
       </div>
+
+      {/* 우클릭 컨텍스트 메뉴 */}
+      {contextMenu && (() => {
+        const node = contextMenu.node;
+        const targets = contextMenuTargets;
+        const multi = targets.length > 1;
+        const canDeleteMenu = isAdmin || (canEdit && node.createdBy === currentUserId);
+        const close = () => setContextMenu(null);
+        return (
+          <div
+            ref={contextMenuRef}
+            role="menu"
+            aria-label={`${node.name} 작업 메뉴`}
+            style={{
+              position: 'fixed',
+              left: contextMenuPos?.left ?? contextMenu.x,
+              top: contextMenuPos?.top ?? contextMenu.y,
+            }}
+            className="z-[70] w-48 py-1.5 bg-white border border-slate-200 rounded-xl shadow-xl text-xs text-slate-700 select-none"
+            onContextMenu={(e) => e.preventDefault()}
+          >
+            <p className="px-3 pb-1.5 pt-1 text-[11px] font-semibold text-slate-400 truncate">
+              {multi ? `${targets.length}개 항목` : node.name}
+            </p>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                close();
+                if (node.type === 'folder' && mode === 'drive') onChangeFolder(node.id);
+                else onSelectNode(node);
+              }}
+              className={menuItemClass}
+            >
+              <Folder className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+              열기
+            </button>
+            {mode !== 'trash' && !(targets.length === 1 && node.storageProvider === 'external_link') && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  close();
+                  if (multi) onDownloadSelection(targets);
+                  else onDownloadNode(node);
+                }}
+                className={menuItemClass}
+              >
+                <Download className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                다운로드
+              </button>
+            )}
+            {mode === 'trash' ? (
+              <>
+                <div className="my-1 border-t border-slate-100" />
+                {canEdit && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      close();
+                      if (multi) void handleBulkTrash(false);
+                      else void onTrashOrRestore(node, false);
+                    }}
+                    className={menuItemClass}
+                  >
+                    <RotateCcw className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                    복원
+                  </button>
+                )}
+                {multi
+                  ? canEdit && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          close();
+                          setBulkError(null);
+                          setBulkDeleteOpen(true);
+                        }}
+                        className={`${menuItemClass} text-red-600`}
+                      >
+                        <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                        영구 삭제
+                      </button>
+                    )
+                  : canDeleteMenu && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          close();
+                          void onPermanentDelete(node);
+                        }}
+                        className={`${menuItemClass} text-red-600`}
+                      >
+                        <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                        영구 삭제
+                      </button>
+                    )}
+              </>
+            ) : (
+              canEdit && (
+                <>
+                  <div className="my-1 border-t border-slate-100" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      close();
+                      setEditNode(node);
+                      setEditName(node.name);
+                      setEditParentId(node.parentId);
+                      setModalError(null);
+                    }}
+                    className={menuItemClass}
+                  >
+                    <Pencil className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                    이름 바꾸기
+                  </button>
+                  {mode === 'drive' && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        close();
+                        setMoveTargets(targets);
+                      }}
+                      className={menuItemClass}
+                    >
+                      <FolderInput className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                      이동하기
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      close();
+                      onToggleStar(node);
+                    }}
+                    className={menuItemClass}
+                  >
+                    <Star
+                      className={`w-3.5 h-3.5 shrink-0 ${
+                        node.isStarred ? 'fill-amber-400 text-amber-500' : 'text-slate-500'
+                      }`}
+                    />
+                    {node.isStarred ? '중요 표시 해제' : '중요 파일 표시'}
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      close();
+                      if (multi) void handleBulkTrash(true);
+                      else void onTrashOrRestore(node, true);
+                    }}
+                    className={`${menuItemClass} text-red-600`}
+                  >
+                    <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                    삭제 (휴지통으로)
+                  </button>
+                </>
+              )
+            )}
+          </div>
+        );
+      })()}
 
       {/* Modal: 휴지통 비우기 확인 */}
       {emptyTrashOpen && (
