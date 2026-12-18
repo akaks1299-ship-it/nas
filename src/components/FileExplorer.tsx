@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowUpDown,
@@ -98,6 +98,12 @@ const CATEGORY_TABS: { id: FileCategory; label: string }[] = [
   { id: 'image', label: '이미지' },
 ];
 
+// 내부 파일·폴더 이동 드래그에만 쓰는 커스텀 MIME (외부 파일 업로드 드롭과 구분)
+const NAS_NODE_DRAG_MIME = 'application/x-nas-node-ids';
+// 모바일·마우스 공통 롱프레스(길게 눌러 선택) 시간과 허용 흔들림
+const LONG_PRESS_MS = 480;
+const LONG_PRESS_MOVE_TOLERANCE = 8;
+
 export function NodeIcon({ node, className = 'w-4 h-4' }: { node: NasNode; className?: string }) {
   if (node.type === 'folder') return <Folder className={`${className} text-blue-600`} />;
   if (node.storageProvider === 'external_link')
@@ -189,6 +195,16 @@ export function FileExplorer({
 
   // 이동할 폴더를 고르는 모달 (선택 바 · 격자 카드에서 열립니다)
   const [moveTargets, setMoveTargets] = useState<NasNode[] | null>(null);
+
+  // 드래그로 이동: 드래그 중인 노드 ID 목록과 드롭 하이라이트 대상 키
+  const [draggingIds, setDraggingIds] = useState<string[]>([]);
+  const [dragOverKey, setDragOverKey] = useState<string | null>(null);
+  const dragNodeIdsRef = useRef<string[] | null>(null);
+
+  // 길게 눌러 선택(롱프레스)
+  const longPressTimerRef = useRef<number | null>(null);
+  const longPressStartRef = useRef<{ x: number; y: number; pointerId: number } | null>(null);
+  const longPressTriggeredRef = useRef(false);
 
   const canEdit = canEditWorkspace(currentRole);
   const isAdmin = canAdminWorkspace(currentRole);
@@ -438,6 +454,289 @@ export function FileExplorer({
     exitSelectionMode();
   };
 
+  /* ── 드래그로 이동 ─────────────────────────────────────────── */
+
+  /** 화면 안에서 파일·폴더를 끌고 있는 중인지 (외부 파일 업로드 드롭과 구분) */
+  const isInternalNodeDrag = (e: React.DragEvent) => {
+    if (dragNodeIdsRef.current && dragNodeIdsRef.current.length > 0) return true;
+    const types = e.dataTransfer?.types;
+    if (!types) return false;
+    return Array.from(types).includes(NAS_NODE_DRAG_MIME);
+  };
+
+  /** ids 항목들을 targetParentId(또는 'root') 폴더로 옮길 수 있는지 검사합니다.
+   *  같은 위치·자기 자신·자기 하위 폴더로의 순환 이동은 막습니다. */
+  const canDropNodesTo = (targetParentId: string, ids: string[]): boolean => {
+    if (mode !== 'drive' || !canEdit) return false;
+    if (ids.length === 0) return false;
+    const byId = new Map(nodes.map((n) => [n.id, n]));
+    if (targetParentId !== 'root') {
+      const target = byId.get(targetParentId);
+      if (!target || target.type !== 'folder' || target.isTrashed) return false;
+    }
+    const movable = ids
+      .map((id) => byId.get(id))
+      .filter(
+        (n): n is NasNode =>
+          n !== undefined && !n.isTrashed && (n.parentId || 'root') !== targetParentId
+      );
+    if (movable.length === 0) return false;
+    if (targetParentId === 'root') return true;
+    const draggedSet = new Set(movable.map((n) => n.id));
+    let cursor = targetParentId;
+    const seen = new Set<string>();
+    while (cursor && cursor !== 'root' && !seen.has(cursor)) {
+      if (draggedSet.has(cursor)) return false; // 자기 자신 또는 자기 하위 폴더
+      seen.add(cursor);
+      cursor = byId.get(cursor)?.parentId || 'root';
+    }
+    return true;
+  };
+
+  const resetDragState = () => {
+    dragNodeIdsRef.current = null;
+    setDraggingIds([]);
+    setDragOverKey(null);
+  };
+
+  const handleNodeDragStart = (e: React.DragEvent, node: NasNode) => {
+    clearLongPress();
+    if (!(mode === 'drive' && canEdit)) {
+      e.preventDefault();
+      return;
+    }
+    const ids =
+      selectionMode && selectedIds.has(node.id)
+        ? selectedNodes.map((n) => n.id)
+        : [node.id];
+    if (ids.length === 0) {
+      e.preventDefault();
+      return;
+    }
+    dragNodeIdsRef.current = ids;
+    setDraggingIds(ids);
+    setDragOverKey(null);
+    e.dataTransfer.effectAllowed = 'move';
+    try {
+      e.dataTransfer.setData(NAS_NODE_DRAG_MIME, JSON.stringify(ids));
+      e.dataTransfer.setData(
+        'text/plain',
+        ids.length === 1 ? node.name : `${node.name} 외 ${ids.length - 1}개`
+      );
+    } catch {
+      /* ignore */
+    }
+  };
+
+  const handleNodeDragEnd = () => {
+    resetDragState();
+  };
+
+  const handleDragOverTarget = (e: React.DragEvent, key: string, targetParentId: string) => {
+    if (!isInternalNodeDrag(e)) return; // 외부 파일 드래그는 업로드 드롭존이 처리
+    const ids = dragNodeIdsRef.current ?? [];
+    if (!canDropNodesTo(targetParentId, ids)) {
+      if (dragOverKey === key) setDragOverKey(null);
+      return;
+    }
+    e.preventDefault();
+    e.stopPropagation();
+    e.dataTransfer.dropEffect = 'move';
+    if (dragOverKey !== key) setDragOverKey(key);
+  };
+
+  const handleDragLeaveTarget = (e: React.DragEvent, key: string) => {
+    const next = e.relatedTarget as Node | null;
+    if (next && e.currentTarget.contains(next)) return;
+    if (dragOverKey === key) setDragOverKey(null);
+  };
+
+  const handleDropOnTarget = async (e: React.DragEvent, targetParentId: string) => {
+    if (!isInternalNodeDrag(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    let ids: string[] = [];
+    const raw = e.dataTransfer.getData(NAS_NODE_DRAG_MIME) || '';
+    if (raw) {
+      try {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) ids = parsed.filter((v): v is string => typeof v === 'string');
+      } catch {
+        ids = [];
+      }
+    }
+    if (ids.length === 0 && dragNodeIdsRef.current) ids = [...dragNodeIdsRef.current];
+    resetDragState();
+    if (!canDropNodesTo(targetParentId, ids)) return;
+    const byId = new Map(nodes.map((n) => [n.id, n]));
+    const targets = ids
+      .map((id) => byId.get(id))
+      .filter(
+        (n): n is NasNode =>
+          n !== undefined && !n.isTrashed && (n.parentId || 'root') !== targetParentId
+      );
+    if (targets.length === 0) return;
+    try {
+      await onMoveNodes(targets, targetParentId);
+      if (selectionMode) exitSelectionMode();
+    } catch (err) {
+      console.warn('Drag move failed:', err);
+    }
+  };
+
+  /* ── 길게 눌러 선택(롱프레스) ─────────────────────────────── */
+
+  const clearLongPress = () => {
+    if (longPressTimerRef.current !== null) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+    longPressStartRef.current = null;
+  };
+
+  const handleNodePointerDown = (e: React.PointerEvent, node: NasNode) => {
+    if (selectionMode) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    const el = e.target as HTMLElement | null;
+    if (
+      el &&
+      typeof el.closest === 'function' &&
+      el.closest('button, a, input, textarea, select, [role="button"]')
+    ) {
+      return;
+    }
+    clearLongPress();
+    longPressTriggeredRef.current = false;
+    const start = { x: e.clientX, y: e.clientY, pointerId: e.pointerId };
+    longPressStartRef.current = start;
+    longPressTimerRef.current = window.setTimeout(() => {
+      longPressTimerRef.current = null;
+      if (longPressStartRef.current !== start) return;
+      longPressStartRef.current = null;
+      longPressTriggeredRef.current = true;
+      setSelectedIds(new Set([node.id]));
+      setSelectionMode(true);
+      try {
+        navigator.vibrate?.(15);
+      } catch {
+        /* ignore */
+      }
+      try {
+        window.getSelection()?.removeAllRanges();
+      } catch {
+        /* ignore */
+      }
+    }, LONG_PRESS_MS);
+  };
+
+  const handleNodePointerMove = (e: React.PointerEvent) => {
+    const start = longPressStartRef.current;
+    if (!start || e.pointerId !== start.pointerId) return;
+    if (Math.hypot(e.clientX - start.x, e.clientY - start.y) >= LONG_PRESS_MOVE_TOLERANCE) {
+      clearLongPress();
+    }
+  };
+
+  const handleNodePointerEnd = (e: React.PointerEvent) => {
+    const start = longPressStartRef.current;
+    if (!start || e.pointerId !== start.pointerId) return;
+    clearLongPress();
+  };
+
+  /** 롱프레스 직후 발생하는 click 한 번을 무시합니다. */
+  const consumeLongPressClick = () => {
+    if (longPressTriggeredRef.current) {
+      longPressTriggeredRef.current = false;
+      return true;
+    }
+    return false;
+  };
+
+  useEffect(() => {
+    return () => {
+      if (longPressTimerRef.current !== null) window.clearTimeout(longPressTimerRef.current);
+    };
+  }, []);
+
+  /* ── Delete 키 삭제 ───────────────────────────────────────── */
+
+  useEffect(() => {
+    if (!canEdit) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Delete' || e.repeat || e.isComposing) return;
+      const target = e.target as HTMLElement | null;
+      if (target) {
+        const tag = target.tagName;
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable) return;
+        if (typeof target.closest === 'function' && target.closest('[contenteditable="true"]')) return;
+      }
+      // 모달·진행 오버레이가 열려 있으면 무시
+      if (document.querySelector('[role="dialog"]')) return;
+      if (
+        newFolderOpen ||
+        linkModalOpen ||
+        editNode ||
+        pendingPhotoFiles ||
+        emptyTrashOpen ||
+        bulkDeleteOpen ||
+        moveTargets ||
+        modalBusy ||
+        bulkBusy
+      ) {
+        return;
+      }
+      if (selectionMode && selectedNodes.length > 0) {
+        e.preventDefault();
+        if (mode === 'trash') {
+          // 영구 삭제는 되돌릴 수 없으므로 기존 확인 모달을 띄웁니다.
+          setBulkError(null);
+          setBulkDeleteOpen(true);
+        } else {
+          void handleBulkTrash(true);
+        }
+        return;
+      }
+      if (selectionMode || !selectedNodeId) return;
+      const targetNode = visibleNodes.find((n) => n.id === selectedNodeId);
+      if (!targetNode) return;
+      if (mode === 'trash') {
+        const allowed = isAdmin || (canEdit && targetNode.createdBy === currentUserId);
+        if (!allowed) return;
+        e.preventDefault();
+        const ok = window.confirm(
+          `'${targetNode.name}'을(를) 영구 삭제할까요?\nOneDrive·R2·GitHub 원본까지 지워지며 되돌릴 수 없습니다.`
+        );
+        if (ok) void onPermanentDelete(targetNode);
+        return;
+      }
+      e.preventDefault();
+      void onTrashOrRestore(targetNode, true);
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [
+    canEdit,
+    isAdmin,
+    currentUserId,
+    mode,
+    selectionMode,
+    selectedNodes,
+    selectedNodeId,
+    visibleNodes,
+    newFolderOpen,
+    linkModalOpen,
+    editNode,
+    pendingPhotoFiles,
+    emptyTrashOpen,
+    bulkDeleteOpen,
+    moveTargets,
+    modalBusy,
+    bulkBusy,
+    handleBulkTrash,
+    onTrashOrRestore,
+    onPermanentDelete,
+  ]);
+
   const isImageFile = (file: File) =>
     (file.type || '').toLowerCase().startsWith('image/') ||
     /\.(png|jpe?g|gif|webp|svg|bmp|ico|heic|heif|avif)$/i.test(file.name);
@@ -461,6 +760,11 @@ export function FileExplorer({
   const handleDrop = (e: React.DragEvent) => {
     e.preventDefault();
     setIsDraggingOver(false);
+    if (isInternalNodeDrag(e)) {
+      // 화면 안 파일 이동 드래그가 드롭 대상 밖에 떨어진 경우 — 업로드로 오인하지 않습니다.
+      resetDragState();
+      return;
+    }
     if (!canEdit || mode === 'trash') return;
     if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
       beginUpload(e.dataTransfer.files);
@@ -582,6 +886,7 @@ export function FileExplorer({
       className="flex-1 flex flex-col min-w-0 relative"
       onDragOver={(e) => {
         if (!canEdit || mode === 'trash') return;
+        if (isInternalNodeDrag(e)) return; // 내부 이동 드래그는 폴더·뒤로 가기·경로에서만 받습니다
         e.preventDefault();
         setIsDraggingOver(true);
       }}
@@ -648,10 +953,15 @@ export function FileExplorer({
           <button
             type="button"
             onClick={() => mode === 'drive' && onChangeFolder('root')}
-            className={`font-semibold whitespace-nowrap ${
-              mode === 'drive' && currentFolderId !== 'root'
-                ? 'text-slate-500 hover:text-slate-900'
-                : 'text-slate-900'
+            onDragOver={(e) => handleDragOverTarget(e, 'crumb:root', 'root')}
+            onDragLeave={(e) => handleDragLeaveTarget(e, 'crumb:root')}
+            onDrop={(e) => void handleDropOnTarget(e, 'root')}
+            className={`font-semibold whitespace-nowrap rounded px-1 -mx-1 ${
+              dragOverKey === 'crumb:root'
+                ? 'ring-2 ring-blue-500 bg-blue-50 text-blue-900'
+                : mode === 'drive' && currentFolderId !== 'root'
+                  ? 'text-slate-500 hover:text-slate-900'
+                  : 'text-slate-900'
             }`}
           >
             {viewTitle}
@@ -662,10 +972,15 @@ export function FileExplorer({
               <button
                 type="button"
                 onClick={() => onChangeFolder(crumb.id)}
-                className={`truncate max-w-[180px] ${
-                  idx === breadcrumbs.length - 1
-                    ? 'font-semibold text-slate-900'
-                    : 'text-slate-500 hover:text-slate-900'
+                onDragOver={(e) => handleDragOverTarget(e, `crumb:${crumb.id}`, crumb.id)}
+                onDragLeave={(e) => handleDragLeaveTarget(e, `crumb:${crumb.id}`)}
+                onDrop={(e) => void handleDropOnTarget(e, crumb.id)}
+                className={`truncate max-w-[180px] rounded px-1 -mx-1 ${
+                  dragOverKey === `crumb:${crumb.id}`
+                    ? 'ring-2 ring-blue-500 bg-blue-50 text-blue-900'
+                    : idx === breadcrumbs.length - 1
+                      ? 'font-semibold text-slate-900'
+                      : 'text-slate-500 hover:text-slate-900'
                 }`}
               >
                 {crumb.name}
@@ -1045,7 +1360,12 @@ export function FileExplorer({
               <button
                 type="button"
                 onClick={goToParentFolder}
-                className="w-full flex items-center gap-2.5 px-4 py-3 bg-slate-50/70 hover:bg-blue-50/60 border-b border-slate-200 text-left transition-colors"
+                onDragOver={(e) => handleDragOverTarget(e, 'back', parentFolderId)}
+                onDragLeave={(e) => handleDragLeaveTarget(e, 'back')}
+                onDrop={(e) => void handleDropOnTarget(e, parentFolderId)}
+                className={`w-full flex items-center gap-2.5 px-4 py-3 bg-slate-50/70 hover:bg-blue-50/60 border-b border-slate-200 text-left transition-colors ${
+                  dragOverKey === 'back' ? 'ring-2 ring-inset ring-blue-500 bg-blue-50' : ''
+                }`}
               >
                 <span className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-blue-100 text-blue-700 shrink-0">
                   <ArrowLeft className="w-5 h-5" />
@@ -1122,7 +1442,35 @@ export function FileExplorer({
                     return (
                       <tr
                         key={node.id}
+                        draggable={mode === 'drive' && canEdit}
+                        onDragStart={(e) => handleNodeDragStart(e, node)}
+                        onDragEnd={handleNodeDragEnd}
+                        onDragOver={
+                          node.type === 'folder'
+                            ? (e) => handleDragOverTarget(e, node.id, node.id)
+                            : undefined
+                        }
+                        onDragLeave={
+                          node.type === 'folder'
+                            ? (e) => handleDragLeaveTarget(e, node.id)
+                            : undefined
+                        }
+                        onDrop={
+                          node.type === 'folder'
+                            ? (e) => void handleDropOnTarget(e, node.id)
+                            : undefined
+                        }
+                        onPointerDown={(e) => handleNodePointerDown(e, node)}
+                        onPointerMove={handleNodePointerMove}
+                        onPointerUp={handleNodePointerEnd}
+                        onPointerCancel={handleNodePointerEnd}
+                        onContextMenu={(e) => {
+                          if (longPressStartRef.current || longPressTriggeredRef.current) {
+                            e.preventDefault();
+                          }
+                        }}
                         onClick={() => {
+                          if (consumeLongPressClick()) return;
                           if (selectionMode) {
                             toggleSelected(node.id);
                             return;
@@ -1134,12 +1482,14 @@ export function FileExplorer({
                           }
                         }}
                         className={`transition-colors cursor-pointer ${
-                          isChecked
-                            ? 'bg-blue-50/70'
-                            : isSelected
-                              ? 'bg-blue-50/60'
-                              : 'hover:bg-slate-50'
-                        }`}
+                          dragOverKey === node.id
+                            ? 'bg-blue-50 ring-2 ring-inset ring-blue-500'
+                            : isChecked
+                              ? 'bg-blue-50/70'
+                              : isSelected
+                                ? 'bg-blue-50/60'
+                                : 'hover:bg-slate-50'
+                        } ${draggingIds.includes(node.id) ? 'opacity-60' : ''}`}
                       >
                         <td className="py-2.5 pl-4 pr-2 min-w-0">
                           <div className="flex items-center gap-2 sm:gap-2.5 min-w-0">
@@ -1321,8 +1671,13 @@ export function FileExplorer({
               <button
                 type="button"
                 onClick={goToParentFolder}
+                onDragOver={(e) => handleDragOverTarget(e, 'back', parentFolderId)}
+                onDragLeave={(e) => handleDragLeaveTarget(e, 'back')}
+                onDrop={(e) => void handleDropOnTarget(e, parentFolderId)}
                 aria-label={`상위 폴더(${parentFolderName})로 이동`}
-                className="p-4 bg-white rounded-xl border-2 border-slate-300 hover:border-blue-400 hover:bg-blue-50/40 transition-colors cursor-pointer flex flex-col items-center justify-center gap-3 min-h-[196px] text-center"
+                className={`p-4 bg-white rounded-xl border-2 border-slate-300 hover:border-blue-400 hover:bg-blue-50/40 transition-colors cursor-pointer flex flex-col items-center justify-center gap-3 min-h-[196px] text-center ${
+                  dragOverKey === 'back' ? 'ring-2 ring-blue-500 bg-blue-50 border-blue-500' : ''
+                }`}
               >
                 <span className="inline-flex items-center justify-center w-16 h-16 rounded-full bg-blue-100 text-blue-700">
                   <ArrowLeft className="w-8 h-8" />
@@ -1340,7 +1695,35 @@ export function FileExplorer({
               return (
                 <div
                   key={node.id}
+                  draggable={mode === 'drive' && canEdit}
+                  onDragStart={(e) => handleNodeDragStart(e, node)}
+                  onDragEnd={handleNodeDragEnd}
+                  onDragOver={
+                    node.type === 'folder'
+                      ? (e) => handleDragOverTarget(e, node.id, node.id)
+                      : undefined
+                  }
+                  onDragLeave={
+                    node.type === 'folder'
+                      ? (e) => handleDragLeaveTarget(e, node.id)
+                      : undefined
+                  }
+                  onDrop={
+                    node.type === 'folder'
+                      ? (e) => void handleDropOnTarget(e, node.id)
+                      : undefined
+                  }
+                  onPointerDown={(e) => handleNodePointerDown(e, node)}
+                  onPointerMove={handleNodePointerMove}
+                  onPointerUp={handleNodePointerEnd}
+                  onPointerCancel={handleNodePointerEnd}
+                  onContextMenu={(e) => {
+                    if (longPressStartRef.current || longPressTriggeredRef.current) {
+                      e.preventDefault();
+                    }
+                  }}
                   onClick={() => {
+                    if (consumeLongPressClick()) return;
                     if (selectionMode) {
                       toggleSelected(node.id);
                       return;
@@ -1352,12 +1735,14 @@ export function FileExplorer({
                     }
                   }}
                   className={`p-4 bg-white rounded-xl border transition-colors cursor-pointer flex flex-col justify-between gap-3 ${
-                    isChecked
-                      ? 'border-blue-500 ring-1 ring-blue-500/20 bg-blue-50/40'
-                      : isSelected
-                        ? 'border-blue-500 ring-1 ring-blue-500/20'
-                        : 'border-slate-200 hover:border-slate-300'
-                  }`}
+                    dragOverKey === node.id
+                      ? 'border-blue-500 ring-2 ring-blue-500 bg-blue-50'
+                      : isChecked
+                        ? 'border-blue-500 ring-1 ring-blue-500/20 bg-blue-50/40'
+                        : isSelected
+                          ? 'border-blue-500 ring-1 ring-blue-500/20'
+                          : 'border-slate-200 hover:border-slate-300'
+                  } ${draggingIds.includes(node.id) ? 'opacity-60' : ''}`}
                 >
                   <div className="flex items-start justify-between gap-2">
                     {selectionMode && (
