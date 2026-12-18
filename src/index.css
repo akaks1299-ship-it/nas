@@ -32,4 +32,19 @@
     -webkit-user-select: none;
     user-select: none;
   }
+
+  /* 드래그 항목 안의 미리보기 이미지가 안드로이드 Chrome 롱프레스 '이미지 저장' 메뉴·기본 드래그를 일으키지 않게 합니다. */
+  .nas-drag-item img {
+    -webkit-user-drag: none;
+    -webkit-touch-callout: none;
+    pointer-events: none;
+  }
+
+  /* 드래그 핸들(⋮⋮): 터치에서 브라우저 스크롤·롱프레스 메뉴를 막아 0ms 즉시 드래그가 시작되게 합니다. */
+  .nas-drag-handle {
+    touch-action: none;
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
+  }
 }
