@@ -25,4 +25,11 @@
   .tabular-nums {
     font-variant-numeric: tabular-nums;
   }
+
+  /* 모바일 길게 누르기에서 텍스트 선택·시스템 콜아웃(컨텍스트 팝업)이 드래그를 방해하지 않게 합니다. */
+  .nas-drag-item {
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
+  }
 }

@@ -15,6 +15,7 @@ import {
   FolderPlus,
   LayoutGrid,
   List,
+  MoreVertical,
   Pencil,
   RotateCcw,
   Search,
@@ -103,6 +104,9 @@ const NAS_NODE_DRAG_MIME = 'application/x-nas-node-ids';
 // 모바일·마우스 공통 롱프레스(길게 눌러 선택) 시간과 허용 흔들림
 const LONG_PRESS_MS = 480;
 const LONG_PRESS_MOVE_TOLERANCE = 8;
+// 모바일 터치: 길게 누른 뒤(380ms) 손가락을 떼지 않고 10px 이상 끌면 터치 드래그 이동으로 전환합니다.
+const TOUCH_LONG_PRESS_MS = 380;
+const TOUCH_DRAG_START_DISTANCE = 10;
 
 export function NodeIcon({ node, className = 'w-4 h-4' }: { node: NasNode; className?: string }) {
   if (node.type === 'folder') return <Folder className={`${className} text-blue-600`} />;
@@ -205,6 +209,22 @@ export function FileExplorer({
   const longPressTimerRef = useRef<number | null>(null);
   const longPressStartRef = useRef<{ x: number; y: number; pointerId: number } | null>(null);
   const longPressTriggeredRef = useRef(false);
+  const longPressClickResetRef = useRef<number | null>(null);
+  // 모바일 터치 드래그 이동 상태
+  const [touchArmedKey, setTouchArmedKey] = useState<string | null>(null);
+  const [touchDrag, setTouchDrag] = useState<{ x: number; y: number; label: string } | null>(null);
+  const touchGestureRef = useRef<{
+    pointerId: number;
+    node: NasNode;
+    startX: number;
+    startY: number;
+    armed: boolean;
+    dragging: boolean;
+    ids: string[];
+    hoverKey: string | null;
+    hoverTargetParentId: string | null;
+    touchMoveHandler: ((ev: TouchEvent) => void) | null;
+  } | null>(null);
   // Shift+클릭 범위 선택 기준이 되는 마지막으로 클릭·체크한 항목
   const lastAnchorIdRef = useRef<string | null>(null);
 
@@ -648,7 +668,29 @@ export function FileExplorer({
     }
   };
 
-  /* ── 길게 눌러 선택(롱프레스) ─────────────────────────────── */
+  /* ── 길게 눌러 선택(롱프레스) · 터치 드래그 이동 ─────────── */
+
+  const releaseTouchListeners = (
+    g: NonNullable<typeof touchGestureRef.current>
+  ) => {
+    if (g.touchMoveHandler) {
+      document.removeEventListener('touchmove', g.touchMoveHandler);
+      g.touchMoveHandler = null;
+    }
+    if (touchGestureRef.current === g) touchGestureRef.current = null;
+  };
+
+  /** 길게 누르기 직후 브라우저가 보내는 click 한 번을 잠시 무시합니다. */
+  const swallowNextClickBriefly = () => {
+    longPressTriggeredRef.current = true;
+    if (longPressClickResetRef.current !== null) {
+      window.clearTimeout(longPressClickResetRef.current);
+    }
+    longPressClickResetRef.current = window.setTimeout(() => {
+      longPressTriggeredRef.current = false;
+      longPressClickResetRef.current = null;
+    }, 500);
+  };
 
   const clearLongPress = () => {
     if (longPressTimerRef.current !== null) {
@@ -656,10 +698,125 @@ export function FileExplorer({
       longPressTimerRef.current = null;
     }
     longPressStartRef.current = null;
+    const g = touchGestureRef.current;
+    if (g) {
+      releaseTouchListeners(g);
+      setTouchArmedKey(null);
+      setTouchDrag(null);
+      setDraggingIds([]);
+      setDragOverKey(null);
+      dragNodeIdsRef.current = null;
+    }
+  };
+
+  /** 손가락 아래의 드롭 대상(하위 폴더 행/카드 · 뒤로 가기 · 브레드크럼)을 찾습니다. */
+  const findDropTargetAt = (clientX: number, clientY: number) => {
+    const el = document.elementFromPoint(clientX, clientY);
+    const targetEl =
+      el && typeof el.closest === 'function'
+        ? (el.closest('[data-drop-folder-id]') as HTMLElement | null)
+        : null;
+    if (!targetEl) return null;
+    const parentId = targetEl.getAttribute('data-drop-folder-id');
+    const key = targetEl.getAttribute('data-drop-target-key') || parentId;
+    if (!parentId || !key) return null;
+    return { key, parentId };
+  };
+
+  const updateTouchDragHover = (
+    g: NonNullable<typeof touchGestureRef.current>,
+    clientX: number,
+    clientY: number
+  ) => {
+    const label =
+      g.ids.length > 1 ? `📦 ${g.ids.length}개 이동 중` : `📦 ${g.node.name}`;
+    setTouchDrag({ x: clientX, y: clientY, label });
+    const hit = findDropTargetAt(clientX, clientY);
+    let key: string | null = null;
+    let targetParentId: string | null = null;
+    if (hit && canDropNodesTo(hit.parentId, g.ids)) {
+      key = hit.key;
+      targetParentId = hit.parentId;
+    }
+    g.hoverKey = key;
+    g.hoverTargetParentId = targetParentId;
+    setDragOverKey((prev) => (prev === key ? prev : key));
+  };
+
+  const startTouchDrag = (
+    g: NonNullable<typeof touchGestureRef.current>,
+    clientX: number,
+    clientY: number
+  ) => {
+    if (!(mode === 'drive' && canEdit)) return;
+    const byId = new Map(nodes.map((n) => [n.id, n]));
+    const node = byId.get(g.node.id) ?? g.node;
+    const ids =
+      selectionMode && selectedIds.has(node.id) && selectedNodes.length > 0
+        ? selectedNodes.map((n) => n.id)
+        : [node.id];
+    if (ids.length === 0) return;
+    g.dragging = true;
+    g.ids = ids;
+    g.node = node;
+    dragNodeIdsRef.current = ids;
+    setDraggingIds(ids);
+    setDragOverKey(null);
+    try {
+      navigator.vibrate?.(10);
+    } catch {
+      /* ignore */
+    }
+    try {
+      window.getSelection()?.removeAllRanges();
+    } catch {
+      /* ignore */
+    }
+    updateTouchDragHover(g, clientX, clientY);
+  };
+
+  const finishTouchDrag = async (
+    g: NonNullable<typeof touchGestureRef.current>,
+    clientX: number,
+    clientY: number,
+    cancelled: boolean
+  ) => {
+    const ids = [...g.ids];
+    let targetParentId: string | null = null;
+    if (!cancelled) {
+      const hit = findDropTargetAt(clientX, clientY);
+      if (hit && canDropNodesTo(hit.parentId, ids)) targetParentId = hit.parentId;
+      else if (!hit && g.hoverTargetParentId && canDropNodesTo(g.hoverTargetParentId, ids)) {
+        targetParentId = g.hoverTargetParentId;
+      }
+    }
+    releaseTouchListeners(g);
+    setTouchArmedKey(null);
+    setTouchDrag(null);
+    setDraggingIds([]);
+    setDragOverKey(null);
+    dragNodeIdsRef.current = null;
+    swallowNextClickBriefly();
+    if (cancelled || !targetParentId) return;
+    const byId = new Map(nodes.map((n) => [n.id, n]));
+    const targets = ids
+      .map((id) => byId.get(id))
+      .filter(
+        (n): n is NasNode =>
+          n !== undefined && !n.isTrashed && (n.parentId || 'root') !== targetParentId
+      );
+    if (targets.length === 0) return;
+    try {
+      await onMoveNodes(targets, targetParentId);
+      if (selectionMode) exitSelectionMode();
+    } catch (err) {
+      console.warn('Touch drag move failed:', err);
+    }
   };
 
   const handleNodePointerDown = (e: React.PointerEvent, node: NasNode) => {
-    if (selectionMode) return;
+    const isTouch = e.pointerType === 'touch';
+    if (!isTouch && selectionMode) return;
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     const el = e.target as HTMLElement | null;
     if (
@@ -673,13 +830,61 @@ export function FileExplorer({
     longPressTriggeredRef.current = false;
     const start = { x: e.clientX, y: e.clientY, pointerId: e.pointerId };
     longPressStartRef.current = start;
+
+    if (isTouch) {
+      const gesture = {
+        pointerId: e.pointerId,
+        node,
+        startX: e.clientX,
+        startY: e.clientY,
+        armed: false,
+        dragging: false,
+        ids: [] as string[],
+        hoverKey: null as string | null,
+        hoverTargetParentId: null as string | null,
+        touchMoveHandler: null as ((ev: TouchEvent) => void) | null,
+      };
+      // 길게 누르기가 발동된 뒤에는 손가락 이동으로 페이지가 스크롤되지 않게 막습니다.
+      const onTouchMove = (ev: TouchEvent) => {
+        const cur = touchGestureRef.current;
+        if (cur && cur.pointerId === e.pointerId && (cur.armed || cur.dragging)) {
+          if (ev.cancelable) ev.preventDefault();
+        }
+      };
+      gesture.touchMoveHandler = onTouchMove;
+      document.addEventListener('touchmove', onTouchMove, { passive: false });
+      touchGestureRef.current = gesture;
+    }
+
     longPressTimerRef.current = window.setTimeout(() => {
       longPressTimerRef.current = null;
       if (longPressStartRef.current !== start) return;
       longPressStartRef.current = null;
+      if (isTouch) {
+        const g = touchGestureRef.current;
+        if (!g || g.pointerId !== e.pointerId) return;
+        // 아직 선택 모드로 들어가지 않고 '드래그 대기' 상태로 둡니다.
+        // 이어서 10px 이상 움직이면 터치 드래그, 제자리에서 떼면 선택 모드 진입.
+        g.armed = true;
+        setTouchArmedKey(node.id);
+        try {
+          navigator.vibrate?.(10);
+        } catch {
+          /* ignore */
+        }
+        try {
+          window.getSelection()?.removeAllRanges();
+        } catch {
+          /* ignore */
+        }
+        return;
+      }
       longPressTriggeredRef.current = true;
-      setSelectedIds(new Set([node.id]));
-      setSelectionMode(true);
+      if (!selectionMode) {
+        setSelectedIds(new Set([node.id]));
+        setSelectionMode(true);
+      }
+      swallowNextClickBriefly();
       try {
         navigator.vibrate?.(15);
       } catch {
@@ -690,10 +895,34 @@ export function FileExplorer({
       } catch {
         /* ignore */
       }
-    }, LONG_PRESS_MS);
+    }, isTouch ? TOUCH_LONG_PRESS_MS : LONG_PRESS_MS);
   };
 
   const handleNodePointerMove = (e: React.PointerEvent) => {
+    const g = touchGestureRef.current;
+    if (g && e.pointerId === g.pointerId) {
+      const dist = Math.hypot(e.clientX - g.startX, e.clientY - g.startY);
+      if (!g.armed) {
+        // 길게 누르기 전에 손가락이 움직이면 롱프레스·드래그를 취소하고 스크롤에 맡깁니다.
+        if (dist >= LONG_PRESS_MOVE_TOLERANCE) {
+          if (longPressTimerRef.current !== null) {
+            window.clearTimeout(longPressTimerRef.current);
+            longPressTimerRef.current = null;
+          }
+          longPressStartRef.current = null;
+          releaseTouchListeners(g);
+        }
+        return;
+      }
+      if (!g.dragging) {
+        if (dist >= TOUCH_DRAG_START_DISTANCE) {
+          startTouchDrag(g, e.clientX, e.clientY);
+        }
+        return;
+      }
+      updateTouchDragHover(g, e.clientX, e.clientY);
+      return;
+    }
     const start = longPressStartRef.current;
     if (!start || e.pointerId !== start.pointerId) return;
     if (Math.hypot(e.clientX - start.x, e.clientY - start.y) >= LONG_PRESS_MOVE_TOLERANCE) {
@@ -702,6 +931,41 @@ export function FileExplorer({
   };
 
   const handleNodePointerEnd = (e: React.PointerEvent) => {
+    const g = touchGestureRef.current;
+    if (g && e.pointerId === g.pointerId) {
+      const cancelled = e.type === 'pointercancel';
+      if (g.dragging) {
+        void finishTouchDrag(g, e.clientX, e.clientY, cancelled);
+        return;
+      }
+      const wasArmed = g.armed;
+      releaseTouchListeners(g);
+      setTouchArmedKey(null);
+      setTouchDrag(null);
+      setDraggingIds([]);
+      setDragOverKey(null);
+      dragNodeIdsRef.current = null;
+      longPressStartRef.current = null;
+      if (wasArmed && !cancelled) {
+        // 움직이지 않고 제자리에서 손가락을 떼면 기존처럼 선택 모드로 진입합니다.
+        swallowNextClickBriefly();
+        if (!selectionMode) {
+          setSelectedIds(new Set([g.node.id]));
+          setSelectionMode(true);
+        }
+        try {
+          navigator.vibrate?.(15);
+        } catch {
+          /* ignore */
+        }
+        try {
+          window.getSelection()?.removeAllRanges();
+        } catch {
+          /* ignore */
+        }
+      }
+      return;
+    }
     const start = longPressStartRef.current;
     if (!start || e.pointerId !== start.pointerId) return;
     clearLongPress();
@@ -711,6 +975,10 @@ export function FileExplorer({
   const consumeLongPressClick = () => {
     if (longPressTriggeredRef.current) {
       longPressTriggeredRef.current = false;
+      if (longPressClickResetRef.current !== null) {
+        window.clearTimeout(longPressClickResetRef.current);
+        longPressClickResetRef.current = null;
+      }
       return true;
     }
     return false;
@@ -719,6 +987,11 @@ export function FileExplorer({
   useEffect(() => {
     return () => {
       if (longPressTimerRef.current !== null) window.clearTimeout(longPressTimerRef.current);
+      if (longPressClickResetRef.current !== null) {
+        window.clearTimeout(longPressClickResetRef.current);
+      }
+      const g = touchGestureRef.current;
+      if (g?.touchMoveHandler) document.removeEventListener('touchmove', g.touchMoveHandler);
     };
   }, []);
 
@@ -927,12 +1200,29 @@ export function FileExplorer({
   }, [contextMenu, selectionMode, selectedIds, selectedNodes]);
 
   const openContextMenu = (e: React.MouseEvent, node: NasNode) => {
-    if (longPressStartRef.current || longPressTriggeredRef.current) {
+    const g = touchGestureRef.current;
+    if (
+      longPressStartRef.current ||
+      longPressTriggeredRef.current ||
+      (g && (g.armed || g.dragging))
+    ) {
       e.preventDefault();
       return;
     }
     e.preventDefault();
     setContextMenu({ x: e.clientX, y: e.clientY, node });
+    setKeyboardFocusId(node.id);
+  };
+
+  /** 모바일의 ⋮ 버튼에서 작업 메뉴를 엽니다. (버튼 오른쪽 아래 기준, 화면 경계는 아래 effect가 보정) */
+  const openContextMenuFromButton = (e: React.MouseEvent, node: NasNode) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    const menuWidth = 192; // w-48
+    const x = Math.max(8, rect.right - menuWidth);
+    const y = Math.min(window.innerHeight - 8, rect.bottom + 4);
+    setContextMenu({ x, y, node });
     setKeyboardFocusId(node.id);
   };
 
@@ -944,8 +1234,10 @@ export function FileExplorer({
     const el = contextMenuRef.current;
     if (el) {
       const rect = el.getBoundingClientRect();
-      const left = Math.max(8, Math.min(contextMenu.x, window.innerWidth - rect.width - 8));
-      const top = Math.max(8, Math.min(contextMenu.y, window.innerHeight - rect.height - 8));
+      const vw = window.innerWidth || document.documentElement.clientWidth;
+      const vh = window.innerHeight || document.documentElement.clientHeight;
+      const left = Math.max(8, Math.min(contextMenu.x, vw - rect.width - 8));
+      const top = Math.max(8, Math.min(contextMenu.y, vh - rect.height - 8));
       setContextMenuPos({ left, top });
     }
     const onPointerDown = (ev: PointerEvent) => {
@@ -1188,6 +1480,8 @@ export function FileExplorer({
           <button
             type="button"
             onClick={() => mode === 'drive' && onChangeFolder('root')}
+            data-drop-target-key="crumb:root"
+            data-drop-folder-id="root"
             onDragOver={(e) => handleDragOverTarget(e, 'crumb:root', 'root')}
             onDragLeave={(e) => handleDragLeaveTarget(e, 'crumb:root')}
             onDrop={(e) => void handleDropOnTarget(e, 'root')}
@@ -1207,6 +1501,8 @@ export function FileExplorer({
               <button
                 type="button"
                 onClick={() => onChangeFolder(crumb.id)}
+                data-drop-target-key={`crumb:${crumb.id}`}
+                data-drop-folder-id={crumb.id}
                 onDragOver={(e) => handleDragOverTarget(e, `crumb:${crumb.id}`, crumb.id)}
                 onDragLeave={(e) => handleDragLeaveTarget(e, `crumb:${crumb.id}`)}
                 onDrop={(e) => void handleDropOnTarget(e, crumb.id)}
@@ -1595,6 +1891,8 @@ export function FileExplorer({
               <button
                 type="button"
                 onClick={goToParentFolder}
+                data-drop-target-key="back"
+                data-drop-folder-id={parentFolderId}
                 onDragOver={(e) => handleDragOverTarget(e, 'back', parentFolderId)}
                 onDragLeave={(e) => handleDragLeaveTarget(e, 'back')}
                 onDrop={(e) => void handleDropOnTarget(e, parentFolderId)}
@@ -1648,7 +1946,7 @@ export function FileExplorer({
                   </th>
                   <th
                     className={`py-2.5 pl-1 pr-3 text-right ${
-                      mode === 'trash' ? 'w-[4.25rem] sm:w-44' : 'w-[5.75rem] sm:w-32'
+                      mode === 'trash' ? 'w-12 sm:w-52' : 'w-12 sm:w-44'
                     }`}
                   >
                     작업
@@ -1678,6 +1976,9 @@ export function FileExplorer({
                       <tr
                         key={node.id}
                         data-node-id={node.id}
+                        {...(mode === 'drive' && node.type === 'folder'
+                          ? { 'data-drop-target-key': node.id, 'data-drop-folder-id': node.id }
+                          : {})}
                         draggable={mode === 'drive' && canEdit}
                         onDragStart={(e) => handleNodeDragStart(e, node)}
                         onDragEnd={handleNodeDragEnd}
@@ -1702,8 +2003,17 @@ export function FileExplorer({
                         onPointerCancel={handleNodePointerEnd}
                         onContextMenu={(e) => openContextMenu(e, node)}
                         onClick={(e) => handleItemClick(e, node)}
+                        style={
+                          touchArmedKey === node.id || draggingIds.includes(node.id)
+                            ? { touchAction: 'none' }
+                            : undefined
+                        }
                         className={`transition-colors cursor-pointer ${
-                          dragOverKey === node.id
+                          mode === 'drive' && canEdit ? 'nas-drag-item' : ''
+                        } ${
+                          touchArmedKey === node.id
+                            ? 'outline outline-2 outline-offset-[-2px] outline-blue-300 bg-blue-50/50'
+                            : dragOverKey === node.id
                             ? 'bg-blue-50 ring-2 ring-inset ring-blue-500'
                             : isChecked
                               ? 'bg-blue-50/70'
@@ -1712,7 +2022,7 @@ export function FileExplorer({
                                 : keyboardFocusId === node.id
                                   ? 'bg-slate-100'
                                   : 'hover:bg-slate-50'
-                        } ${keyboardFocusId === node.id && dragOverKey !== node.id ? 'outline outline-2 outline-offset-[-2px] outline-slate-300' : ''} ${
+                        } ${keyboardFocusId === node.id && dragOverKey !== node.id && touchArmedKey !== node.id ? 'outline outline-2 outline-offset-[-2px] outline-slate-300' : ''} ${
                           draggingIds.includes(node.id) ? 'opacity-60' : ''
                         }`}
                       >
@@ -1813,7 +2123,7 @@ export function FileExplorer({
                                     type="button"
                                     onClick={() => onToggleStar(node)}
                                     title={node.isStarred ? '즐겨찾기 해제' : '즐겨찾기'}
-                                    className="p-1 sm:p-1.5 text-slate-400 hover:text-amber-500 rounded-md transition-colors"
+                                    className="hidden sm:inline-flex p-1 sm:p-1.5 text-slate-400 hover:text-amber-500 rounded-md transition-colors"
                                   >
                                     <Star
                                       className={`w-3.5 h-3.5 ${
@@ -1827,7 +2137,7 @@ export function FileExplorer({
                                     type="button"
                                     onClick={() => onDownloadNode(node)}
                                     title={node.type === 'folder' ? '폴더 통째로 ZIP 다운로드' : '다운로드'}
-                                    className="p-1 sm:p-1.5 text-slate-400 hover:text-slate-900 rounded-md transition-colors"
+                                    className="hidden sm:inline-flex p-1 sm:p-1.5 text-slate-400 hover:text-slate-900 rounded-md transition-colors"
                                   >
                                     <Download className="w-3.5 h-3.5" />
                                   </button>
@@ -1852,7 +2162,7 @@ export function FileExplorer({
                                     type="button"
                                     onClick={() => onTrashOrRestore(node, true)}
                                     title="휴지통으로 이동"
-                                    className="p-1 sm:p-1.5 text-slate-400 hover:text-red-600 rounded-md transition-colors"
+                                    className="hidden sm:inline-flex p-1 sm:p-1.5 text-slate-400 hover:text-red-600 rounded-md transition-colors"
                                   >
                                     <Trash2 className="w-3.5 h-3.5" />
                                   </button>
@@ -1865,7 +2175,7 @@ export function FileExplorer({
                                     type="button"
                                     onClick={() => onTrashOrRestore(node, false)}
                                     title="복원"
-                                    className="inline-flex items-center gap-1 p-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 rounded-md"
+                                    className="hidden sm:inline-flex items-center gap-1 p-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 rounded-md"
                                   >
                                     <RotateCcw className="w-3.5 h-3.5" />
                                     <span className="hidden sm:inline">복원</span>
@@ -1876,7 +2186,7 @@ export function FileExplorer({
                                     type="button"
                                     onClick={() => onPermanentDelete(node)}
                                     title="영구 삭제"
-                                    className="inline-flex items-center gap-1 p-1.5 text-xs font-medium text-red-600 hover:bg-red-50 rounded-md"
+                                    className="hidden sm:inline-flex items-center gap-1 p-1.5 text-xs font-medium text-red-600 hover:bg-red-50 rounded-md"
                                   >
                                     <Trash2 className="w-3.5 h-3.5" />
                                     <span className="hidden sm:inline">영구 삭제</span>
@@ -1884,6 +2194,17 @@ export function FileExplorer({
                                 )}
                               </>
                             )}
+                            <button
+                              type="button"
+                              onClick={(e) => openContextMenuFromButton(e, node)}
+                              title="작업 메뉴"
+                              aria-label={`${node.name} 작업 메뉴 열기`}
+                              aria-haspopup="menu"
+                              data-node-menu-button={node.id}
+                              className="inline-flex items-center justify-center p-1.5 min-w-[32px] min-h-[32px] text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-md transition-colors"
+                            >
+                              <MoreVertical className="w-4 h-4" />
+                            </button>
                           </div>
                           )}
                         </td>
@@ -1899,6 +2220,8 @@ export function FileExplorer({
               <button
                 type="button"
                 onClick={goToParentFolder}
+                data-drop-target-key="back"
+                data-drop-folder-id={parentFolderId}
                 onDragOver={(e) => handleDragOverTarget(e, 'back', parentFolderId)}
                 onDragLeave={(e) => handleDragLeaveTarget(e, 'back')}
                 onDrop={(e) => void handleDropOnTarget(e, parentFolderId)}
@@ -1924,6 +2247,9 @@ export function FileExplorer({
                 <div
                   key={node.id}
                   data-node-id={node.id}
+                  {...(mode === 'drive' && node.type === 'folder'
+                    ? { 'data-drop-target-key': node.id, 'data-drop-folder-id': node.id }
+                    : {})}
                   draggable={mode === 'drive' && canEdit}
                   onDragStart={(e) => handleNodeDragStart(e, node)}
                   onDragEnd={handleNodeDragEnd}
@@ -1948,8 +2274,17 @@ export function FileExplorer({
                   onPointerCancel={handleNodePointerEnd}
                   onContextMenu={(e) => openContextMenu(e, node)}
                   onClick={(e) => handleItemClick(e, node)}
+                  style={
+                    touchArmedKey === node.id || draggingIds.includes(node.id)
+                      ? { touchAction: 'none' }
+                      : undefined
+                  }
                   className={`p-4 bg-white rounded-xl border transition-colors cursor-pointer flex flex-col justify-between gap-3 ${
-                    dragOverKey === node.id
+                    mode === 'drive' && canEdit ? 'nas-drag-item' : ''
+                  } ${
+                    touchArmedKey === node.id
+                      ? 'border-blue-400 ring-2 ring-blue-300 bg-blue-50/50'
+                      : dragOverKey === node.id
                       ? 'border-blue-500 ring-2 ring-blue-500 bg-blue-50'
                       : isChecked
                         ? 'border-blue-500 ring-1 ring-blue-500/20 bg-blue-50/40'
@@ -2075,6 +2410,19 @@ export function FileExplorer({
                           <span className="hidden sm:inline">ZIP</span>
                         </button>
                       )}
+                      {!selectionMode && (
+                        <button
+                          type="button"
+                          onClick={(e) => openContextMenuFromButton(e, node)}
+                          title="작업 메뉴"
+                          aria-label={`${node.name} 작업 메뉴 열기`}
+                          aria-haspopup="menu"
+                          data-node-menu-button={node.id}
+                          className="inline-flex items-center justify-center p-1.5 min-w-[32px] min-h-[32px] rounded-md text-slate-600 bg-slate-50 border border-slate-200 hover:bg-slate-100 hover:text-slate-900"
+                        >
+                          <MoreVertical className="w-4 h-4" />
+                        </button>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -2083,6 +2431,23 @@ export function FileExplorer({
           </div>
         )}
       </div>
+
+      {/* 모바일 터치 드래그 중 손가락을 따라다니는 배지 */}
+      {touchDrag && (
+        <div
+          data-touch-drag-badge=""
+          aria-hidden="true"
+          style={{
+            position: 'fixed',
+            left: touchDrag.x,
+            top: touchDrag.y,
+            transform: 'translate(-50%, calc(-100% - 16px))',
+          }}
+          className="z-[80] pointer-events-none select-none max-w-[240px] px-2.5 py-1.5 rounded-full bg-slate-900/90 text-white text-xs font-medium shadow-lg whitespace-nowrap truncate"
+        >
+          {touchDrag.label}
+        </div>
+      )}
 
       {/* 우클릭 컨텍스트 메뉴 */}
       {contextMenu && (() => {
