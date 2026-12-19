@@ -43,7 +43,7 @@ export function LoginView() {
           className="w-16 h-16 rounded-2xl shadow-sm"
         />
         <h1 className="mt-5 text-2xl font-bold tracking-tight text-slate-900">경남회관 NAS</h1>
-        <p className="mt-3 text-sm text-slate-600 leading-relaxed" style={{ textWrap: 'pretty' }}>
+        <p className="mt-3 text-sm text-slate-600 leading-relaxed break-keep" style={{ textWrap: 'pretty' }}>
           경남회관 팀원 전용 파일 저장소입니다. Google 계정으로 로그인한 뒤 관리자에게 받은 초대 코드를
           입력하면 바로 이용할 수 있습니다.
         </p>
