@@ -1,7 +1,7 @@
 // 임시 검증 도구: 로그인된 본인(소유자)의 회원 문서 호칭(department)을 '구성원' ↔ 원래 값으로
 // 잠깐 바꿔 강제 호칭 설정 모달을 실제 앱에서 확인하기 위한 페이지입니다. 검증 후 삭제합니다.
 import { onAuthStateChanged, type User } from 'firebase/auth';
-import { collection, doc, getDocs, limit, query, updateDoc } from 'firebase/firestore';
+import { collection, doc, getDocs, limit, query, updateDoc, where } from 'firebase/firestore';
 import { auth, db } from './src/lib/firebase';
 
 const statusEl = document.getElementById('status')!;
@@ -55,7 +55,11 @@ onAuthStateChanged(auth, async (user) => {
     // 회원 문서는 list 규칙(existing().workspaceId == workspaceId) 때문에 본인 문서를 직접 읽기 위해
     // 목록 조회로 가져옵니다.
     const membersSnap = await getDocs(
-      query(collection(db, 'workspaces', workspaceId, 'members'), limit(100))
+      query(
+        collection(db, 'workspaces', workspaceId, 'members'),
+        where('workspaceId', '==', workspaceId),
+        limit(100)
+      )
     );
     const mine = membersSnap.docs.find((d) => d.id === user.uid);
     originalDept = ((mine?.data()?.department as string) || '').trim();
