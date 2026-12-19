@@ -7,7 +7,6 @@ import {
   HardDrive,
   Link2,
   LogOut,
-  Plus,
   Star,
   Trash2,
   Users,
@@ -28,7 +27,6 @@ interface SidebarProps {
   activeNav: NavSection;
   onSelectNav: (nav: NavSection) => void;
   onSelectWorkspace: (workspaceId: string) => void;
-  onOpenNewWorkspace: () => void;
   onSignOut: () => void;
   storageEngine?: StorageEngine;
   storageUsage?: {
@@ -63,7 +61,6 @@ export function Sidebar({
   activeNav,
   onSelectNav,
   onSelectWorkspace,
-  onOpenNewWorkspace,
   onSignOut,
   counts,
   storageEngine = 'firebase_inline',
@@ -178,20 +175,6 @@ export function Sidebar({
                   </span>
                 </button>
               ))}
-            </div>
-            <div className="border-t border-slate-100 mt-1 pt-1 px-1.5">
-              <button
-                type="button"
-                onClick={() => {
-                  setSwitcherOpen(false);
-                  onOpenNewWorkspace();
-                  onCloseMobile();
-                }}
-                className="w-full px-2.5 py-2 text-xs font-medium text-blue-600 hover:bg-blue-50 rounded-md flex items-center gap-1.5 transition-colors"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                새 NAS 생성 또는 초대 참여
-              </button>
             </div>
           </div>
         )}

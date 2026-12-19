@@ -132,7 +132,6 @@ function NasWorkspaceApp() {
   const [memberships, setMemberships] = useState<UserMembershipRef[]>([]);
   const [membershipsLoaded, setMembershipsLoaded] = useState(false);
   const [activeWorkspaceId, setActiveWorkspaceId] = useState<string | null>(null);
-  const [showOnboarding, setShowOnboarding] = useState(false);
 
   const [workspace, setWorkspace] = useState<Workspace | null>(null);
   const [members, setMembers] = useState<WorkspaceMember[]>([]);
@@ -1145,7 +1144,6 @@ function NasWorkspaceApp() {
           if (nav !== 'drive') setSelectedNodeId(null);
         }}
         onSelectWorkspace={handleSelectWorkspace}
-        onOpenNewWorkspace={() => setShowOnboarding(true)}
         onSignOut={() => void signOutUser()}
         counts={counts}
         storageEngine={storageEngine}
@@ -1337,17 +1335,15 @@ function NasWorkspaceApp() {
         />
       )}
 
-      {/* Onboarding / New Workspace Modal */}
-      {(mustOnboard || showOnboarding) && (
+      {/* 경남회관 NAS 입장 — 초대 코드 전용 (소속 워크스페이스가 없을 때만 표시) */}
+      {mustOnboard && (
         <OnboardingModal
           user={user}
-          allowClose={!mustOnboard}
-          onClose={() => setShowOnboarding(false)}
+          allowClose={false}
           onCompleted={(wsId) => {
             setActiveWorkspaceId(wsId);
-            setShowOnboarding(false);
             setActiveNav('drive');
-            showToast('사내 NAS 워크스페이스가 준비되었습니다.');
+            showToast('경남회관 NAS에 연결되었습니다.');
           }}
         />
       )}
