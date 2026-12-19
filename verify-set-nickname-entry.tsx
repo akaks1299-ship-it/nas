@@ -1,7 +1,7 @@
 // 임시 검증 도구: 로그인된 본인(소유자)의 회원 문서 호칭(department)을 '구성원' ↔ 원래 값으로
 // 잠깐 바꿔 강제 호칭 설정 모달을 실제 앱에서 확인하기 위한 페이지입니다. 검증 후 삭제합니다.
 import { onAuthStateChanged, type User } from 'firebase/auth';
-import { collection, doc, getDocs, limit, query, updateDoc, where } from 'firebase/firestore';
+import { collection, doc, getDocs, limit, query, serverTimestamp, updateDoc, where } from 'firebase/firestore';
 import { auth, db } from './src/lib/firebase';
 
 const statusEl = document.getElementById('status')!;
@@ -22,14 +22,14 @@ function renderButtons() {
   btn1.textContent = "호칭을 '구성원'으로 변경 (강제 모달 테스트)";
   btn1.onclick = async () => {
     if (!memberRef) return;
-    await updateDoc(memberRef, { department: '구성원' });
+    await updateDoc(memberRef, { department: '구성원', updatedAt: serverTimestamp() }).catch((e) => setStatus('오류: ' + String(e)));
     setStatus("department = '구성원' 으로 변경됨. 이제 라이브 앱을 새로고침하세요.");
   };
   const btn2 = document.createElement('button');
   btn2.textContent = `원래 호칭('${originalDept}')으로 복원`;
   btn2.onclick = async () => {
     if (!memberRef) return;
-    await updateDoc(memberRef, { department: originalDept });
+    await updateDoc(memberRef, { department: originalDept, updatedAt: serverTimestamp() }).catch((e) => setStatus('오류: ' + String(e)));
     setStatus(`department = '${originalDept}' 로 복원됨.`);
   };
   buttonsEl.append(btn1, btn2);
