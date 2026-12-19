@@ -2,7 +2,10 @@ import React, { useState } from 'react';
 import type { User } from 'firebase/auth';
 import { KeyRound, X } from 'lucide-react';
 import { joinWorkspaceByInvite } from '../lib/nasService';
-import { SCHEMA_LIMITS } from '../lib/validation';
+import {
+  DEFAULT_NICKNAME_PLACEHOLDER,
+  SCHEMA_LIMITS,
+} from '../lib/validation';
 
 interface OnboardingModalProps {
   user: User;
@@ -18,16 +21,31 @@ export function OnboardingModal({
   onCompleted,
 }: OnboardingModalProps) {
   const [inviteCode, setInviteCode] = useState('');
-  const [department, setDepartment] = useState('');
+  const [nickname, setNickname] = useState('');
+  const [nicknameTouched, setNicknameTouched] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const cleanNickname = nickname.trim();
+  const nicknameError =
+    cleanNickname.length === 0
+      ? '호칭을 입력해 주세요.'
+      : cleanNickname === DEFAULT_NICKNAME_PLACEHOLDER
+        ? `'${DEFAULT_NICKNAME_PLACEHOLDER}' 대신 사용할 호칭을 입력해 주세요.`
+        : null;
+  const showNicknameError = (nicknameTouched || nickname.length > 0) && nicknameError !== null;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    setNicknameTouched(true);
+    if (nicknameError) {
+      setError(nicknameError);
+      return;
+    }
     setSubmitting(true);
     try {
-      const res = await joinWorkspaceByInvite(user, inviteCode, department.trim() || '구성원');
+      const res = await joinWorkspaceByInvite(user, inviteCode, cleanNickname);
       onCompleted(res.workspaceId);
     } catch (err) {
       setError(err instanceof Error ? err.message : '처리 중 오류가 발생했습니다.');
@@ -45,7 +63,7 @@ export function OnboardingModal({
               <KeyRound className="w-4 h-4 text-blue-600 shrink-0" />
               경남회관 NAS 입장
             </h2>
-            <p className="text-xs text-slate-500 mt-1">
+            <p className="text-xs text-slate-500 mt-1 break-keep">
               관리자에게 받은 초대 코드를 입력하면 바로 연결됩니다.
             </p>
           </div>
@@ -87,23 +105,40 @@ export function OnboardingModal({
 
             <div>
               <label
-                htmlFor="invite-department"
+                htmlFor="invite-nickname"
                 className="block text-xs font-medium text-slate-700 mb-1.5"
               >
-                소속 / 이름 <span className="text-slate-400 font-normal">(선택)</span>
+                호칭 <span className="text-red-500">*</span>
               </label>
               <input
-                id="invite-department"
+                id="invite-nickname"
                 type="text"
-                maxLength={SCHEMA_LIMITS.DEPARTMENT_MAX}
-                value={department}
-                onChange={(e) => setDepartment(e.target.value)}
-                placeholder="예: 전기팀, 시설관리팀"
-                className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600"
+                required
+                autoComplete="off"
+                maxLength={SCHEMA_LIMITS.NICKNAME_MAX}
+                value={nickname}
+                onChange={(e) => setNickname(e.target.value)}
+                onBlur={() => setNicknameTouched(true)}
+                aria-invalid={showNicknameError}
+                aria-describedby="invite-nickname-help"
+                placeholder="예: 김대리, 이주임"
+                className={`w-full px-3 py-2 text-sm bg-white border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600 ${
+                  showNicknameError ? 'border-red-400' : 'border-slate-300'
+                }`}
               />
-              <p className="text-[11px] text-slate-400 mt-1">
-                비워 두면 &apos;구성원&apos;으로 저장됩니다.
-              </p>
+              {showNicknameError ? (
+                <p
+                  id="invite-nickname-help"
+                  role="alert"
+                  className="text-[11px] text-red-600 mt-1"
+                >
+                  {nicknameError}
+                </p>
+              ) : (
+                <p id="invite-nickname-help" className="text-[11px] text-slate-400 mt-1 break-keep">
+                  팀원 목록과 내 프로필에 표시되는 이름입니다. 입장 후에도 언제든 수정할 수 있습니다.
+                </p>
+              )}
             </div>
 
             {error && (
@@ -127,8 +162,8 @@ export function OnboardingModal({
               )}
               <button
                 type="submit"
-                disabled={submitting}
-                className="px-4 py-2 text-sm font-medium text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap"
+                disabled={submitting || nicknameError !== null}
+                className="px-4 py-2 text-sm font-medium text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-60 disabled:cursor-not-allowed rounded-lg transition-colors whitespace-nowrap"
               >
                 {submitting ? '입장하는 중...' : '초대 코드로 입장'}
               </button>

@@ -45,10 +45,17 @@ import {
   toggleStarNode,
   trashOrRestoreNode,
   updateDefaultWorkspace,
+  updateMyNickname,
   updateNasNodeMeta,
   uploadNasFile,
 } from './lib/nasService';
-import { formatBytes, generateSafeId, canAdminWorkspace, canEditWorkspace } from './lib/validation';
+import {
+  formatBytes,
+  generateSafeId,
+  canAdminWorkspace,
+  canEditWorkspace,
+  isNicknameMissing,
+} from './lib/validation';
 import { compressImageForUpload, isCompressibleImage } from './lib/imageCompression';
 import {
   assertR2Quota,
@@ -73,6 +80,7 @@ import { FileExplorer } from './components/FileExplorer';
 import { FileInspectorDrawer } from './components/FileInspectorDrawer';
 import { LoginView } from './components/LoginView';
 import { MoveNodesModal } from './components/MoveNodesModal';
+import { NicknameModal } from './components/NicknameModal';
 import { OnboardingModal } from './components/OnboardingModal';
 import { SharedLinkModal, ShareLinksView } from './components/ShareLinksView';
 import { Sidebar } from './components/Sidebar';
@@ -153,6 +161,8 @@ function NasWorkspaceApp() {
   // 진행 중인 다운로드 요청을 취소하기 위한 AbortController (단일 · 여러 파일 · ZIP 공통)
   const downloadAbortRef = useRef<AbortController | null>(null);
   const [toast, setToast] = useState<ToastState | null>(null);
+  // 내 호칭 수정 모달 (사이드바 프로필 영역 · 팀원 관리에서 열기)
+  const [nicknameEditOpen, setNicknameEditOpen] = useState(false);
   // OneDrive 실제 드라이브 잔여 용량(참고 표시) — NAS 저장 상한(100GB)과 별개
   const [oneDriveQuota, setOneDriveQuota] = useState<OneDriveQuota | null>(null);
 
@@ -352,6 +362,21 @@ function NasWorkspaceApp() {
     const found = members.find((m) => m.uid === uid);
     return found?.role ?? null;
   }, [members, uid]);
+
+  // 현재 워크스페이스에서 내가 정한 호칭 (회원 문서의 department 필드)
+  const myMember = useMemo(
+    () => (uid ? members.find((m) => m.uid === uid) ?? null : null),
+    [members, uid]
+  );
+  const myNickname = (myMember?.department ?? '').trim();
+  // 기존에 호칭이 비었거나 예전 기본값('구성원')으로 저장된 팀원만 호칭 설정을 강제합니다.
+  // 호칭을 이미 정한 팀원(그리고 모든 워크스페이스 소유자 포함)은 방해받지 않습니다.
+  const mustSetNickname = Boolean(workspace && myMember) && isNicknameMissing(myNickname);
+
+  // 워크스페이스를 바꾸면 열려 있던 호칭 수정 모달을 닫습니다.
+  useEffect(() => {
+    setNicknameEditOpen(false);
+  }, [activeWorkspaceId]);
 
   const selectedNode = useMemo(
     () => nodes.find((n) => n.id === selectedNodeId) ?? null,
@@ -1148,6 +1173,8 @@ function NasWorkspaceApp() {
         counts={counts}
         storageEngine={storageEngine}
         storageUsage={storageUsage}
+        myNickname={myNickname}
+        onEditNickname={workspace && myMember ? () => setNicknameEditOpen(true) : undefined}
         mobileOpen={mobileMenuOpen}
         onCloseMobile={() => setMobileMenuOpen(false)}
       />
@@ -1279,6 +1306,7 @@ function NasWorkspaceApp() {
                   currentRole={currentRole}
                   members={members}
                   onToast={showToast}
+                  onEditMyNickname={myMember ? () => setNicknameEditOpen(true) : undefined}
                 />
               )}
 
@@ -1344,6 +1372,40 @@ function NasWorkspaceApp() {
             setActiveWorkspaceId(wsId);
             setActiveNav('drive');
             showToast('경남회관 NAS에 연결되었습니다.');
+          }}
+        />
+      )}
+
+      {/* 호칭이 비었거나 '구성원'인 기존 팀원에게만 뜨는 강제 호칭 설정 모달 */}
+      {!mustOnboard && workspace && myMember && mustSetNickname && (
+        <NicknameModal
+          key={`force-${workspace.id}-${user.uid}`}
+          title="호칭 설정"
+          description="경남회관 NAS에서 사용할 호칭을 먼저 정해 주세요. 팀원 목록과 내 프로필에 표시됩니다."
+          initialValue=""
+          allowClose={false}
+          submitLabel="저장하고 시작하기"
+          onSave={async (value) => {
+            await updateMyNickname(workspace.id, user.uid, value);
+            showToast(`호칭이 '${value}'(으)로 설정되었습니다.`);
+          }}
+        />
+      )}
+
+      {/* 내 호칭 수정 모달 (사이드바 · 팀원 관리에서 열기) */}
+      {!mustOnboard && workspace && myMember && !mustSetNickname && nicknameEditOpen && (
+        <NicknameModal
+          key={`edit-${workspace.id}-${user.uid}`}
+          title="내 호칭 수정"
+          description="팀원 목록과 내 프로필에 표시되는 호칭입니다."
+          initialValue={myNickname}
+          allowClose
+          onClose={() => setNicknameEditOpen(false)}
+          submitLabel="저장"
+          onSave={async (value) => {
+            await updateMyNickname(workspace.id, user.uid, value);
+            setNicknameEditOpen(false);
+            showToast(`호칭이 '${value}'(으)로 수정되었습니다.`);
           }}
         />
       )}

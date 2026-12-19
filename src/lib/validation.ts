@@ -11,6 +11,8 @@ export const SCHEMA_LIMITS = {
   WORKSPACE_NAME_MAX: 80,
   WORKSPACE_DESC_MAX: 300,
   DEPARTMENT_MAX: 60,
+  // 팀원 호칭(회원 문서의 department 필드에 저장) 입력 상한. 저장 규칙 상한(60자) 이내.
+  NICKNAME_MAX: 30,
   NODE_NAME_MAX: 200,
   MIME_TYPE_MAX: 120,
   GITHUB_PATH_MAX: 500,
@@ -34,6 +36,14 @@ export const SCHEMA_LIMITS = {
 export function truncate(value: string, maxLength: number): string {
   const clean = (value || '').trim();
   return clean.length > maxLength ? clean.slice(0, maxLength) : clean;
+}
+
+// 예전 초대 흐름에서 기본값으로 저장되던 호칭 — 이 값이거나 비어 있으면 앱이 호칭 설정을 강제합니다.
+export const DEFAULT_NICKNAME_PLACEHOLDER = '구성원';
+
+export function isNicknameMissing(value?: string | null): boolean {
+  const clean = (value || '').trim();
+  return clean.length === 0 || clean === DEFAULT_NICKNAME_PLACEHOLDER;
 }
 
 export function sanitizeTags(tags: string[]): string[] {

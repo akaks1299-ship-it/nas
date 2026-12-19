@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import type { User } from 'firebase/auth';
-import { Check, Copy, KeyRound, Plus, Trash2, UserMinus } from 'lucide-react';
+import { Check, Copy, KeyRound, Pencil, Plus, Trash2, UserMinus } from 'lucide-react';
 import type { Workspace, WorkspaceInvite, WorkspaceMember, WorkspaceRole } from '../types/nas';
 import {
   createInviteCode,
@@ -8,6 +8,7 @@ import {
   listWorkspaceInvites,
   removeMember,
   toggleInviteCode,
+  updateMemberNickname,
   updateMemberRole,
   updateWorkspaceMeta,
 } from '../lib/nasService';
@@ -15,8 +16,10 @@ import {
   canAdminWorkspace,
   formatTimestamp,
   getRoleLabel,
+  isNicknameMissing,
   SCHEMA_LIMITS,
 } from '../lib/validation';
+import { NicknameModal } from './NicknameModal';
 
 interface TeamManagementViewProps {
   workspace: Workspace;
@@ -24,6 +27,8 @@ interface TeamManagementViewProps {
   currentRole: WorkspaceRole | null;
   members: WorkspaceMember[];
   onToast: (msg: string, tone?: 'default' | 'error') => void;
+  /** 내 호칭 수정 모달 열기 */
+  onEditMyNickname?: () => void;
 }
 
 export function TeamManagementView({
@@ -32,6 +37,7 @@ export function TeamManagementView({
   currentRole,
   members,
   onToast,
+  onEditMyNickname,
 }: TeamManagementViewProps) {
   const isAdmin = canAdminWorkspace(currentRole);
 
@@ -43,6 +49,8 @@ export function TeamManagementView({
   const [wsName, setWsName] = useState(workspace.name);
   const [wsDesc, setWsDesc] = useState(workspace.description);
   const [savingWs, setSavingWs] = useState(false);
+  // 관리자가 다른 팀원의 호칭을 고치는 모달 대상
+  const [editingMember, setEditingMember] = useState<WorkspaceMember | null>(null);
 
   useEffect(() => {
     setWsName(workspace.name);
@@ -239,7 +247,7 @@ export function TeamManagementView({
               <thead>
                 <tr className="bg-slate-50/70 border-b border-slate-200 text-xs font-medium text-slate-500">
                   <th className="py-2.5 px-5">이름</th>
-                  <th className="py-2.5 px-4">부서</th>
+                  <th className="py-2.5 px-4">호칭</th>
                   <th className="py-2.5 px-4">권한</th>
                   <th className="py-2.5 px-4 text-right">합류일</th>
                   {isAdmin && <th className="py-2.5 px-5 text-right">관리</th>}
@@ -270,7 +278,37 @@ export function TeamManagementView({
                         </span>
                       </div>
                     </td>
-                    <td className="py-3 px-4 text-xs text-slate-600">{m.department || '—'}</td>
+                    <td className="py-3 px-4 text-xs text-slate-600">
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-slate-900">
+                          {isNicknameMissing(m.department) ? '—' : m.department}
+                        </span>
+                        {m.uid === user.uid && onEditMyNickname && (
+                          <button
+                            type="button"
+                            onClick={onEditMyNickname}
+                            title="내 호칭 수정"
+                            aria-label="내 호칭 수정"
+                            className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[11px] font-medium text-blue-600 hover:bg-blue-50 rounded-md transition-colors"
+                          >
+                            <Pencil className="w-3 h-3" />
+                            수정
+                          </button>
+                        )}
+                        {m.uid !== user.uid && isAdmin && m.role !== 'owner' && (
+                          <button
+                            type="button"
+                            onClick={() => setEditingMember(m)}
+                            title={`${m.displayName}님 호칭 수정`}
+                            aria-label={`${m.displayName}님 호칭 수정`}
+                            className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[11px] font-medium text-blue-600 hover:bg-blue-50 rounded-md transition-colors"
+                          >
+                            <Pencil className="w-3 h-3" />
+                            수정
+                          </button>
+                        )}
+                      </div>
+                    </td>
                     <td className="py-3 px-4 text-xs">
                       {isAdmin && m.role !== 'owner' ? (
                         <select
@@ -353,6 +391,31 @@ export function TeamManagementView({
           </form>
         )}
       </div>
+
+      {editingMember && (
+        <NicknameModal
+          key={`${editingMember.uid}-${editingMember.department}`}
+          title="팀원 호칭 수정"
+          description={`${editingMember.displayName || '팀원'}님이 사용할 호칭을 정해 주세요.`}
+          initialValue={isNicknameMissing(editingMember.department) ? '' : editingMember.department}
+          allowClose
+          onClose={() => setEditingMember(null)}
+          submitLabel="저장"
+          onSave={async (value) => {
+            if (editingMember.role === 'owner') {
+              throw new Error('소유자의 호칭은 관리자가 바꿀 수 없습니다.');
+            }
+            const saved = await updateMemberNickname(
+              workspace.id,
+              editingMember.uid,
+              editingMember.role,
+              value
+            );
+            setEditingMember(null);
+            onToast(`${editingMember.displayName || '팀원'}님의 호칭이 '${saved}'(으)로 수정되었습니다.`);
+          }}
+        />
+      )}
     </div>
   );
 }

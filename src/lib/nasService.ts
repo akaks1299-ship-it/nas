@@ -54,6 +54,7 @@ import {
   uploadFileToOneDrive,
 } from './onedriveStorage';
 import {
+  DEFAULT_NICKNAME_PLACEHOLDER,
   generateInviteCode,
   generateSafeId,
   isTextPreviewable,
@@ -249,6 +250,12 @@ export async function joinWorkspaceByInvite(
     throw new Error('올바른 형식의 초대 코드를 입력해 주세요. (예: TV-AB12CD34)');
   }
 
+  // 호칭(회원 문서의 department 필드)은 필수입니다. 빈 값·'구성원' 같은 기본값으로 대체하지 않습니다.
+  const cleanDept = truncate(department, SCHEMA_LIMITS.NICKNAME_MAX);
+  if (!cleanDept || cleanDept === DEFAULT_NICKNAME_PLACEHOLDER) {
+    throw new Error('호칭을 입력해 주세요.');
+  }
+
   // 뒤에서 users/{uid} 문서를 갱신(updateDefaultWorkspace)하므로 프로필 문서가 먼저 있도록 보장합니다.
   await ensureUserProfile(user);
 
@@ -269,7 +276,6 @@ export async function joinWorkspaceByInvite(
   }
 
   const wsId = invite.workspaceId;
-  const cleanDept = truncate(department || '구성원', SCHEMA_LIMITS.DEPARTMENT_MAX);
 
   try {
     // 이미 참여 중인지 확인합니다.
@@ -1393,6 +1399,60 @@ export async function updateMemberRole(
       department: truncate(department, SCHEMA_LIMITS.DEPARTMENT_MAX),
       updatedAt: serverTimestamp(),
     });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+/**
+ * 로그인한 팀원이 자기 자신의 호칭을 바꿉니다.
+ * (회원 문서의 department 필드 — Firestore 규칙상 본인은 role을 바꾸지 않는 선에서
+ *  displayName·photoURL·department·updatedAt만 갱신할 수 있습니다.)
+ */
+export async function updateMyNickname(
+  workspaceId: string,
+  uid: string,
+  nickname: string
+): Promise<string> {
+  const clean = truncate(nickname, SCHEMA_LIMITS.NICKNAME_MAX);
+  if (!clean || clean === DEFAULT_NICKNAME_PLACEHOLDER) {
+    throw new Error('호칭을 입력해 주세요.');
+  }
+  const path = `workspaces/${workspaceId}/members/${uid}`;
+  try {
+    await updateDoc(doc(db, 'workspaces', workspaceId, 'members', uid), {
+      department: clean,
+      updatedAt: serverTimestamp(),
+    });
+    return clean;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+/**
+ * 워크스페이스 관리자가 다른 팀원(소유자 제외)의 호칭을 바꿉니다.
+ * (배포된 Firestore 규칙의 "Workspace Admin updates member role/department" 분기를 그대로 이용합니다.
+ *  role은 기존 값 그대로 넘겨 권한이 바뀌지 않게 합니다.)
+ */
+export async function updateMemberNickname(
+  workspaceId: string,
+  memberUid: string,
+  role: 'admin' | 'editor' | 'viewer',
+  nickname: string
+): Promise<string> {
+  const clean = truncate(nickname, SCHEMA_LIMITS.NICKNAME_MAX);
+  if (!clean || clean === DEFAULT_NICKNAME_PLACEHOLDER) {
+    throw new Error('호칭을 입력해 주세요.');
+  }
+  const path = `workspaces/${workspaceId}/members/${memberUid}`;
+  try {
+    await updateDoc(doc(db, 'workspaces', workspaceId, 'members', memberUid), {
+      role,
+      department: clean,
+      updatedAt: serverTimestamp(),
+    });
+    return clean;
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }

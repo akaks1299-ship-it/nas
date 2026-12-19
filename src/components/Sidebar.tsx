@@ -7,6 +7,7 @@ import {
   HardDrive,
   Link2,
   LogOut,
+  Pencil,
   Star,
   Trash2,
   Users,
@@ -43,6 +44,10 @@ interface SidebarProps {
     shares: number;
     members: number;
   };
+  /** 현재 워크스페이스에서 내가 정한 호칭 (회원 문서 department) */
+  myNickname?: string;
+  /** 내 호칭 수정 모달 열기 (없으면 수정 버튼을 숨깁니다) */
+  onEditNickname?: () => void;
   mobileOpen: boolean;
   onCloseMobile: () => void;
 }
@@ -65,6 +70,8 @@ export function Sidebar({
   counts,
   storageEngine = 'firebase_inline',
   storageUsage,
+  myNickname,
+  onEditNickname,
   mobileOpen,
   onCloseMobile,
 }: SidebarProps) {
@@ -319,36 +326,49 @@ export function Sidebar({
       )}
 
       {/* User Account Footer */}
-      <div className="p-3 border-t border-slate-200 flex items-center justify-between gap-2">
+      <div className="p-3 border-t border-slate-200 flex items-center justify-between gap-1.5">
         <div className="flex items-center gap-2.5 min-w-0">
           {user.photoURL ? (
             <img
               src={user.photoURL}
-              alt={user.displayName || '사용자'}
+              alt={myNickname || user.displayName || '사용자'}
               referrerPolicy="no-referrer"
               className="w-8 h-8 rounded-full object-cover border border-slate-200 shrink-0"
             />
           ) : (
             <div className="w-8 h-8 rounded-full bg-slate-200 text-slate-700 text-xs font-semibold flex items-center justify-center shrink-0">
-              {(user.displayName || user.email || 'U').charAt(0).toUpperCase()}
+              {(myNickname || user.displayName || user.email || 'U').charAt(0).toUpperCase()}
             </div>
           )}
           <div className="min-w-0">
             <p className="text-xs font-semibold text-slate-900 truncate">
-              {user.displayName || '팀원'}
+              {myNickname || user.displayName || '팀원'}
             </p>
             <p className="text-[11px] text-slate-500 truncate">{user.email}</p>
           </div>
         </div>
-        <button
-          type="button"
-          onClick={onSignOut}
-          title="로그아웃"
-          aria-label="로그아웃"
-          className="p-2 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors shrink-0"
-        >
-          <LogOut className="w-4 h-4" />
-        </button>
+        <div className="flex items-center shrink-0">
+          {onEditNickname && (
+            <button
+              type="button"
+              onClick={onEditNickname}
+              title="호칭 수정"
+              aria-label="호칭 수정"
+              className="p-2 text-slate-500 hover:text-blue-700 hover:bg-blue-50 rounded-lg transition-colors shrink-0"
+            >
+              <Pencil className="w-4 h-4" />
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onSignOut}
+            title="로그아웃"
+            aria-label="로그아웃"
+            className="p-2 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors shrink-0"
+          >
+            <LogOut className="w-4 h-4" />
+          </button>
+        </div>
       </div>
     </aside>
   );
