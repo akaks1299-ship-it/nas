@@ -246,11 +246,11 @@ export function TeamManagementView({
             <table className="w-full text-left border-collapse text-sm">
               <thead>
                 <tr className="bg-slate-50/70 border-b border-slate-200 text-xs font-medium text-slate-500">
-                  <th className="py-2.5 px-5">이름</th>
-                  <th className="py-2.5 px-4">호칭</th>
-                  <th className="py-2.5 px-4">권한</th>
-                  <th className="py-2.5 px-4 text-right">합류일</th>
-                  {isAdmin && <th className="py-2.5 px-5 text-right">관리</th>}
+                  <th className="py-2.5 px-5 whitespace-nowrap">이름</th>
+                  <th className="py-2.5 px-4 whitespace-nowrap">호칭</th>
+                  <th className="py-2.5 px-4 whitespace-nowrap">권한</th>
+                  <th className="py-2.5 px-4 text-right whitespace-nowrap">합류일</th>
+                  {isAdmin && <th className="py-2.5 px-5 text-right whitespace-nowrap">관리</th>}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -270,7 +270,7 @@ export function TeamManagementView({
                             {m.displayName.charAt(0).toUpperCase()}
                           </div>
                         )}
-                        <span className="font-medium text-slate-900">
+                        <span className="font-medium text-slate-900 whitespace-nowrap">
                           {m.displayName}
                           {m.uid === user.uid && (
                             <span className="text-xs text-slate-400 font-normal ml-1.5">(나)</span>
@@ -279,7 +279,7 @@ export function TeamManagementView({
                       </div>
                     </td>
                     <td className="py-3 px-4 text-xs text-slate-600">
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex items-center gap-1.5 whitespace-nowrap">
                         <span className="text-slate-900">
                           {isNicknameMissing(m.department) ? '—' : m.department}
                         </span>
@@ -289,7 +289,7 @@ export function TeamManagementView({
                             onClick={onEditMyNickname}
                             title="내 호칭 수정"
                             aria-label="내 호칭 수정"
-                            className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[11px] font-medium text-blue-600 hover:bg-blue-50 rounded-md transition-colors"
+                            className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[11px] font-medium text-blue-600 hover:bg-blue-50 rounded-md transition-colors whitespace-nowrap"
                           >
                             <Pencil className="w-3 h-3" />
                             수정
@@ -301,7 +301,7 @@ export function TeamManagementView({
                             onClick={() => setEditingMember(m)}
                             title={`${m.displayName}님 호칭 수정`}
                             aria-label={`${m.displayName}님 호칭 수정`}
-                            className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[11px] font-medium text-blue-600 hover:bg-blue-50 rounded-md transition-colors"
+                            className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[11px] font-medium text-blue-600 hover:bg-blue-50 rounded-md transition-colors whitespace-nowrap"
                           >
                             <Pencil className="w-3 h-3" />
                             수정
