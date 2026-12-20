@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>경남회관 NAS — 동영상 미리보기 384px 모바일 프레임 (임시)</title>
+    <style>
+      html, body { margin: 0; padding: 0; background: #cbd5e1; }
+      .stage { width: 384px; margin: 0 auto; background: #fff; }
+      iframe { display: block; width: 384px; height: 900px; border: 0; background: #fff; }
+    </style>
+  </head>
+  <body>
+    <div class="stage">
+      <iframe id="app" data-verify-frame="384" title="경남회관 NAS 384px" src="./verify-video.html?case=stream"></iframe>
+    </div>
+    <script>
+      const q = new URLSearchParams(location.search);
+      const kase = q.get('case') || 'stream';
+      const h = Number(q.get('h') || 900);
+      const frame = document.getElementById('app');
+      frame.style.height = h + 'px';
+      frame.src = './verify-video.html?case=' + encodeURIComponent(kase) + '&frame=384';
+    </script>
+  </body>
+</html>
