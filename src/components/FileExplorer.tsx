@@ -372,7 +372,15 @@ export function FileExplorer({
     breadcrumbs.length >= 2 ? breadcrumbs[breadcrumbs.length - 2].id : 'root';
   const parentFolderName =
     breadcrumbs.length >= 2 ? breadcrumbs[breadcrumbs.length - 2].name : '전체 파일';
-  const goToParentFolder = () => onChangeFolder(parentFolderId);
+  /** 폴더로 이동합니다. 검색 중에 검색 결과에서 폴더를 열면 검색어를 비워
+   *  새로 들어간 폴더의 내용이 이전 검색어 필터에 가려 보이지 않는 일을 막습니다. */
+  const enterFolder = (folderId: string) => {
+    if (searchQuery) setSearchQuery('');
+    setKeyboardFocusId(null);
+    onChangeFolder(folderId);
+  };
+
+  const goToParentFolder = () => enterFolder(parentFolderId);
 
   // Filter & sort visible items
   const visibleNodes = useMemo(() => {
@@ -542,7 +550,7 @@ export function FileExplorer({
     lastAnchorIdRef.current = node.id;
     setKeyboardFocusId(node.id);
     if (node.type === 'folder' && mode === 'drive') {
-      onChangeFolder(node.id);
+      enterFolder(node.id);
     } else {
       onSelectNode(node);
     }
@@ -1253,7 +1261,7 @@ export function FileExplorer({
             : null;
         if (!targetNode) return;
         e.preventDefault();
-        if (targetNode.type === 'folder' && mode === 'drive') onChangeFolder(targetNode.id);
+        if (targetNode.type === 'folder' && mode === 'drive') enterFolder(targetNode.id);
         else onSelectNode(targetNode);
         return;
       }
@@ -1687,7 +1695,7 @@ export function FileExplorer({
         <div className="flex items-center gap-1.5 min-w-0 text-sm">
           <button
             type="button"
-            onClick={() => mode === 'drive' && onChangeFolder('root')}
+            onClick={() => mode === 'drive' && enterFolder('root')}
             data-drop-target-key="crumb:root"
             data-drop-folder-id="root"
             onDragOver={(e) => handleDragOverTarget(e, 'crumb:root', 'root')}
@@ -1708,7 +1716,7 @@ export function FileExplorer({
               <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
               <button
                 type="button"
-                onClick={() => onChangeFolder(crumb.id)}
+                onClick={() => enterFolder(crumb.id)}
                 data-drop-target-key={`crumb:${crumb.id}`}
                 data-drop-folder-id={crumb.id}
                 onDragOver={(e) => handleDragOverTarget(e, `crumb:${crumb.id}`, crumb.id)}
@@ -2815,7 +2823,7 @@ export function FileExplorer({
               role="menuitem"
               onClick={() => {
                 close();
-                if (node.type === 'folder' && mode === 'drive') onChangeFolder(node.id);
+                if (node.type === 'folder' && mode === 'drive') enterFolder(node.id);
                 else onSelectNode(node);
               }}
               className={menuItemClass}
