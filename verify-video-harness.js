@@ -50576,7 +50576,7 @@ function Harness() {
     window.__setCase = setKase;
   }, []);
   return /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("div", { className: "h-screen flex bg-slate-50", children: [
-    /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("div", { className: "hidden md:flex flex-col flex-1 min-w-0 border-r border-slate-200 bg-white", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("div", { className: "flex flex-col flex-1 min-w-0 border-r border-slate-200 bg-white", children: [
       /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("div", { className: "px-6 py-4 border-b border-slate-200", children: [
         /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("p", { className: "text-sm font-semibold text-slate-900", children: "\uACBD\uB0A8\uD68C\uAD00 NAS \xB7 \uB3D9\uC601\uC0C1 \uBBF8\uB9AC\uBCF4\uAE30 \uAC80\uC99D" }),
         /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("p", { className: "text-xs text-slate-500 mt-0.5", children: [
