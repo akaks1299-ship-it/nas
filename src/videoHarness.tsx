@@ -39,7 +39,7 @@ async function streamedMp4(): Promise<Response> {
         controller.close();
         return;
       }
-      await new Promise((r) => setTimeout(r, 60));
+      await new Promise((r) => setTimeout(r, 350));
       controller.enqueue(bytes.slice(offset, offset + chunk));
       offset += chunk;
     },
