@@ -58,12 +58,16 @@ export function isUnsupportedVideo(mimeType: string, name: string): boolean {
   const lowerMime = (mimeType || '').toLowerCase();
   const ext = fileExtension(name);
   if (UNSUPPORTED_VIDEO_EXTENSIONS.includes(ext)) return true;
+  // MIME 판정은 video/* 일 때만 — audio/mpeg(mp3) 같은 오디오 파일을 동영상으로 오인하지 않습니다.
+  if (!lowerMime.startsWith('video/')) return false;
   return (
     lowerMime.includes('matroska') ||
     lowerMime.includes('x-msvideo') ||
     lowerMime.includes('x-ms-wmv') ||
     lowerMime.includes('x-flv') ||
-    lowerMime.includes('mpeg')
+    lowerMime.includes('mpeg') ||
+    lowerMime.includes('3gpp') ||
+    lowerMime.includes('ogg')
   );
 }
 
