@@ -36,6 +36,8 @@ import {
   SCHEMA_LIMITS,
 } from '../lib/validation';
 import { NodeIcon } from './FileExplorer';
+import { VideoPreview } from './VideoPreview';
+import { isVideoFile } from '../lib/videoPreview';
 import { folderSizeText, type FolderStats } from '../lib/folderSize';
 import { trashDaysLeftBadge, trashDaysLeftText } from '../lib/trashRetention';
 
@@ -108,6 +110,9 @@ export function FileInspectorDrawer({
     ) {
       return;
     }
+
+    // 동영상은 VideoPreview 컴포넌트가 스트리밍 URL/Blob 폴백으로 직접 처리합니다.
+    if (isVideoFile(node.mimeType, node.name)) return;
 
     const canPreview =
       isImagePreviewable(node.mimeType, node.name) ||
@@ -361,7 +366,14 @@ export function FileInspectorDrawer({
         {node.type === 'file' && node.storageProvider !== 'external_link' && (
           <div>
             <h3 className="text-xs font-semibold text-slate-700 mb-2">파일 미리보기</h3>
-            {previewLoading ? (
+            {isVideoFile(node.mimeType, node.name) ? (
+              <VideoPreview
+                workspaceId={workspaceId}
+                node={node}
+                githubConfig={githubConfig}
+                onDownload={onDownload}
+              />
+            ) : previewLoading ? (
               <div className="h-44 rounded-lg border border-slate-200 bg-slate-50 flex items-center justify-center gap-2 text-xs text-slate-500">
                 <Loader2 className="w-4 h-4 animate-spin" />
                 불러오는 중...

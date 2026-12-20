@@ -10,6 +10,7 @@ import {
   FileCode,
   FileImage,
   FileText,
+  FileVideo,
   Folder,
   FolderInput,
   FolderPlus,
@@ -36,6 +37,7 @@ import type {
   WorkspaceRole,
 } from '../types/nas';
 import { isImageThumbnailNode } from '../lib/thumbnailLoader';
+import { isVideoFile } from '../lib/videoPreview';
 import { buildFolderStats, folderSizeShort, folderSizeText, folderSizeTitle } from '../lib/folderSize';
 import { trashDaysLeftBadge, trashDaysLeftText } from '../lib/trashRetention';
 import { NodeThumbnail } from './NodeThumbnail';
@@ -154,6 +156,8 @@ export function NodeIcon({ node, className = 'w-4 h-4' }: { node: NasNode; class
   if (node.type === 'folder') return <Folder className={`${className} text-blue-600`} />;
   if (node.storageProvider === 'external_link')
     return <ExternalLink className={`${className} text-slate-600`} />;
+  if (isVideoFile(node.mimeType, node.name))
+    return <FileVideo className={`${className} text-rose-500`} />;
   const cat = getFileCategory(node.type, node.mimeType, node.name);
   switch (cat) {
     case 'image':
