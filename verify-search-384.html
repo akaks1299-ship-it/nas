@@ -1,0 +1,256 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>경남회관 NAS — 384px 검색 터치 검증 (임시)</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        background: #cbd5e1;
+        font-family: system-ui, sans-serif;
+      }
+      .stage {
+        width: 384px;
+        margin: 0 auto;
+        background: #fff;
+      }
+      iframe {
+        display: block;
+        width: 384px;
+        height: 900px;
+        border: 0;
+        background: #fff;
+      }
+      #harness {
+        position: fixed;
+        top: 12px;
+        left: 12px;
+        width: 700px;
+        background: #0f172a;
+        color: #e2e8f0;
+        border-radius: 10px;
+        padding: 12px;
+        font-size: 12px;
+        box-shadow: 0 6px 20px rgba(0, 0, 0, 0.25);
+      }
+      #harness button {
+        margin: 0 6px 6px 0;
+        padding: 6px 10px;
+        border-radius: 6px;
+        border: 1px solid #334155;
+        background: #1e293b;
+        color: #f8fafc;
+        font-size: 12px;
+        cursor: pointer;
+      }
+      #log {
+        margin: 6px 0 0;
+        max-height: 380px;
+        overflow: auto;
+        white-space: pre-wrap;
+        font: 11px/1.45 ui-monospace, monospace;
+        color: #a5f3fc;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="harness">
+      <strong>384px 검색 터치 검증 하네스 (임시)</strong><br />
+      <button id="btn-folder-tap" type="button">1. '전기' 검색 → 폴더 빠른 터치 탭</button>
+      <button id="btn-file-tap" type="button">2. '월말검침' 검색 → 파일 빠른 터치 탭</button>
+      <button id="btn-close-drawer" type="button">상세 닫기</button>
+      <button id="btn-longpress" type="button">3. 본문 320ms 롱프레스 → 선택 모드</button>
+      <button id="btn-handle-drag" type="button">4. ⋮⋮ 핸들 10px 드래그 → 배지</button>
+      <button id="btn-back" type="button">5. 뒤로가기 (history.back)</button>
+      <button id="btn-clear" type="button">로그 지우기</button>
+      <pre id="log"></pre>
+    </div>
+    <div class="stage">
+      <iframe id="app" data-verify-frame="384" title="경남회관 NAS 384px" src="./?v=3bf2798&t=vs1"></iframe>
+    </div>
+    <script>
+      const frame = document.getElementById('app');
+      const logEl = document.getElementById('log');
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+      const log = (label, data) => {
+        logEl.textContent += `[${label}] ${typeof data === 'string' ? data : JSON.stringify(data)}\n`;
+        logEl.scrollTop = logEl.scrollHeight;
+      };
+      const w = () => frame.contentWindow;
+      const d = () => frame.contentDocument;
+      const mkTouch = (target, x, y, id = 77) =>
+        new (w().Touch)({
+          identifier: id,
+          target,
+          clientX: x,
+          clientY: y,
+          pageX: x,
+          pageY: y,
+          screenX: x,
+          screenY: y,
+          radiusX: 8,
+          radiusY: 8,
+          rotationAngle: 0,
+          force: 1,
+        });
+      const fire = (target, type, touches, changed) =>
+        target.dispatchEvent(
+          new (w().TouchEvent)(type, {
+            bubbles: true,
+            cancelable: true,
+            touches,
+            targetTouches: touches,
+            changedTouches: changed || touches,
+          })
+        );
+      const setSearch = (value) => {
+        const input = d().querySelector('input[placeholder^="파일명"]');
+        if (!input) return false;
+        const setter = Object.getOwnPropertyDescriptor(w().HTMLInputElement.prototype, 'value').set;
+        setter.call(input, value);
+        input.dispatchEvent(new (w().Event)('input', { bubbles: true }));
+        return true;
+      };
+      const state = () => {
+        const search = d().querySelector('input[placeholder^="파일명"]')?.value ?? null;
+        const nodes = [...d().querySelectorAll('[data-node-id]')];
+        return {
+          search,
+          view: nodes[0] ? nodes[0].tagName.toLowerCase() : null,
+          names: nodes.map((n) => n.querySelector('p')?.textContent?.trim()),
+          crumbs: [...d().querySelectorAll('button')]
+            .filter((b) => b.className.includes('rounded px-1 -mx-1'))
+            .map((b) => b.textContent.trim()),
+          checkboxes: d().querySelectorAll('[data-node-id] input[type="checkbox"]').length,
+          drawer: d().querySelector('aside h2')?.textContent?.trim() ?? null,
+          drawerOverlay: (() => {
+            const a = d().querySelector('aside');
+            return a ? a.className.includes('fixed inset-0') : false;
+          })(),
+          badge: !!d().querySelector('[data-touch-drag-badge]'),
+        };
+      };
+      const findRow = (text) =>
+        [...d().querySelectorAll('[data-node-id]')].find((r) => {
+          const p = r.querySelector('p');
+          return p && p.textContent.trim() === text;
+        });
+
+      document.getElementById('btn-clear').addEventListener('click', () => {
+        logEl.textContent = '';
+      });
+
+      // 1) 검색 결과 폴더를 빠른 터치(80ms)로 탭 → 폴더 진입 + 검색어 초기화 확인
+      document.getElementById('btn-folder-tap').addEventListener('click', async () => {
+        setSearch('전기');
+        await sleep(350);
+        log('folder-tap:검색 직후', state());
+        const row = [...d().querySelectorAll('tr[data-node-id]')].find((r) => {
+          const p = r.querySelector('p');
+          return p && p.textContent.trim() === '전기';
+        });
+        if (!row) return log('folder-tap', '전기 폴더 행 없음');
+        const p = row.querySelector('p');
+        const rect = p.getBoundingClientRect();
+        const x = rect.left + Math.min(40, rect.width / 2);
+        const y = rect.top + rect.height / 2;
+        const t = mkTouch(p, x, y);
+        fire(p, 'touchstart', [t]);
+        await sleep(80);
+        fire(p, 'touchend', [], [mkTouch(p, x, y)]);
+        await sleep(30);
+        p.dispatchEvent(new (w().MouseEvent)('click', { bubbles: true, cancelable: true }));
+        await sleep(500);
+        log('folder-tap:탭 후', state());
+      });
+
+      // 2) 검색 결과 파일을 빠른 터치로 탭 → 상세 패널 열림 확인
+      document.getElementById('btn-file-tap').addEventListener('click', async () => {
+        setSearch('월말검침');
+        await sleep(350);
+        log('file-tap:검색 직후', state());
+        const row = [...d().querySelectorAll('tr[data-node-id]')].find((r) => {
+          const p = r.querySelector('p');
+          return p && p.textContent.includes('월말검침');
+        });
+        if (!row) return log('file-tap', '월말검침 파일 행 없음');
+        const p = row.querySelector('p');
+        const rect = p.getBoundingClientRect();
+        const x = rect.left + Math.min(40, rect.width / 2);
+        const y = rect.top + rect.height / 2;
+        const t = mkTouch(p, x, y);
+        fire(p, 'touchstart', [t]);
+        await sleep(80);
+        fire(p, 'touchend', [], [mkTouch(p, x, y)]);
+        await sleep(30);
+        p.dispatchEvent(new (w().MouseEvent)('click', { bubbles: true, cancelable: true }));
+        await sleep(700);
+        log('file-tap:탭 후', state());
+      });
+
+      document.getElementById('btn-close-drawer').addEventListener('click', async () => {
+        const btn = d().querySelector('button[aria-label="상세 패널 닫기"]');
+        if (btn) btn.click();
+        await sleep(300);
+        log('close-drawer', state());
+      });
+
+      // 3) 본문 320ms 롱프레스 회귀 확인
+      document.getElementById('btn-longpress').addEventListener('click', async () => {
+        const badge = d().querySelector('button[aria-label="상세 패널 닫기"]');
+        if (badge) {
+          badge.click();
+          await sleep(200);
+        }
+        const row = d().querySelector('[data-node-id]');
+        if (!row) return log('longpress', '행 없음');
+        const p = row.querySelector('p');
+        const rect = p.getBoundingClientRect();
+        const x = rect.left + Math.min(40, rect.width / 2);
+        const y = rect.top + rect.height / 2;
+        fire(p, 'touchstart', [mkTouch(p, x, y)]);
+        await sleep(180);
+        log('longpress:+180ms', state());
+        await sleep(220);
+        log('longpress:+400ms (선택 모드 진입 기대)', state());
+        fire(p, 'touchend', [], [mkTouch(p, x, y)]);
+        await sleep(120);
+        w().dispatchEvent(new (w().KeyboardEvent)('keydown', { key: 'Escape', bubbles: true }));
+        await sleep(250);
+        log('longpress:Esc 후', state());
+      });
+
+      // 4) ⋮⋮ 핸들 10px 드래그 회귀 확인
+      document.getElementById('btn-handle-drag').addEventListener('click', async () => {
+        const row = d().querySelector('[data-node-id]');
+        if (!row) return log('handle-drag', '행 없음');
+        const handle = row.querySelector('[data-drag-handle]');
+        if (!handle) return log('handle-drag', '핸들 없음');
+        const rect = handle.getBoundingClientRect();
+        const x = rect.left + rect.width / 2;
+        const y = rect.top + rect.height / 2;
+        fire(handle, 'touchstart', [mkTouch(handle, x, y)]);
+        await sleep(40);
+        log('handle-drag:이동 전', state());
+        const tm = mkTouch(handle, x + 18, y + 4);
+        fire(handle, 'touchmove', [tm], [tm]);
+        await sleep(120);
+        log('handle-drag:18px 이동 후 (배지 기대)', state());
+        fire(handle, 'touchcancel', [], [mkTouch(handle, x + 18, y + 4)]);
+        await sleep(200);
+        log('handle-drag:취소 후', state());
+      });
+
+      // 5) 안드로이드 뒤로가기(popstate) 확인
+      document.getElementById('btn-back').addEventListener('click', async () => {
+        log('back:전', state());
+        w().history.back();
+        await sleep(500);
+        log('back:후', state());
+      });
+    </script>
+  </body>
+</html>
