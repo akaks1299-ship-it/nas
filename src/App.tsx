@@ -9,7 +9,7 @@ import {
   query,
   where,
 } from 'firebase/firestore';
-import { Loader2, Menu, X, Zap } from 'lucide-react';
+import { Loader2, Menu, Zap } from 'lucide-react';
 import type {
   ActivityLog,
   GitHubStorageConfig,
@@ -87,10 +87,12 @@ import { Sidebar } from './components/Sidebar';
 import { StorageSettingsView } from './components/StorageSettingsView';
 import { TeamManagementView } from './components/TeamManagementView';
 import { UploadProgressOverlay } from './components/UploadProgressOverlay';
+import { ToastNotification, useToast } from './components/ToastNotification';
 import { buildFolderStats } from './lib/folderSize';
 import { isTrashExpired } from './lib/trashRetention';
 import { downloadNodesAsZip, pickOutermost, safeZipSegment, todayStamp } from './lib/zipDownload';
 import { createAbortError, isAbortError } from './lib/downloadTransfer';
+import { restoreTrashedNodes, undoResultToast } from './lib/trashUndo';
 
 /** 취소 가능한 짧은 대기 (여러 파일을 순서대로 저장할 때 파일 사이 간격용) */
 function waitWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
@@ -117,12 +119,6 @@ const GUNCHIM_URL = 'https://akaks1299-ship-it.github.io/GUNCHIM/';
 
 // 앱 아이콘(public/icon-192.png) — 안드로이드 앱 아이콘·브라우저 탭 파비콘과 같은 이미지
 const NAS_LOGO_URL = `${import.meta.env.BASE_URL}icon-192.png`;
-
-interface ToastState {
-  id: number;
-  message: string;
-  tone: 'default' | 'error';
-}
 
 /** 브라우저 히스토리에 쌓는 앱 화면 상태 (안드로이드 뒤로가기 연동) */
 interface NasHistoryState {
@@ -160,7 +156,8 @@ function NasWorkspaceApp() {
   const [multiDownloadChoice, setMultiDownloadChoice] = useState<NasNode[] | null>(null);
   // 진행 중인 다운로드 요청을 취소하기 위한 AbortController (단일 · 여러 파일 · ZIP 공통)
   const downloadAbortRef = useRef<AbortController | null>(null);
-  const [toast, setToast] = useState<ToastState | null>(null);
+  // 토스트(+선택적 액션 버튼: 예 '취소하기') — 표시·자동 닫힘·중복 클릭 가드는 훅 안에서 처리합니다.
+  const { toast, showToast, handleToastAction, dismissToast } = useToast();
   // 내 호칭 수정 모달 (사이드바 프로필 영역 · 팀원 관리에서 열기)
   const [nicknameEditOpen, setNicknameEditOpen] = useState(false);
   // OneDrive 실제 드라이브 잔여 용량(참고 표시) — NAS 저장 상한(100GB)과 별개
@@ -176,14 +173,6 @@ function NasWorkspaceApp() {
   // 폴더 진입 · 메뉴 이동 · 상세보기를 window.history에 쌓아 두고,
   // 폰의 뒤로가기에서 사이트를 벗어나지 않고 앱의 이전 화면으로 돌아오게 합니다.
   // (popstate로 되돌린 뒤에는 history.state가 이미 그 화면이므로 다시 push하지 않습니다.)
-
-  const showToast = (message: string, tone: 'default' | 'error' = 'default') => {
-    const id = Date.now();
-    setToast({ id, message, tone });
-    window.setTimeout(() => {
-      setToast((prev) => (prev?.id === id ? null : prev));
-    }, 4500);
-  };
 
   // 1. Auth readiness gate
   useEffect(() => {
@@ -914,10 +903,13 @@ function NasWorkspaceApp() {
     );
     let ok = 0;
     let failed = 0;
+    // 실제로 휴지통으로 옮긴 항목만 모읍니다 — 토스트의 「취소하기」로 이 항목들만 복원합니다.
+    const trashedNodes: NasNode[] = [];
     for (const node of tops) {
       try {
         await trashOrRestoreNode(workspace.id, node, toTrash, user);
         ok += 1;
+        if (toTrash) trashedNodes.push(node);
         if (selectedNodeId === node.id) setSelectedNodeId(null);
       } catch (err) {
         failed += 1;
@@ -925,13 +917,31 @@ function NasWorkspaceApp() {
       }
     }
     if (ok > 0) {
-      showToast(
-        toTrash
-          ? `${ok}개 항목을 휴지통으로 이동했습니다.`
-          : `${ok}개 항목을 복원했습니다.`
-      );
-    }
-    if (failed > 0) {
+      const failedSuffix = failed > 0 ? ` ${failed}개 항목은 처리하지 못했습니다.` : '';
+      if (toTrash) {
+        const workspaceId = workspace.id;
+        showToast(`${ok}개 항목을 휴지통으로 이동했습니다.${failedSuffix}`, failed > 0 ? 'error' : 'default', {
+          action: {
+            label: '취소하기',
+            onClick: async () => {
+              const outcome = await restoreTrashedNodes(
+                workspaceId,
+                trashedNodes,
+                user,
+                trashOrRestoreNode,
+                (node) => {
+                  if (selectedNodeId === node.id) setSelectedNodeId(null);
+                }
+              );
+              const result = undoResultToast(outcome);
+              showToast(result.message, result.tone);
+            },
+          },
+        });
+      } else {
+        showToast(`${ok}개 항목을 복원했습니다.${failedSuffix}`, failed > 0 ? 'error' : 'default');
+      }
+    } else if (failed > 0) {
       showToast(`${failed}개 항목을 처리하지 못했습니다.`, 'error');
     }
     return { ok, failed };
@@ -1254,11 +1264,26 @@ function NasWorkspaceApp() {
                   onTrashOrRestore={async (node, toTrash) => {
                     await trashOrRestoreNode(workspace.id, node, toTrash, user);
                     if (selectedNodeId === node.id) setSelectedNodeId(null);
-                    showToast(
-                      toTrash
-                        ? `'${node.name}'을(를) 휴지통으로 이동했습니다.`
-                        : `'${node.name}'을(를) 복원했습니다.`
-                    );
+                    if (!toTrash) {
+                      showToast(`'${node.name}'을(를) 복원했습니다.`);
+                      return;
+                    }
+                    const workspaceId = workspace.id;
+                    showToast(`'${node.name}'을(를) 휴지통으로 이동했습니다.`, 'default', {
+                      action: {
+                        label: '취소하기',
+                        onClick: async () => {
+                          try {
+                            await trashOrRestoreNode(workspaceId, node, false, user);
+                            if (selectedNodeId === node.id) setSelectedNodeId(null);
+                            showToast(`'${node.name}'을(를) 복원했습니다.`);
+                          } catch (err) {
+                            console.warn('Undo trash failed:', node.id, node.name, err);
+                            throw new Error(`'${node.name}'을(를) 복원하지 못했습니다. 잠시 후 다시 시도해 주세요.`);
+                          }
+                        },
+                      },
+                    });
                   }}
                   onPermanentDelete={async (node) => {
                     try {
@@ -1467,27 +1492,12 @@ function NasWorkspaceApp() {
         />
       )}
 
-      {/* Toast Notification */}
-      {toast && (
-        <div
-          role="status"
-          className={`fixed bottom-5 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-lg shadow-lg text-xs font-medium flex items-center gap-3 max-w-md ${
-            toast.tone === 'error'
-              ? 'bg-red-700 text-white'
-              : 'bg-slate-900 text-white'
-          }`}
-        >
-          <span>{toast.message}</span>
-          <button
-            type="button"
-            onClick={() => setToast(null)}
-            aria-label="알림 닫기"
-            className="text-white/70 hover:text-white shrink-0"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      )}
+      {/* Toast Notification (선택적 액션 버튼: 휴지통 이동 취소하기) */}
+      <ToastNotification
+        toast={toast}
+        onAction={() => void handleToastAction()}
+        onDismiss={dismissToast}
+      />
     </div>
   );
 }
