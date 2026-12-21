@@ -758,7 +758,7 @@ function VerifyApp() {
           Boolean(
             uploadReuse?.options?.workPhotoPathLabel === '1일작업 / 12월 / 21일 절연저항 측정' &&
               uploadReuse?.options?.preserveOriginal === true &&
-              uploadReuse?.options?.targetFolderId === 'fld_mock_3' &&
+              uploadReuse?.options?.targetFolderId === 'fld_mock_1' &&
               uploadReuse.files?.length === 1 &&
               text().includes("'1일작업 / 12월 / 21일 절연저항 측정'에 사진 1장을 올렸습니다.")
           ),
