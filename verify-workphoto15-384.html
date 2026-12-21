@@ -16,11 +16,13 @@
         var q = new URLSearchParams(location.search);
         var view = q.get('mode') || 'modal1';
         var title = q.get('title') || '';
+        var cb = q.get('cb') || '';
         var frame = document.getElementById('workphoto384');
         frame.src =
           '/nas/verify-workphoto15.html?embed=1&mode=' +
           encodeURIComponent(view) +
-          (title ? '&title=' + encodeURIComponent(title) : '');
+          (title ? '&title=' + encodeURIComponent(title) : '') +
+          (cb ? '&cb=' + encodeURIComponent(cb) : '');
       })();
     </script>
   </body>
