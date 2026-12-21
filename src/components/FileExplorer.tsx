@@ -107,12 +107,13 @@ interface FileExplorerProps {
   onOpenStorageSetup: () => void;
 }
 
-// 필터 탭은 「전체 · 문서 · 이미지」 3개만 둡니다.
+// 필터 탭은 「전체 · 문서 · 이미지 · 동영상」 4개만 둡니다.
 // (폴더·코드·압축 탭은 2026-12-17 요청으로 제거 — 코드·압축 파일은 「전체」에서 보입니다.)
 const CATEGORY_TABS: { id: FileCategory; label: string }[] = [
   { id: 'all', label: '전체' },
   { id: 'document', label: '문서' },
   { id: 'image', label: '이미지' },
+  { id: 'video', label: '동영상' },
 ];
 
 // 내부 파일·폴더 이동 드래그에만 쓰는 커스텀 MIME (외부 파일 업로드 드롭과 구분)
@@ -219,8 +220,10 @@ export function FileExplorer({
   const [searchQuery, setSearchQuery] = useState('');
   const [category, setCategory] = useState<FileCategory>('all');
   const [viewMode, setViewMode] = useState<'list' | 'grid'>('list');
-  const [sortField, setSortField] = useState<SortField>('name');
+  // 휴지통은 수정 날짜 오름차순(오래된 순)을 기본 정렬로 씁니다. 일반 화면은 기존처럼 이름 오름차순입니다.
+  const [sortField, setSortField] = useState<SortField>(mode === 'trash' ? 'updatedAt' : 'name');
   const [sortDir, setSortDir] = useState<SortDirection>('asc');
+  const prevModeRef = useRef(mode);
   const [isDraggingOver, setIsDraggingOver] = useState(false);
   // 기본값 OFF = 사진 자동 압축 업로드, 사용자가 직접 체크해야만 원본 화질로 업로드합니다.
   const [preserveOriginal, setPreserveOriginal] = useState(false);
@@ -514,6 +517,30 @@ export function FileExplorer({
       return sortDir === 'asc' ? cmp : -cmp;
     });
   }, [nodes, mode, currentFolderId, searchQuery, category, sortField, sortDir, folderStats]);
+
+  /** 필터 탭 전환: 「이미지·동영상」 탭은 그리드 보기로, 「전체·문서」 탭은 기본 목록 보기로 바꿉니다.
+   *  같은 탭 안에서 수동으로 고른 보기 전환(목록↔그리드)은 탭을 바꿀 때까지 그대로 둡니다. */
+  const selectCategoryTab = (nextCategory: FileCategory) => {
+    if (nextCategory === category) return;
+    setCategory(nextCategory);
+    setViewMode(nextCategory === 'image' || nextCategory === 'video' ? 'grid' : 'list');
+  };
+
+  // 화면(드라이브·최근·중요·휴지통)을 옮길 때 기본 정렬을 맞춥니다.
+  //  · 휴지통에 들어가면 수정 날짜 오름차순(오래된 순)
+  //  · 휴지통에서 나오면 일반 화면 기본 정렬(이름 오름차순)
+  useEffect(() => {
+    const prevMode = prevModeRef.current;
+    if (prevMode === mode) return;
+    prevModeRef.current = mode;
+    if (mode === 'trash') {
+      setSortField('updatedAt');
+      setSortDir('asc');
+    } else if (prevMode === 'trash') {
+      setSortField('name');
+      setSortDir('asc');
+    }
+  }, [mode]);
 
   const toggleSort = (field: SortField) => {
     if (sortField === field) {
@@ -2005,7 +2032,7 @@ export function FileExplorer({
             <button
               key={tab.id}
               type="button"
-              onClick={() => setCategory(tab.id)}
+              onClick={() => selectCategoryTab(tab.id)}
               className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
                 category === tab.id
                   ? 'bg-white text-slate-900 shadow-xs'

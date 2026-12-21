@@ -18,6 +18,7 @@ import { useState } from 'react';
 import type { NavSection, StorageEngine, UserMembershipRef, Workspace, WorkspaceRole } from '../types/nas';
 import type { OneDriveQuota } from '../lib/onedriveStorage';
 import { formatBytes, getRoleLabel } from '../lib/validation';
+import { APP_VERSION } from '../lib/version';
 import { InstallAppButton } from './InstallAppButton';
 
 interface SidebarProps {
@@ -111,6 +112,12 @@ export function Sidebar({
           />
           <span className="text-base font-bold tracking-tight text-slate-900 truncate">
             경남회관 NAS
+          </span>
+          <span
+            className="shrink-0 text-[11px] px-1.5 py-0.5 rounded-full bg-slate-100 text-slate-500 font-medium leading-none"
+            aria-label={`앱 버전 ${APP_VERSION}`}
+          >
+            {APP_VERSION}
           </span>
         </span>
         <div className="flex items-center gap-1 shrink-0">

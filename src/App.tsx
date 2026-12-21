@@ -89,6 +89,7 @@ import { TeamManagementView } from './components/TeamManagementView';
 import { UploadProgressOverlay } from './components/UploadProgressOverlay';
 import { ToastNotification, useToast } from './components/ToastNotification';
 import { buildFolderStats } from './lib/folderSize';
+import { APP_VERSION } from './lib/version';
 import { isTrashExpired } from './lib/trashRetention';
 import { downloadNodesAsZip, pickOutermost, safeZipSegment, todayStamp } from './lib/zipDownload';
 import { createAbortError, isAbortError } from './lib/downloadTransfer';
@@ -1228,6 +1229,12 @@ function NasWorkspaceApp() {
               className="w-6 h-6 rounded-md shrink-0"
             />
             <span className="min-w-0 truncate">경남회관 NAS</span>
+            <span
+              className="shrink-0 text-[11px] px-1.5 py-0.5 rounded-full bg-slate-100 text-slate-500 font-medium leading-none"
+              aria-label={`앱 버전 ${APP_VERSION}`}
+            >
+              {APP_VERSION}
+            </span>
           </span>
           <a
             href={GUNCHIM_URL}

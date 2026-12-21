@@ -26,7 +26,7 @@ export type NavSection =
   | 'team'
   | 'storage';
 
-export type FileCategory = 'all' | 'folder' | 'document' | 'image' | 'code' | 'archive' | 'other';
+export type FileCategory = 'all' | 'folder' | 'document' | 'image' | 'video' | 'code' | 'archive' | 'other';
 export type SortField = 'name' | 'updatedAt' | 'size';
 export type SortDirection = 'asc' | 'desc';
 

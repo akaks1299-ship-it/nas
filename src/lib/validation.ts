@@ -111,6 +111,28 @@ export function getFileCategory(type: 'folder' | 'file', mimeType: string, name:
   if (lowerMime.startsWith('image/') || ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp', 'ico'].includes(ext)) {
     return 'image';
   }
+  // 동영상 탭: video/* MIME 및 재생 가능·미지원 동영상 확장자 전체 (videoPreview.ts 목록과 맞춤)
+  if (
+    lowerMime.startsWith('video/') ||
+    [
+      'mp4',
+      'webm',
+      'mov',
+      'm4v',
+      'mkv',
+      'avi',
+      'wmv',
+      'flv',
+      'mpg',
+      'mpeg',
+      'mts',
+      'm2ts',
+      '3gp',
+      'ogv',
+    ].includes(ext)
+  ) {
+    return 'video';
+  }
   if (
     lowerMime.includes('pdf') ||
     lowerMime.includes('word') ||
