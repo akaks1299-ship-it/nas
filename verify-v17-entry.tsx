@@ -144,7 +144,7 @@ function VerifyApp() {
   const mode = params.get('mode') || 'main';
   const embed = params.get('embed') === '1';
 
-  const { toast, showToast, handleToastAction, dismissToast } = useToast();
+  const { toast, handleToastAction, dismissToast } = useToast();
   const [nodes] = useState<NasNode[]>(() => buildNodes());
   const [currentFolderId, setCurrentFolderId] = useState('root');
   const [explorerMode, setExplorerMode] = useState<NavSection>(mode === 'test' ? 'drive' : 'drive');
@@ -437,8 +437,5 @@ function VerifyApp() {
     </div>
   );
 }
-
-// /nas/ 하위에서 상대 경로 자산을 읽도록 base를 맞춥니다.
-void showToast;
 
 createRoot(document.getElementById('root')!).render(<VerifyApp />);
