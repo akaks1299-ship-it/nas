@@ -105,6 +105,7 @@ function openWorkPhotoModal(fileNames: string[]) {
 }
 
 const sleepSync = (ms: number) => new Promise((r) => setTimeout(r, ms));
+void sleepSync;
 
 interface CheckResult {
   name: string;
@@ -145,6 +146,7 @@ function VerifyApp() {
   const resetScenario = (next: Scenario) => {
     scenarioRef.current = next;
     callsRef.current = [];
+    idCounter.current = 0;
     setCurrentFolderId('root');
     setNodes(buildScenarioNodes(next));
     setScenario(next);
@@ -372,13 +374,13 @@ function VerifyApp() {
           text().includes('1일작업 / 12월 / 21일 절연저항 측정'),
           text().match(/저장 위치:[^\n]*/)?.[0] || ''
         );
-        // 원본 화질 체크박스 토글 확인
-        const checkbox = Array.from(document.querySelectorAll('input[type="checkbox"]')).find((c) =>
-          (c.parentElement?.textContent || '').includes('원본 화질로 올리기')
-        ) as HTMLInputElement | undefined;
+        // 모달 안의 원본 화질 체크박스 토글 확인
+        const dialog = document.querySelector('[role="dialog"]');
+        const checkbox = dialog?.querySelector('input[type="checkbox"]') as HTMLInputElement | null;
         check('모달: 원본 화질 체크박스 기본값 해제(자동 압축)', checkbox?.checked === false);
         checkbox?.click();
         await wait(60);
+        check('모달: 원본 화질 체크박스 체크됨', checkbox?.checked === true);
         const submitBtn = Array.from(document.querySelectorAll('button')).find(
           (b) => b.getAttribute('type') === 'submit' && b.textContent?.includes('올리기')
         ) as HTMLButtonElement;
@@ -400,7 +402,7 @@ function VerifyApp() {
           Boolean(
             uploadReuse?.options?.workPhotoPathLabel === '1일작업 / 12월 / 21일 절연저항 측정' &&
               uploadReuse?.options?.preserveOriginal === true &&
-              uploadReuse?.options?.targetFolderId === 'fld_mock_3'
+              uploadReuse?.options?.targetFolderId === 'fld_mock_1'
           ),
           JSON.stringify(uploadReuse?.options)
         );
