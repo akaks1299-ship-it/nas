@@ -31,7 +31,7 @@ await build({
         }));
         b.onResolve({ filter: /videoPreview(\.ts)?$/ }, (args) => ({ path: args.path, namespace: 'stub-video' }));
         b.onLoad({ filter: /.*/, namespace: 'stub-video' }, () => ({
-          contents: `export function isVideoFile(mimeType, name){ return /^(video\\/|\\.(mp4|webm|mov|m4v)$)/i.test(mimeType||'') || /\\.(mp4|webm|mov|m4v)$/i.test(name||''); }`,
+          contents: `export function isVideoFile(mimeType, name){ const m=(mimeType||'').toLowerCase(); const e=((name||'').split('.').pop()||'').toLowerCase(); return m.startsWith('video/') || ['mp4','webm','mov','m4v','mkv','avi','wmv','flv','mpg','mpeg','mts','m2ts','3gp','ogv'].includes(e); }`,
           loader: 'js',
         }));
       },
