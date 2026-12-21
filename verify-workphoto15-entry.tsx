@@ -258,6 +258,7 @@ function VerifyApp() {
   const resetScenario = (next: Scenario) => {
     scenarioRef.current = next;
     callsRef.current = [];
+    idCounter.current = 0;
     setCurrentFolderId('root');
     setExplorerMode('drive');
     setNodes(buildScenarioNodes(next));
@@ -768,13 +769,23 @@ function VerifyApp() {
         resetScenario('fresh');
         await wait(350);
         const driveOrder = rowOrder();
+        const expectedDriveOrder = [
+          'r2',
+          'r1',
+          'doc1',
+          'doc2',
+          'audio1',
+          'vid3',
+          'vid2',
+          'vid4',
+          'vid1',
+          'img1',
+          'img2',
+          'code1',
+        ];
         check(
-          '일반 폴더: 기본 정렬 유지 (폴더 먼저, 이름 오름차순)',
-          driveOrder.length > 0 &&
-            (driveOrder[0] === 'r1' || driveOrder[0] === 'r2') &&
-            (driveOrder[1] === 'r1' || driveOrder[1] === 'r2') &&
-            driveOrder[2] === 'img1' &&
-            driveOrder[3] === 'img2',
+          '일반 폴더: 기본 정렬 유지 (폴더 먼저, 이름 자연순 오름차순)',
+          JSON.stringify(driveOrder) === JSON.stringify(expectedDriveOrder),
           JSON.stringify(driveOrder)
         );
 
