@@ -220,9 +220,9 @@ export function FileExplorer({
   const [searchQuery, setSearchQuery] = useState('');
   const [category, setCategory] = useState<FileCategory>('all');
   const [viewMode, setViewMode] = useState<'list' | 'grid'>('list');
-  // 휴지통은 수정 날짜 오름차순(오래된 순)을 기본 정렬로 씁니다. 일반 화면은 기존처럼 이름 오름차순입니다.
+  // 휴지통은 수정 날짜 내림차순(최근 항목이 맨 위)을 기본 정렬로 씁니다. 일반 화면은 기존처럼 이름 오름차순입니다.
   const [sortField, setSortField] = useState<SortField>(mode === 'trash' ? 'updatedAt' : 'name');
-  const [sortDir, setSortDir] = useState<SortDirection>('asc');
+  const [sortDir, setSortDir] = useState<SortDirection>(mode === 'trash' ? 'desc' : 'asc');
   const prevModeRef = useRef(mode);
   const [isDraggingOver, setIsDraggingOver] = useState(false);
   // 기본값 OFF = 사진 자동 압축 업로드, 사용자가 직접 체크해야만 원본 화질로 업로드합니다.
@@ -527,7 +527,7 @@ export function FileExplorer({
   };
 
   // 화면(드라이브·최근·중요·휴지통)을 옮길 때 기본 정렬을 맞춥니다.
-  //  · 휴지통에 들어가면 수정 날짜 오름차순(오래된 순)
+  //  · 휴지통에 들어가면 수정 날짜 내림차순(최근 항목이 맨 위)
   //  · 휴지통에서 나오면 일반 화면 기본 정렬(이름 오름차순)
   useEffect(() => {
     const prevMode = prevModeRef.current;
@@ -535,7 +535,7 @@ export function FileExplorer({
     prevModeRef.current = mode;
     if (mode === 'trash') {
       setSortField('updatedAt');
-      setSortDir('asc');
+      setSortDir('desc');
     } else if (prevMode === 'trash') {
       setSortField('name');
       setSortDir('asc');

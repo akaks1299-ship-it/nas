@@ -113,12 +113,6 @@ export function Sidebar({
           <span className="text-base font-bold tracking-tight text-slate-900 truncate">
             경남회관 NAS
           </span>
-          <span
-            className="shrink-0 text-[11px] px-1.5 py-0.5 rounded-full bg-slate-100 text-slate-500 font-medium leading-none"
-            aria-label={`앱 버전 ${APP_VERSION}`}
-          >
-            {APP_VERSION}
-          </span>
         </span>
         <div className="flex items-center gap-1 shrink-0">
           <a
@@ -376,6 +370,14 @@ export function Sidebar({
             <LogOut className="w-4 h-4" />
           </button>
         </div>
+      </div>
+
+      {/* App Version — 사이드바 맨 아래 은은한 한 줄 */}
+      <div
+        className="px-4 py-1.5 border-t border-slate-200 bg-white text-[11px] text-slate-400 text-right select-none shrink-0"
+        aria-label={`앱 버전 ${APP_VERSION}`}
+      >
+        버전 {APP_VERSION}
       </div>
     </aside>
   );
