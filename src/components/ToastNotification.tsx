@@ -109,11 +109,11 @@ export function ToastNotification({ toast, onAction, onDismiss }: ToastNotificat
       role="status"
       aria-live="polite"
       data-testid="app-toast"
-      className={`fixed bottom-5 left-1/2 -translate-x-1/2 z-50 w-[calc(100vw-1.5rem)] sm:w-auto sm:max-w-[28rem] px-4 py-2.5 rounded-lg shadow-lg text-xs font-medium flex items-center gap-3 ${
+      className={`fixed bottom-5 left-1/2 -translate-x-1/2 z-50 w-[calc(100vw-1.5rem)] sm:w-auto sm:max-w-[32rem] px-4 py-2.5 rounded-lg shadow-lg text-xs font-medium flex items-center gap-3 ${
         toast.tone === 'error' ? 'bg-red-700 text-white' : 'bg-slate-900 text-white'
       }`}
     >
-      <span className="min-w-0 flex-1 break-words leading-relaxed">{toast.message}</span>
+      <span className="min-w-0 flex-1 text-left break-keep break-words leading-relaxed">{toast.message}</span>
       {toast.action && (
         <button
           type="button"
