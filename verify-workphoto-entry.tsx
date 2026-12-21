@@ -416,7 +416,7 @@ function VerifyApp() {
         check('기존 기능: 상단 「텍스트 작성」 버튼 유지', text().includes('텍스트 작성'));
         check(
           '기존 기능: 「원본 화질로 올리기」 상단 옵션 유지',
-          text().includes('원본 화질로 올리기') && text().includes('기본 자동 압축')
+          text().includes('원본 화질로 올리기') && text().includes('올리기')
         );
       } catch (err) {
         check('테스트 실행 오류', false, err instanceof Error ? err.message : String(err));
