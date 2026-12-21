@@ -225,7 +225,7 @@ export function FileExplorer({
   // 기본값 OFF = 사진 자동 압축 업로드, 사용자가 직접 체크해야만 원본 화질로 업로드합니다.
   const [preserveOriginal, setPreserveOriginal] = useState(false);
 
-  // 작업 사진(2장 이상)을 올리면 작업 제목을 필수로 받는 모달 스테이트
+  // 작업 사진(작업 사진 올리기 버튼은 1장 이상, 파일 업로드·드래그는 2장 이상)을 올리면 작업 제목을 필수로 받는 모달 스테이트
   const [pendingPhotoFiles, setPendingPhotoFiles] = useState<File[] | null>(null);
   const [photoFolderName, setPhotoFolderName] = useState('');
   const [photoPreserveOriginal, setPhotoPreserveOriginal] = useState(false);
@@ -1493,13 +1493,28 @@ export function FileExplorer({
     (file.type || '').toLowerCase().startsWith('image/') ||
     /\.(png|jpe?g|gif|webp|svg|bmp|ico|heic|heif|avif)$/i.test(file.name);
 
-  /** 업로드 진입점(파일 업로드 · 작업 사진 올리기 · 드래그앤드롭 공통):
-   *  이미지가 2장 이상이면 바로 올리지 않고 작업 사진 올리기 모달을 띄웁니다. */
+  /** 업로드 진입점(파일 업로드 · 드래그앤드롭):
+   *  이미지가 2장 이상이면 바로 올리지 않고 작업 사진 올리기 모달을 띄웁니다.
+   *  1장이면 기존처럼 현재 폴더에 바로 업로드합니다. */
   const beginUpload = (fileList: FileList | File[]) => {
     const files = Array.from(fileList);
     if (files.length === 0) return;
     const imageCount = files.filter(isImageFile).length;
     if (imageCount >= 2) {
+      openWorkPhotoModal(files);
+      return;
+    }
+    onUploadFiles(files, { preserveOriginal });
+  };
+
+  /** 업로드 진입점(작업 사진 올리기 버튼 전용):
+   *  이미지를 1장만 골라도 작업 사진 올리기 모달을 띄워
+   *  「일일작업 / 연도월 / DD일 제목」 자동 경로로 저장합니다. */
+  const beginWorkPhotoUpload = (fileList: FileList | File[]) => {
+    const files = Array.from(fileList);
+    if (files.length === 0) return;
+    const imageCount = files.filter(isImageFile).length;
+    if (imageCount >= 1) {
       openWorkPhotoModal(files);
       return;
     }
@@ -1747,7 +1762,8 @@ export function FileExplorer({
         }}
       />
 
-      {/* Hidden Photo Input: 안드로이드에서 갤러리 포토 피커(체크박스 다중 선택)를 바로 엽니다 */}
+      {/* Hidden Photo Input: 안드로이드에서 갤러리 포토 피커(체크박스 다중 선택)를 바로 엽니다
+          작업 사진 올리기 버튼 전용이라 이미지 1장만 골라도 작업 사진 올리기 모달을 엽니다 */}
       <input
         ref={photoInputRef}
         type="file"
@@ -1756,7 +1772,7 @@ export function FileExplorer({
         className="hidden"
         onChange={(e) => {
           if (e.target.files && e.target.files.length > 0) {
-            beginUpload(e.target.files);
+            beginWorkPhotoUpload(e.target.files);
             e.target.value = '';
           }
         }}
@@ -3144,8 +3160,9 @@ export function FileExplorer({
           <div className="w-full max-w-md max-h-[90vh] overflow-y-auto bg-white border border-slate-200 rounded-xl shadow-lg p-5 sm:p-6">
             <h3 className="text-base font-semibold text-slate-900 mb-1">작업 사진 올리기</h3>
             <p className="text-xs text-slate-500 mb-4 leading-relaxed">
-              사진 {pendingPhotoFiles.filter(isImageFile).length}장(총 {pendingPhotoFiles.length}개 파일)을
-              오늘 날짜의 작업 폴더에 자동으로 모아 올립니다.
+              {pendingPhotoFiles.length === 1 && pendingPhotoFiles.filter(isImageFile).length === 1
+                ? '사진 1장을 오늘 날짜의 작업 폴더에 자동으로 올립니다.'
+                : `사진 ${pendingPhotoFiles.filter(isImageFile).length}장(총 ${pendingPhotoFiles.length}개 파일)을 오늘 날짜의 작업 폴더에 자동으로 모아 올립니다.`}
             </p>
             <form onSubmit={submitPhotoFolderUpload} className="space-y-3.5">
               <div>
