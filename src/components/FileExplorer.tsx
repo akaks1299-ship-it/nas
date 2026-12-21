@@ -40,6 +40,16 @@ import { isImageThumbnailNode } from '../lib/thumbnailLoader';
 import { isVideoFile } from '../lib/videoPreview';
 import { buildFolderStats, folderSizeShort, folderSizeText, folderSizeTitle } from '../lib/folderSize';
 import { trashDaysLeftBadge, trashDaysLeftText } from '../lib/trashRetention';
+import {
+  DAILY_WORK_FOLDER_DEFAULT,
+  buildWorkFolderTitle,
+  findDailyWorkFolder,
+  findMonthFolder,
+  formatWorkPhotoPathLabel,
+  hasWorkDatePrefix,
+  monthFolderDefaultName,
+  resolveWorkPhotoPathPreview,
+} from '../lib/workPhotoPath';
 import { NodeThumbnail } from './NodeThumbnail';
 import { MoveNodesModal } from './MoveNodesModal';
 import {
@@ -73,8 +83,11 @@ interface FileExplorerProps {
   };
   onUploadFiles: (files: FileList | File[], options?: UploadOptions) => void;
   /** 휴지통의 모든 항목을 즉시 영구 삭제합니다. */
-  onEmptyTrash: () => Promise<void>;  /** 새 폴더를 만들고 생성된 폴더 ID를 반환합니다. */
-  onCreateFolder: (name: string) => Promise<string | void>;
+  onEmptyTrash: () => Promise<void>;  /** 새 폴더를 만들고 생성된 폴더 ID를 반환합니다. parentId를 주면 그 폴더 아래에 만듭니다. */
+  onCreateFolder: (
+    name: string,
+    options?: { parentId?: string; silent?: boolean }
+  ) => Promise<string | void>;
   onAddExternalLink: (name: string, url: string, description: string) => Promise<void>;
   onToggleStar: (node: NasNode) => void;
   onTrashOrRestore: (node: NasNode, toTrash: boolean) => void;
@@ -212,10 +225,12 @@ export function FileExplorer({
   // 기본값 OFF = 사진 자동 압축 업로드, 사용자가 직접 체크해야만 원본 화질로 업로드합니다.
   const [preserveOriginal, setPreserveOriginal] = useState(false);
 
-  // 여러 사진(2장 이상)을 올리면 폴더 제목을 필수로 받는 모달 스테이트
+  // 작업 사진(2장 이상)을 올리면 작업 제목을 필수로 받는 모달 스테이트
   const [pendingPhotoFiles, setPendingPhotoFiles] = useState<File[] | null>(null);
   const [photoFolderName, setPhotoFolderName] = useState('');
   const [photoPreserveOriginal, setPhotoPreserveOriginal] = useState(false);
+  // 모달을 연 날짜(오늘 날짜 접두사·월 폴더 미리보기 기준)
+  const [photoToday, setPhotoToday] = useState<Date>(() => new Date());
 
   // 텍스트 파일 만들기 모달 (이름 + 내용을 입력해 현재 폴더에 업로드)
   const [textModalOpen, setTextModalOpen] = useState(false);
@@ -325,6 +340,41 @@ export function FileExplorer({
 
   const textTargetFolderLabel =
     mode === 'drive' && breadcrumbs.length > 0 ? breadcrumbs[breadcrumbs.length - 1].name : '전체 파일';
+
+  // 작업 사진 올리기 미리보기: 오늘 날짜 기준 「일일작업 / 연도월 / DD일 제목」
+  const workPhotoPreview = useMemo(() => {
+    const path = resolveWorkPhotoPathPreview(nodes, photoToday);
+    const finalFolderTitle = buildWorkFolderTitle(photoFolderName, photoToday);
+    const alreadyPrefixed = hasWorkDatePrefix(photoFolderName, photoToday);
+    const previewFolderTitle = finalFolderTitle || `${path.datePrefix} (제목 입력)`;
+    return {
+      ...path,
+      finalFolderTitle,
+      previewFolderTitle,
+      alreadyPrefixed,
+      pathLabel: formatWorkPhotoPathLabel({
+        dailyFolderName: path.dailyFolderName,
+        monthFolderName: path.monthFolderName,
+        workFolderTitle: previewFolderTitle,
+      }),
+    };
+  }, [nodes, photoToday, photoFolderName]);
+
+  /** 작업 사진 올리기 모달을 열고 오늘 날짜를 새로 잡습니다. */
+  const openWorkPhotoModal = (files: File[]) => {
+    setPhotoToday(new Date());
+    setPendingPhotoFiles(files);
+    setPhotoFolderName('');
+    setPhotoPreserveOriginal(preserveOriginal);
+    setModalError(null);
+  };
+
+  /** 모달을 닫고 입력 상태를 비웁니다. */
+  const closeWorkPhotoModal = () => {
+    setPendingPhotoFiles(null);
+    setPhotoFolderName('');
+    setModalError(null);
+  };
 
   // 폴더 크기: 하위 폴더까지 포함한 파일 용량 합계 (목록·격자·상세 공통)
   //   · 일반 화면: 휴지통에 들어간 파일은 뺍니다.
@@ -1443,17 +1493,14 @@ export function FileExplorer({
     (file.type || '').toLowerCase().startsWith('image/') ||
     /\.(png|jpe?g|gif|webp|svg|bmp|ico|heic|heif|avif)$/i.test(file.name);
 
-  /** 업로드 진입점(파일 업로드 · 사진 여러 장 · 드래그앤드롭 공통):
-   *  이미지가 2장 이상이면 바로 올리지 않고 폴더 제목 필수 모달을 띄웁니다. */
+  /** 업로드 진입점(파일 업로드 · 작업 사진 올리기 · 드래그앤드롭 공통):
+   *  이미지가 2장 이상이면 바로 올리지 않고 작업 사진 올리기 모달을 띄웁니다. */
   const beginUpload = (fileList: FileList | File[]) => {
     const files = Array.from(fileList);
     if (files.length === 0) return;
     const imageCount = files.filter(isImageFile).length;
     if (imageCount >= 2) {
-      setPendingPhotoFiles(files);
-      setPhotoFolderName('');
-      setPhotoPreserveOriginal(preserveOriginal);
-      setModalError(null);
+      openWorkPhotoModal(files);
       return;
     }
     onUploadFiles(files, { preserveOriginal });
@@ -1521,20 +1568,64 @@ export function FileExplorer({
     if (!pendingPhotoFiles) return;
     const folderTitle = photoFolderName.trim();
     if (!folderTitle) {
-      setModalError('폴더 제목을 입력해야 업로드할 수 있습니다.');
+      setModalError('작업 제목을 입력해야 업로드할 수 있습니다.');
       return;
     }
+    const now = new Date();
+    const workFolderTitle = buildWorkFolderTitle(folderTitle, now);
     setModalBusy(true);
     setModalError(null);
     try {
-      const createdFolderId = await onCreateFolder(folderTitle);
-      if (!createdFolderId) {
-        throw new Error('새 폴더를 만든 뒤 폴더 ID를 확인하지 못했습니다.');
+      // 1) 최상위(root)의 「일일작업」(또는 기존 「1일작업」) 폴더 — 현재 보고 있는 폴더와 무관
+      let dailyFolder = findDailyWorkFolder(nodes);
+      let dailyFolderId = dailyFolder?.id ?? null;
+      let dailyFolderName = dailyFolder?.name ?? DAILY_WORK_FOLDER_DEFAULT;
+      if (!dailyFolderId) {
+        const createdDailyId = await onCreateFolder(DAILY_WORK_FOLDER_DEFAULT, {
+          parentId: 'root',
+          silent: true,
+        });
+        if (!createdDailyId) {
+          throw new Error('일일작업 폴더를 만든 뒤 폴더 ID를 확인하지 못했습니다.');
+        }
+        dailyFolderId = createdDailyId;
+        dailyFolderName = DAILY_WORK_FOLDER_DEFAULT;
       }
+
+      // 2) 일일작업 아래 해당 월 폴더 (2026년 12월 · 2026-12 · 12월 등을 재사용)
+      const monthFolder = findMonthFolder(nodes, dailyFolderId, now);
+      let monthFolderId = monthFolder?.id ?? null;
+      let monthFolderName = monthFolder?.name ?? monthFolderDefaultName(now);
+      if (!monthFolderId) {
+        const createdMonthId = await onCreateFolder(monthFolderName, {
+          parentId: dailyFolderId,
+          silent: true,
+        });
+        if (!createdMonthId) {
+          throw new Error('월 폴더를 만든 뒤 폴더 ID를 확인하지 못했습니다.');
+        }
+        monthFolderId = createdMonthId;
+      }
+
+      // 3) 월 폴더 아래 「DD일 작업 제목」 폴더
+      const createdFolderId = await onCreateFolder(workFolderTitle, {
+        parentId: monthFolderId,
+        silent: true,
+      });
+      if (!createdFolderId) {
+        throw new Error('작업 폴더를 만든 뒤 폴더 ID를 확인하지 못했습니다.');
+      }
+
       const files = pendingPhotoFiles;
       const options: UploadOptions = {
         preserveOriginal: photoPreserveOriginal,
         targetFolderId: createdFolderId,
+        openTargetFolder: true,
+        workPhotoPathLabel: formatWorkPhotoPathLabel({
+          dailyFolderName,
+          monthFolderName,
+          workFolderTitle,
+        }),
       };
       setPreserveOriginal(photoPreserveOriginal);
       setPendingPhotoFiles(null);
@@ -1741,11 +1832,7 @@ export function FileExplorer({
         </div>
 
         {mode !== 'trash' && canEdit && (
-          <div
-            className={`grid w-full gap-1.5 sm:flex sm:w-auto sm:flex-nowrap sm:items-center sm:justify-end sm:gap-2 sm:shrink-0 ${
-              mode === 'drive' ? 'grid-cols-2' : 'grid-cols-3'
-            }`}
-          >
+          <div className="grid w-full gap-1.5 grid-cols-2 sm:flex sm:w-auto sm:flex-nowrap sm:items-center sm:justify-end sm:gap-2 sm:shrink-0">
             {mode === 'drive' && (
               <button
                 type="button"
@@ -1773,7 +1860,7 @@ export function FileExplorer({
               className="inline-flex items-center justify-center gap-1 sm:gap-1.5 px-2 sm:px-3.5 py-1.5 sm:py-2 text-xs font-medium text-blue-700 bg-blue-50 border border-blue-200 hover:bg-blue-100 rounded-lg transition-colors whitespace-nowrap min-w-0"
             >
               <FileImage className="w-3.5 h-3.5 shrink-0" />
-              사진 여러 장
+              작업 사진 올리기
             </button>
             <button
               type="button"
@@ -3046,49 +3133,75 @@ export function FileExplorer({
         </div>
       )}
 
-      {/* Modal: 여러 사진 업로드 → 폴더 제목 필수 입력 후 새 폴더 안에 업로드 */}
+      {/* Modal: 작업 사진 올리기 → 「일일작업 / 연도월 / DD일 제목」 폴더에 자동 저장 */}
       {pendingPhotoFiles && (
         <div
           className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4"
           role="dialog"
           aria-modal="true"
-          aria-label="여러 사진 업로드 폴더 만들기"
+          aria-label="작업 사진 올리기"
         >
-          <div className="w-full max-w-md bg-white border border-slate-200 rounded-xl shadow-lg p-6">
-            <h3 className="text-base font-semibold text-slate-900 mb-1">
-              여러 사진 올리기 · 새 폴더 만들기
-            </h3>
-            <p className="text-xs text-slate-500 mb-4">
+          <div className="w-full max-w-md max-h-[90vh] overflow-y-auto bg-white border border-slate-200 rounded-xl shadow-lg p-5 sm:p-6">
+            <h3 className="text-base font-semibold text-slate-900 mb-1">작업 사진 올리기</h3>
+            <p className="text-xs text-slate-500 mb-4 leading-relaxed">
               사진 {pendingPhotoFiles.filter(isImageFile).length}장(총 {pendingPhotoFiles.length}개 파일)을
-              입력한 제목의 새 폴더에 모아서 업로드합니다.
+              오늘 날짜의 작업 폴더에 자동으로 모아 올립니다.
             </p>
-            <form onSubmit={submitPhotoFolderUpload} className="space-y-4">
+            <form onSubmit={submitPhotoFolderUpload} className="space-y-3.5">
               <div>
                 <label
                   htmlFor="photo-folder-title"
                   className="block text-xs font-medium text-slate-700 mb-1"
                 >
-                  폴더 제목 <span className="text-red-500">*</span>
+                  작업 제목 <span className="text-red-500">*</span>
                 </label>
-                <input
-                  id="photo-folder-title"
-                  type="text"
-                  autoFocus
-                  required
-                  maxLength={SCHEMA_LIMITS.NODE_NAME_MAX}
-                  value={photoFolderName}
-                  onChange={(e) => {
-                    setPhotoFolderName(e.target.value);
-                    if (modalError) setModalError(null);
-                  }}
-                  placeholder="예: 2026년 현장사진"
-                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-blue-600"
-                />
-                {!photoFolderName.trim() && (
-                  <p className="text-[11px] text-amber-700 mt-1">
-                    폴더 제목을 입력해야 업로드 버튼이 활성화됩니다.
+                <div
+                  className={`flex items-stretch rounded-lg border border-slate-300 overflow-hidden bg-white focus-within:border-blue-600 ${
+                    modalBusy ? 'opacity-60' : ''
+                  }`}
+                >
+                  {!workPhotoPreview.alreadyPrefixed && (
+                    <span
+                      className="inline-flex items-center px-3 bg-slate-100 border-r border-slate-300 text-sm font-semibold text-slate-700 whitespace-nowrap select-none"
+                      aria-label={`오늘 날짜 접두사 ${workPhotoPreview.datePrefix}`}
+                    >
+                      {workPhotoPreview.datePrefix}
+                    </span>
+                  )}
+                  <input
+                    id="photo-folder-title"
+                    type="text"
+                    autoFocus
+                    required
+                    maxLength={SCHEMA_LIMITS.NODE_NAME_MAX}
+                    value={photoFolderName}
+                    onChange={(e) => {
+                      setPhotoFolderName(e.target.value);
+                      if (modalError) setModalError(null);
+                    }}
+                    placeholder="예: 변압기 점검"
+                    disabled={modalBusy}
+                    className="flex-1 min-w-0 px-3 py-2 text-sm focus:outline-none bg-transparent"
+                  />
+                </div>
+                {workPhotoPreview.alreadyPrefixed ? (
+                  <p className="text-[11px] text-slate-500 mt-1">
+                    입력한 제목에 이미 오늘 날짜가 있어 그대로 사용합니다.
                   </p>
-                )}
+                ) : !photoFolderName.trim() ? (
+                  <p className="text-[11px] text-amber-700 mt-1">
+                    작업 제목을 입력해야 올리기 버튼이 활성화됩니다.
+                  </p>
+                ) : null}
+                <div className="mt-2 rounded-lg bg-blue-50 border border-blue-200 px-3 py-2 text-[11px] text-blue-900 space-y-1">
+                  <p className="break-all">
+                    <span className="font-semibold">최종 폴더명:</span>{' '}
+                    {workPhotoPreview.previewFolderTitle}
+                  </p>
+                  <p className="break-all text-blue-800">
+                    <span className="font-semibold">저장 위치:</span> {workPhotoPreview.pathLabel}
+                  </p>
+                </div>
               </div>
               <label className="inline-flex items-center gap-2 cursor-pointer select-none text-xs text-slate-800">
                 <input
@@ -3114,11 +3227,7 @@ export function FileExplorer({
               <div className="flex justify-end gap-2">
                 <button
                   type="button"
-                  onClick={() => {
-                    setPendingPhotoFiles(null);
-                    setPhotoFolderName('');
-                    setModalError(null);
-                  }}
+                  onClick={closeWorkPhotoModal}
                   disabled={modalBusy}
                   className="px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 rounded-lg disabled:opacity-60"
                 >
@@ -3127,9 +3236,10 @@ export function FileExplorer({
                 <button
                   type="submit"
                   disabled={modalBusy || !photoFolderName.trim()}
-                  className="px-4 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed rounded-lg"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed rounded-lg"
                 >
-                  {modalBusy ? '폴더 생성 중...' : '폴더 만들어 업로드'}
+                  <Upload className="w-3.5 h-3.5" />
+                  {modalBusy ? '폴더 준비 중...' : '올리기'}
                 </button>
               </div>
             </form>

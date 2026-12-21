@@ -29,7 +29,7 @@ const STATUS_STYLE: Record<UploadTask['status'], string> = {
 
 /**
  * 업로드 진행 전용 화면(전체 오버레이).
- * 파일 업로드·사진 여러 장 업로드가 시작되면 작은 토스트 대신 이 화면으로 전환됩니다.
+ * 파일 업로드·작업 사진 올리기 업로드가 시작되면 작은 토스트 대신 이 화면으로 전환됩니다.
  * 진행 중에는 닫기 버튼을 노출하지 않아 실수로 닫히지 않습니다.
  */
 export function UploadProgressOverlay({ tasks, storageLabel, onClose }: UploadProgressOverlayProps) {

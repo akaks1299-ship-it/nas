@@ -623,6 +623,8 @@ function NasWorkspaceApp() {
     }
 
     // 3) 순차 업로드 + 진행률 갱신 (전용 업로드 화면이 uploadTasks를 실시간으로 그립니다)
+    let uploadedCount = 0;
+    let failedCount = 0;
     for (let i = 0; i < preparedFiles.length; i++) {
       const file = preparedFiles[i];
       const taskId = newTasks[i].id;
@@ -632,9 +634,27 @@ function NasWorkspaceApp() {
           updateTask(taskId, { progress: Math.max(2, Math.min(99, Math.round(percent))) });
         });
         updateTask(taskId, { status: 'done', progress: 100 });
+        uploadedCount += 1;
       } catch (err) {
         const msg = err instanceof Error ? err.message : '업로드 실패';
         updateTask(taskId, { status: 'error', progress: 100, errorMessage: msg });
+        failedCount += 1;
+      }
+    }
+
+    // 4) 작업 사진 올리기: 최종 저장 경로를 토스트로 알리고, 올린 폴더로 이동해 바로 보여 줍니다.
+    if (options?.workPhotoPathLabel) {
+      const pathLabel = options.workPhotoPathLabel;
+      if (failedCount === 0) {
+        showToast(`'${pathLabel}'에 사진 ${uploadedCount}장을 올렸습니다.`);
+      } else if (uploadedCount > 0) {
+        showToast(`'${pathLabel}'에 ${uploadedCount}장 올림 · ${failedCount}장 실패`, 'error');
+      } else {
+        showToast(`'${pathLabel}'에 사진을 올리지 못했습니다. (${failedCount}장 실패)`, 'error');
+      }
+      if (activeNav === 'drive' && options.openTargetFolder !== false) {
+        setCurrentFolderId(targetFolder);
+        setSelectedNodeId(null);
       }
     }
   };
@@ -1248,10 +1268,13 @@ function NasWorkspaceApp() {
                   storageUsage={storageUsage}
                   onUploadFiles={handleUploadFiles}
                   onEmptyTrash={handleEmptyTrash}
-                  onCreateFolder={async (name) => {
-                    const parentId = activeNav === 'drive' ? currentFolderId : 'root';
+                  onCreateFolder={async (name, options) => {
+                    const parentId =
+                      options?.parentId ?? (activeNav === 'drive' ? currentFolderId : 'root');
                     const folderId = await createFolder(workspace.id, parentId, name, user);
-                    showToast(`'${name}' 폴더가 생성되었습니다.`);
+                    if (!options?.silent) {
+                      showToast(`'${name}' 폴더가 생성되었습니다.`);
+                    }
                     return folderId;
                   }}
                   onAddExternalLink={async (name, url, desc) => {

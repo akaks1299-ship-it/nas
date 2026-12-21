@@ -171,8 +171,12 @@ export interface ShareLink {
 export interface UploadOptions {
   /** true면 사진 자동 압축 없이 원본 화질 그대로 업로드합니다. (기본값 false = 자동 압축) */
   preserveOriginal?: boolean;
-  /** 여러 사진을 새 폴더에 모아 올릴 때 업로드 대상 폴더 ID (없으면 현재 폴더/최상위) */
+  /** 작업 사진을 새 폴더에 모아 올릴 때 업로드 대상 폴더 ID (없으면 현재 폴더/최상위) */
   targetFolderId?: string;
+  /** 작업 사진 올리기: 업로드가 끝나면 이 폴더로 이동해 올린 사진을 바로 보여 줍니다. */
+  openTargetFolder?: boolean;
+  /** 작업 사진 올리기: 완료 토스트에 표시할 최종 저장 경로 (예: "일일작업 / 2026년 12월 / 21일 변압기 점검") */
+  workPhotoPathLabel?: string;
 }
 
 export interface UploadTask {
