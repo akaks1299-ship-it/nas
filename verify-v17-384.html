@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>경남회관 NAS — v17 384px 검증 (임시)</title>
+    <style>
+      html, body { margin: 0; padding: 0; background: #fff; }
+      iframe { display: block; width: 384px; height: 860px; border: 0; background: #fff; }
+    </style>
+  </head>
+  <body>
+    <iframe id="v17frame" title="경남회관 NAS v17 384px" src="/nas/verify-v17.html?embed=1"></iframe>
+    <script>
+      (function () {
+        var q = new URLSearchParams(location.search);
+        var view = q.get('mode') || 'trash';
+        var frame = document.getElementById('v17frame');
+        frame.src = '/nas/verify-v17.html?embed=1&mode=' + encodeURIComponent(view);
+      })();
+    </script>
+  </body>
+</html>
