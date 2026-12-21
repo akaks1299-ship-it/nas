@@ -176,8 +176,8 @@ function VerifyApp() {
         // ── Phase A: 일반 폴더 기본 정렬(이름 오름차순, 폴더 먼저) ──
         const driveOrder = rowOrder();
         check(
-          '일반 폴더 기본 정렬: 폴더 먼저 · 이름 오름차순',
-          JSON.stringify(driveOrder) === JSON.stringify(['r1', 'r2', 'e1']),
+          '일반 폴더 기본 정렬: 폴더 먼저 · 이름 자연순(숫자 < 한글) 오름차순',
+          JSON.stringify(driveOrder) === JSON.stringify(['r2', 'r1', 'e1']),
           JSON.stringify(driveOrder)
         );
 
@@ -223,7 +223,7 @@ function VerifyApp() {
         await wait(250);
         check(
           '일반 폴더 복귀: 기본 정렬(폴더 먼저·이름 오름차순) 복원',
-          JSON.stringify(rowOrder()) === JSON.stringify(['r1', 'r2', 'e1']),
+          JSON.stringify(rowOrder()) === JSON.stringify(['r2', 'r1', 'e1']),
           JSON.stringify(rowOrder())
         );
         findButton('휴지통')!.click();
