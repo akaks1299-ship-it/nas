@@ -2458,9 +2458,9 @@ export function FileExplorer({
                       <ArrowUpDown className="w-3 h-3" />
                     </button>
                   </th>
-                  <th className="py-2.5 px-3 hidden sm:table-cell w-24">저장 위치</th>
-                  <th className="py-2.5 px-3 hidden md:table-cell w-28">호칭</th>
-                  <th className="py-2.5 px-2 sm:px-3 text-right w-[4.5rem] sm:w-24 hidden sm:table-cell">
+                  <th className="py-2.5 px-3 hidden xl:table-cell w-20">저장 위치</th>
+                  <th className="py-2.5 px-3 hidden lg:table-cell w-24">호칭</th>
+                  <th className="py-2.5 px-2 sm:px-3 text-right w-[4.5rem] sm:w-20 hidden sm:table-cell">
                     <button
                       type="button"
                       onClick={() => toggleSort('size')}
@@ -2470,7 +2470,7 @@ export function FileExplorer({
                       <ArrowUpDown className="w-3 h-3" />
                     </button>
                   </th>
-                  <th className="py-2.5 px-3 text-right hidden lg:table-cell w-32">
+                  <th className="py-2.5 px-3 text-right hidden xl:table-cell w-28">
                     <button
                       type="button"
                       onClick={() => toggleSort('updatedAt')}
@@ -2482,7 +2482,7 @@ export function FileExplorer({
                   </th>
                   <th
                     className={`py-2.5 pl-1 pr-2 sm:pr-3 text-right ${
-                      mode === 'trash' ? 'w-[5.25rem] sm:w-56' : 'w-[9.75rem] sm:w-64'
+                      mode === 'trash' ? 'w-[5.25rem] sm:w-40' : 'w-[9.75rem] sm:w-40'
                     }`}
                   >
                     작업
@@ -2557,7 +2557,7 @@ export function FileExplorer({
                           draggingIds.includes(node.id) ? 'opacity-60' : ''
                         }`}
                       >
-                        <td className="py-2.5 pl-2 sm:pl-3 pr-1.5 sm:pr-2 min-w-0">
+                        <td className="py-2.5 pl-2 sm:pl-3 pr-1.5 sm:pr-2 min-w-0 overflow-hidden">
                           <div className="flex items-center gap-1.5 sm:gap-2.5 min-w-0">
                             {mode === 'drive' && canEdit && (
                               // 끌기 핸들(⋮⋮)은 모든 행의 맨 앞(왼쪽)에 둡니다. 드래그 이동은 이 핸들에서만 시작합니다.
@@ -2636,10 +2636,10 @@ export function FileExplorer({
                             </div>
                           </div>
                         </td>
-                        <td className="py-2.5 px-3 text-xs text-slate-500 hidden sm:table-cell whitespace-nowrap">
+                        <td className="py-2.5 px-3 text-xs text-slate-500 hidden xl:table-cell whitespace-nowrap overflow-hidden text-ellipsis">
                           {providerLabel(node)}
                         </td>
-                        <td className="py-2.5 px-3 text-xs text-slate-600 hidden md:table-cell whitespace-nowrap">
+                        <td className="py-2.5 px-3 text-xs text-slate-600 hidden lg:table-cell whitespace-nowrap overflow-hidden text-ellipsis">
                           {displayNameWithNickname(nicknameByUid, node.createdBy, node.createdByName)}
                         </td>
                         <td className="py-2.5 px-2 sm:px-3 text-[11px] sm:text-xs font-mono tabular-nums text-slate-600 text-right whitespace-nowrap hidden sm:table-cell">
@@ -2656,7 +2656,7 @@ export function FileExplorer({
                             formatBytes(node.size)
                           )}
                         </td>
-                        <td className="py-2.5 px-3 text-xs font-mono tabular-nums text-slate-500 text-right hidden lg:table-cell whitespace-nowrap">
+                        <td className="py-2.5 px-3 text-xs font-mono tabular-nums text-slate-500 text-right hidden xl:table-cell whitespace-nowrap overflow-hidden">
                           {formatTimestamp(node.updatedAt)}
                         </td>
                         <td

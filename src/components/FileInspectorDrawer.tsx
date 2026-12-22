@@ -248,7 +248,7 @@ export function FileInspectorDrawer({
       className={
         expanded
           ? 'fixed inset-0 z-50 w-full bg-white flex flex-col h-full overflow-hidden'
-          : 'fixed inset-0 z-40 w-full bg-white flex flex-col h-full overflow-hidden md:static md:z-auto md:w-[min(720px,58vw)] lg:w-[min(880px,62vw)] md:shrink-0 md:border-l md:border-slate-200'
+          : 'fixed inset-0 z-40 w-full bg-white flex flex-col h-full overflow-hidden md:static md:z-auto md:w-[min(640px,52vw)] lg:w-[min(760px,55vw)] md:shrink-0 md:border-l md:border-slate-200'
       }
     >
       {/* Header */}
