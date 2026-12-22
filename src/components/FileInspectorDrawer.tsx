@@ -10,6 +10,8 @@ import {
   FolderInput,
   Link2,
   Loader2,
+  Maximize2,
+  Minimize2,
   MessageSquare,
   Send,
   Star,
@@ -38,6 +40,7 @@ import {
 } from '../lib/validation';
 import { NodeIcon } from './FileExplorer';
 import { VideoPreview } from './VideoPreview';
+import { SpreadsheetPreview, isSpreadsheetPreviewable } from './SpreadsheetPreview';
 import { isVideoFile } from '../lib/videoPreview';
 import { folderSizeText, type FolderStats } from '../lib/folderSize';
 import { trashDaysLeftBadge, trashDaysLeftText } from '../lib/trashRetention';
@@ -76,8 +79,10 @@ export function FileInspectorDrawer({
 }: FileInspectorDrawerProps) {
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [previewBlob, setPreviewBlob] = useState<Blob | null>(null);
   const [textPreview, setTextPreview] = useState<string | null>(null);
   const [previewError, setPreviewError] = useState<string | null>(null);
+  const [expanded, setExpanded] = useState(false);
 
   const [description, setDescription] = useState(node.description);
   const [tagsText, setTagsText] = useState(node.tags.join(', '));
@@ -97,6 +102,7 @@ export function FileInspectorDrawer({
     setDescription(node.description);
     setTagsText(node.tags.join(', '));
     setCopiedShare(false);
+    setExpanded(false);
   }, [node.id, node.description, node.tags]);
 
   // Load preview for previewable files
@@ -104,6 +110,7 @@ export function FileInspectorDrawer({
     let active = true;
     let createdUrl: string | null = null;
     setPreviewUrl(null);
+    setPreviewBlob(null);
     setTextPreview(null);
     setPreviewError(null);
 
@@ -121,6 +128,7 @@ export function FileInspectorDrawer({
     const canPreview =
       isImagePreviewable(node.mimeType, node.name) ||
       isPdfPreviewable(node.mimeType, node.name) ||
+      (isSpreadsheetPreviewable(node.mimeType, node.name) && node.size <= 20 * 1024 * 1024) ||
       node.size <= 350 * 1024;
 
     if (!canPreview) return;
@@ -134,6 +142,7 @@ export function FileInspectorDrawer({
         }
         createdUrl = res.objectUrl;
         setPreviewUrl(res.objectUrl);
+        setPreviewBlob(res.blob);
         setTextPreview(res.textPreview);
       })
       .catch((err) => {
@@ -235,7 +244,13 @@ export function FileInspectorDrawer({
   };
 
   return (
-    <aside className="fixed inset-0 z-40 w-full bg-white flex flex-col h-full overflow-hidden md:static md:z-auto md:w-[390px] md:shrink-0 md:border-l md:border-slate-200">
+    <aside
+      className={
+        expanded
+          ? 'fixed inset-0 z-50 w-full bg-white flex flex-col h-full overflow-hidden'
+          : 'fixed inset-0 z-40 w-full bg-white flex flex-col h-full overflow-hidden md:static md:z-auto md:w-[min(720px,58vw)] lg:w-[min(880px,62vw)] md:shrink-0 md:border-l md:border-slate-200'
+      }
+    >
       {/* Header */}
       <div className="px-5 py-4 border-b border-slate-200 flex items-start justify-between gap-3">
         <div className="flex items-start gap-2.5 min-w-0">
@@ -260,14 +275,25 @@ export function FileInspectorDrawer({
             </p>
           </div>
         </div>
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label="상세 패널 닫기"
-          className="p-1.5 text-slate-400 hover:text-slate-700 rounded-md shrink-0"
-        >
-          <X className="w-4 h-4" />
-        </button>
+        <div className="flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            onClick={() => setExpanded((v) => !v)}
+            aria-label={expanded ? '미리보기 축소' : '미리보기 전체화면으로 확대'}
+            title={expanded ? '축소' : '전체화면'}
+            className="hidden md:block p-1.5 text-slate-400 hover:text-slate-700 rounded-md"
+          >
+            {expanded ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+          </button>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="상세 패널 닫기"
+            className="p-1.5 text-slate-400 hover:text-slate-700 rounded-md"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
       </div>
 
       {/* Action Bar */}
@@ -378,7 +404,7 @@ export function FileInspectorDrawer({
                 onDownload={onDownload}
               />
             ) : previewLoading ? (
-              <div className="h-44 rounded-lg border border-slate-200 bg-slate-50 flex items-center justify-center gap-2 text-xs text-slate-500">
+              <div className="h-64 rounded-lg border border-slate-200 bg-slate-50 flex items-center justify-center gap-2 text-xs text-slate-500">
                 <Loader2 className="w-4 h-4 animate-spin" />
                 불러오는 중...
               </div>
@@ -392,15 +418,24 @@ export function FileInspectorDrawer({
                   src={previewUrl}
                   alt={node.name}
                   referrerPolicy="no-referrer"
-                  className="w-full max-h-60 object-contain bg-slate-100"
+                  className="w-full max-h-[65vh] object-contain bg-slate-100"
                 />
               </div>
             ) : previewUrl && isPdfPreviewable(node.mimeType, node.name) ? (
-              <div className="rounded-lg border border-slate-200 overflow-hidden h-64 bg-slate-100">
+              <div className="rounded-lg border border-slate-200 overflow-hidden h-[70vh] bg-slate-100">
                 <iframe src={previewUrl} title={node.name} className="w-full h-full" />
               </div>
+            ) : previewBlob && isSpreadsheetPreviewable(node.mimeType, node.name) ? (
+              <SpreadsheetPreview blob={previewBlob} fileName={node.name} />
+            ) : isSpreadsheetPreviewable(node.mimeType, node.name) && node.size > 20 * 1024 * 1024 ? (
+              <div className="p-6 rounded-lg border border-slate-200 bg-slate-50 text-center">
+                <FileText className="w-7 h-7 text-slate-400 mx-auto mb-2" />
+                <p className="text-xs text-slate-600">
+                  파일이 커서(20MB 초과) 미리보기를 생략했습니다. 다운로드해서 확인해 주세요.
+                </p>
+              </div>
             ) : textPreview !== null ? (
-              <pre className="p-3 rounded-lg border border-slate-200 bg-slate-50 text-[11px] font-mono text-slate-800 max-h-60 overflow-auto whitespace-pre-wrap break-words">
+              <pre className="p-3 rounded-lg border border-slate-200 bg-slate-50 text-[11px] font-mono text-slate-800 max-h-[65vh] overflow-auto whitespace-pre-wrap break-words">
                 {textPreview.slice(0, 8000)}
               </pre>
             ) : (
