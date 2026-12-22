@@ -484,7 +484,8 @@ service cloud.firestore {
           incoming().uid == existing().uid &&
           incoming().workspaceId == existing().workspaceId &&
           incoming().joinedAt == existing().joinedAt &&
-          incoming().inviteCodeUsed == existing().inviteCodeUsed &&
+          (incoming().inviteCodeUsed == existing().inviteCodeUsed ||
+            (memberId == request.auth.uid && incoming().inviteCodeUsed == '')) &&
           incoming().updatedAt == request.time && (
             isAppAdmin() ||
             // Action: Workspace Admin updates member role/department (cannot assign or revoke owner).
@@ -497,7 +498,7 @@ service cloud.firestore {
             (memberId == request.auth.uid &&
               isWorkspaceMember(workspaceId) &&
               incoming().role == existing().role &&
-              incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'department', 'updatedAt']))
+              incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'department', 'inviteCodeUsed', 'updatedAt']))
           );
         // 정책: 관리자끼리 서로 삭제하는 것도 허용한다. 소유자만 보호 대상이다.
         allow delete: if isVerified() && isValidId(workspaceId) && isValidId(memberId) && (

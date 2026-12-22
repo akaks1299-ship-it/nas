@@ -401,8 +401,9 @@ export async function joinWorkspaceByInvite(
       photoURL: safePhotoURL(user),
       department: cleanDept,
       role: invite.role,
-      // 초대 코드 원문은 멤버 전원이 읽을 수 있는 문서에 남기지 않습니다.
-      inviteCodeUsed: '',
+      // 규칙이 초대 코드를 검증할 수 있도록 생성 시에만 코드를 넣고,
+      // 가입 직후 아래에서 지워 멤버 문서에 원문이 남지 않게 합니다.
+      inviteCodeUsed: code,
       joinedAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -415,6 +416,15 @@ export async function joinWorkspaceByInvite(
     });
 
     await batch.commit();
+    // 초대 코드 원문이 멤버 문서에 남지 않도록 즉시 지웁니다 (실패해도 가입은 유효).
+    try {
+      await updateDoc(doc(db, 'workspaces', wsId, 'members', user.uid), {
+        inviteCodeUsed: '',
+        updatedAt: serverTimestamp(),
+      });
+    } catch {
+      // 무시: 코드는 7일 뒤 만료됩니다.
+    }
     await updateDefaultWorkspace(user.uid, wsId);
     const roleLabel =
       invite.role === 'admin' ? '관리자' : invite.role === 'editor' ? '편집자' : '열람자';
