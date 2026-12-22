@@ -32,7 +32,7 @@
  *   GET  /onedrive/status            : OneDrive 연결 상태 + 계정 + 드라이브 용량
  *   GET  /onedrive/quota             : OneDrive 드라이브 용량(total/used/remaining)
  *   POST /onedrive/upload-session    : { path, fileName, fileSize } → createUploadSession URL
- *   POST /onedrive/upload-proxy?path=&fileName= : 파일 본문(raw)을 받아 Worker가 대신 업로드
+ *   POST /onedrive/upload-proxy : 파일 본문(raw)을 받아 Worker가 대신 업로드 (경로·파일명은 X-Upload-Path/X-Upload-File-Name 헤더, encodeURIComponent)
  *        (브라우저가 업로드 세션 호스트 연결을 막을 때의 폴백, 50MB 이하, editor 이상)
  *   POST /onedrive/download-url      : { itemId } → @microsoft.graph.downloadUrl
  *   GET  /onedrive/content?itemId=   : (CORS 대비 프록시) 파일 본문 스트리밍
@@ -828,8 +828,20 @@ async function handleOneDriveApi(request, env, url, path, caller, cors) {
     // 연결을 막아 직접 청크 업로드가 최종 실패했을 때의 폴백입니다.
     // 클라이언트가 보낸 본문을 Worker가 받아 Graph 업로드 세션으로 대신 올립니다.
     try {
-      const fileName = sanitizeOneDriveSegment(url.searchParams.get('fileName') || 'file');
-      const folderPath = normalizeOneDriveFolderPath(url.searchParams.get('path') || '');
+      // 파일명을 URL에 넣으면 브라우저 차단 기능이 막을 수 있어 헤더로 받습니다.
+      // 구버전 클라이언트 호환을 위해 쿼리도 폴백으로 허용합니다.
+      const decodeHeader = (value) => {
+        if (!value) return '';
+        try { return decodeURIComponent(value); } catch { return value; }
+      };
+      const fileName = sanitizeOneDriveSegment(
+        decodeHeader(request.headers.get('X-Upload-File-Name')) ||
+          url.searchParams.get('fileName') ||
+          'file'
+      );
+      const folderPath = normalizeOneDriveFolderPath(
+        decodeHeader(request.headers.get('X-Upload-Path')) || url.searchParams.get('path') || ''
+      );
       const declaredLength = Number(request.headers.get('Content-Length'));
       if (Number.isFinite(declaredLength) && declaredLength > MAX_PROXY_UPLOAD_BYTES) {
         return json(
@@ -1186,7 +1198,7 @@ export default {
       'Access-Control-Allow-Origin': origin || 'null',
       Vary: 'Origin',
       'Access-Control-Allow-Methods': 'GET,POST,OPTIONS',
-      'Access-Control-Allow-Headers': 'Authorization,Content-Type,X-Workspace-Id',
+      'Access-Control-Allow-Headers': 'Authorization,Content-Type,X-Workspace-Id,X-Upload-Path,X-Upload-File-Name',
       'Access-Control-Expose-Headers': 'Content-Length, Content-Type',
       'Access-Control-Max-Age': '3600',
     };

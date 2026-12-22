@@ -707,18 +707,22 @@ async function uploadFileViaWorkerProxy(
   folderPath: string,
   onProgress?: OneDriveUploadProgress
 ): Promise<OneDriveUploadResult> {
-  const token = await requireIdToken();
   const base = (view.workerUrl || DEFAULT_ONEDRIVE_WORKER_URL).trim().replace(/\/+$/, '');
-  const query = new URLSearchParams({ path: folderPath, fileName });
+  // 파일명을 URL 쿼리에 넣으면 브라우저 차단 기능이 URL 패턴으로 막을 수 있어
+  // 경로·파일명은 헤더로 전달합니다(한글·특수문자 대비 encodeURIComponent).
   onProgress?.(5, '중계 업로드 중');
 
-  const data = await new Promise<Record<string, unknown>>((resolve, reject) => {
+  const attemptOnce = async (): Promise<Record<string, unknown>> => {
+    const token = await requireIdToken();
+    return new Promise<Record<string, unknown>>((resolve, reject) => {
     const xhr = new XMLHttpRequest();
-    xhr.open('POST', `${base}/onedrive/upload-proxy?${query.toString()}`);
+    xhr.open('POST', `${base}/onedrive/upload-proxy`);
     xhr.setRequestHeader('Authorization', `Bearer ${token}`);
     for (const [key, value] of Object.entries(workspaceHeaders())) {
       xhr.setRequestHeader(key, value);
     }
+    xhr.setRequestHeader('X-Upload-Path', encodeURIComponent(folderPath));
+    xhr.setRequestHeader('X-Upload-File-Name', encodeURIComponent(fileName));
     xhr.setRequestHeader('Content-Type', file.type || 'application/octet-stream');
     xhr.timeout = 300000;
     xhr.upload.onprogress = (event) => {
@@ -741,12 +745,44 @@ async function uploadFileViaWorkerProxy(
       }
       const detail =
         parsed && typeof parsed.error === 'string' ? parsed.error : `HTTP ${xhr.status}`;
-      reject(new Error(detail));
+      const err = new Error(detail) as Error & { retryable?: boolean };
+      // 5xx·429는 일시적일 수 있어 재시도합니다.
+      err.retryable = xhr.status === 429 || xhr.status >= 500;
+      reject(err);
     };
-    xhr.onerror = () => reject(new Error('Worker에 연결하지 못했습니다. (네트워크 오류)'));
-    xhr.ontimeout = () => reject(new Error('중계 업로드 시간이 초과됐습니다.'));
+    xhr.onerror = () => {
+      const err = new Error('Worker에 연결하지 못했습니다. (네트워크 오류)') as Error & {
+        retryable?: boolean;
+      };
+      err.retryable = true;
+      reject(err);
+    };
+    xhr.ontimeout = () => {
+      const err = new Error('중계 업로드 시간이 초과됐습니다.') as Error & {
+        retryable?: boolean;
+      };
+      err.retryable = true;
+      reject(err);
+    };
     xhr.send(file);
-  });
+    });
+  };
+
+  let data: Record<string, unknown> | null = null;
+  let lastError: unknown = null;
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      data = await attemptOnce();
+      break;
+    } catch (err) {
+      lastError = err;
+      const retryable = Boolean((err as { retryable?: boolean })?.retryable);
+      if (!retryable || attempt === 3) throw err;
+      onProgress?.(5, `중계 업로드 재시도 중 ${attempt}/2`);
+      await new Promise((r) => setTimeout(r, attempt * 1500));
+    }
+  }
+  if (!data) throw lastError instanceof Error ? lastError : new Error('중계 업로드 실패');
 
   const item = (data.item || {}) as Record<string, unknown>;
   const itemId = String(item.id || '');
