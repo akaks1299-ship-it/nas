@@ -25,7 +25,7 @@ import type {
   WorkspaceInvite,
   WorkspaceRole,
 } from '../types/nas';
-import { db, handleFirestoreError, OperationType } from './firebase';
+import { db, firestoreErrorMessage, handleFirestoreError, OperationType } from './firebase';
 import {
   base64ToBlob,
   deleteFileFromGitHub,
@@ -1161,6 +1161,55 @@ function pickTopLevelTrashNodes(nodes: NasNode[], targetIds: Set<string>): NasNo
   return nodes.filter((node) => !isUnderAnother(node));
 }
 
+function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** 연속 삭제 중 생길 수 있는 일시 오류인지 판단합니다. (네트워크·429·5xx·Firestore 일시 코드) */
+function isRetryableDeleteError(error: unknown): boolean {
+  const code = (error as { code?: string } | null)?.code || '';
+  if (
+    ['unavailable', 'deadline-exceeded', 'resource-exhausted', 'aborted', 'cancelled', 'internal'].includes(
+      code
+    )
+  ) {
+    return true;
+  }
+  const message = error instanceof Error ? error.message : String(error);
+  return (
+    /HTTP (408|429|5\d\d)\b/.test(message) ||
+    /failed to fetch|network|연결 오류/i.test(message)
+  );
+}
+
+/**
+ * 삭제 작업을 일시 오류에 한해 최대 3회까지 재시도합니다. (0.7초 → 1.8초 백오프)
+ * 삭제는 멱등하게 다룹니다: 이미 없는 항목(404·not-found)은 성공으로 봅니다.
+ */
+async function deleteWithRetry(label: string, run: () => Promise<void>): Promise<void> {
+  const MAX_ATTEMPTS = 3;
+  let lastError: unknown = null;
+  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
+    if (attempt > 1) await sleepMs(attempt === 2 ? 700 : 1800);
+    try {
+      await run();
+      return;
+    } catch (error) {
+      const code = (error as { code?: string } | null)?.code || '';
+      const message = error instanceof Error ? error.message : String(error);
+      if (code === 'not-found' || /HTTP 404\b/.test(message)) return; // 이미 삭제됨
+      lastError = error;
+      if (!isRetryableDeleteError(error)) break;
+    }
+  }
+  // Firestore 오류는 한국어 메시지로, 그 외(OneDrive 등)는 원래 사유를 그대로 올립니다.
+  const code = (lastError as { code?: string } | null)?.code || '';
+  if (code) {
+    throw new Error(`${label} 실패: ${firestoreErrorMessage(lastError)} (${code})`);
+  }
+  throw lastError instanceof Error ? lastError : new Error(`${label} 실패: ${String(lastError)}`);
+}
+
 /** 노드 하나(본문+문서)를 영구 삭제합니다. 자손 처리는 호출 쪽에서 순서를 정합니다. */
 async function deleteSingleNodePermanently(
   workspaceId: string,
@@ -1169,42 +1218,47 @@ async function deleteSingleNodePermanently(
   user: User,
   skipActivityLog: boolean
 ): Promise<void> {
-  const path = `workspaces/${workspaceId}/nodes/${node.id}`;
-  try {
-    if (node.type === 'file' && isOneDriveNode(node)) {
-      // 현재 저장 엔진이 바뀌었어도 기본 Worker가 OneDrive 항목을 삭제합니다.
-      await deleteFileFromOneDrive(githubConfig, node.githubPath);
-    } else if (node.type === 'file' && node.storageProvider === 'github' && (node.githubPath || '').startsWith('r2://')) {
-      await deleteFileFromR2(isR2StorageConfig(githubConfig) ? githubConfig : null, node.githubPath);
-    } else if (node.type === 'file' && node.storageProvider === 'github' && githubConfig && node.githubPath && node.githubSha) {
-      await deleteFileFromGitHub(githubConfig, node.githubPath, node.githubSha);
-    }
+  // 1) 파일 본문 삭제 (OneDrive 경로는 자체 재시도가 있고, R2/GitHub는 여기서 재시도)
+  if (node.type === 'file' && isOneDriveNode(node)) {
+    // 현재 저장 엔진이 바뀌었어도 기본 Worker가 OneDrive 항목을 삭제합니다.
+    await deleteFileFromOneDrive(githubConfig, node.githubPath);
+  } else if (node.type === 'file' && node.storageProvider === 'github' && (node.githubPath || '').startsWith('r2://')) {
+    await deleteWithRetry('R2 파일 삭제', () =>
+      deleteFileFromR2(isR2StorageConfig(githubConfig) ? githubConfig : null, node.githubPath)
+    );
+  } else if (node.type === 'file' && node.storageProvider === 'github' && githubConfig && node.githubPath && node.githubSha) {
+    await deleteWithRetry('GitHub 파일 삭제', () =>
+      deleteFileFromGitHub(githubConfig, node.githubPath, node.githubSha)
+    );
+  }
 
-    if (node.type === 'file' && node.storageProvider === 'firebase_inline') {
-      await deleteDoc(doc(db, 'workspaces', workspaceId, 'blobs', node.id)).catch(() => {});
-    }
+  if (node.type === 'file' && node.storageProvider === 'firebase_inline') {
+    await deleteDoc(doc(db, 'workspaces', workspaceId, 'blobs', node.id)).catch(() => {});
+  }
 
-    await deleteDoc(doc(db, 'workspaces', workspaceId, 'nodes', node.id));
+  // 2) 노드 문서 삭제 (일시 오류 재시도, 이미 없으면 성공)
+  await deleteWithRetry('항목 삭제', () =>
+    deleteDoc(doc(db, 'workspaces', workspaceId, 'nodes', node.id))
+  );
 
-    if (node.type === 'file') {
-      await updateDoc(doc(db, 'workspaces', workspaceId), {
-        totalFiles: increment(-1),
-        totalBytes: increment(-Math.max(0, node.size)),
-        updatedAt: serverTimestamp(),
-      }).catch(() => {});
-    }
+  // 3) 카운터·활동 로그는 실패해도 삭제 자체를 실패로 만들지 않습니다.
+  //    (예전에는 로그 실패가 삭제 실패로 보고돼, 실제로는 지워졌는데 오류가 떴습니다)
+  if (node.type === 'file') {
+    await updateDoc(doc(db, 'workspaces', workspaceId), {
+      totalFiles: increment(-1),
+      totalBytes: increment(-Math.max(0, node.size)),
+      updatedAt: serverTimestamp(),
+    }).catch(() => {});
+  }
 
-    if (!skipActivityLog) {
-      await logWorkspaceActivity(
-        workspaceId,
-        user,
-        'delete',
-        node.name,
-        node.type === 'folder' ? '폴더 영구 삭제' : '파일 영구 삭제'
-      );
-    }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, path);
+  if (!skipActivityLog) {
+    await logWorkspaceActivity(
+      workspaceId,
+      user,
+      'delete',
+      node.name,
+      node.type === 'folder' ? '폴더 영구 삭제' : '파일 영구 삭제'
+    ).catch((err) => console.warn('영구 삭제 활동 로그 실패:', node.id, err));
   }
 }
 
@@ -1250,11 +1304,16 @@ export async function permanentlyDeleteNode(
     ]);
 
     const failures: string[] = [];
-    for (const child of ordered) {
+    for (const [index, child] of ordered.entries()) {
+      // 연속 삭제가 Graph 요청 제한(429)에 걸리지 않게 항목 사이에 짧게 쉽니다.
+      if (index > 0) await sleepMs(120);
       try {
         await deleteSingleNodePermanently(workspaceId, child, githubConfig, user, true);
       } catch (err) {
-        failures.push(err instanceof Error ? err.message : String(err));
+        // 한 항목이 실패해도 나머지는 계속 지웁니다.
+        failures.push(
+          `'${child.name}': ${err instanceof Error ? err.message : String(err)}`
+        );
       }
     }
     if (failures.length > 0) {
@@ -1280,6 +1339,23 @@ export interface TrashCleanupResult {
   deleted: number;
   /** 지우지 못한 최상위 항목 수 */
   failed: number;
+  /** 실패한 항목별 사유 ('이름': 사유) */
+  failureReasons: string[];
+  /** 토스트에 보여줄 실패 사유 요약 (실패 없으면 빈 문자열) */
+  failureSummary: string;
+}
+
+const EMPTY_TRASH_RESULT: TrashCleanupResult = {
+  deleted: 0,
+  failed: 0,
+  failureReasons: [],
+  failureSummary: '',
+};
+
+function summarizeTrashFailures(failureReasons: string[]): string {
+  if (failureReasons.length === 0) return '';
+  const first = failureReasons[0].slice(0, 180);
+  return failureReasons.length > 1 ? `${first} 외 ${failureReasons.length - 1}건` : first;
 }
 
 async function deleteTrashRoots(
@@ -1290,8 +1366,10 @@ async function deleteTrashRoots(
   user: User
 ): Promise<TrashCleanupResult> {
   let deleted = 0;
-  let failed = 0;
-  for (const node of roots) {
+  const failureReasons: string[] = [];
+  for (const [index, node] of roots.entries()) {
+    // 연속 삭제가 Graph 요청 제한(429)에 걸리지 않게 항목 사이에 짧게 쉽니다.
+    if (index > 0) await sleepMs(120);
     try {
       await permanentlyDeleteNode(workspaceId, node, githubConfig, user, {
         allNodes,
@@ -1299,11 +1377,18 @@ async function deleteTrashRoots(
       });
       deleted += 1;
     } catch (err) {
-      failed += 1;
+      // 한 항목이 실패해도 나머지 삭제는 계속합니다.
+      const reason = err instanceof Error ? err.message : String(err);
+      failureReasons.push(`'${node.name}': ${reason}`);
       console.warn('Trash permanent delete failed:', node.id, node.name, err);
     }
   }
-  return { deleted, failed };
+  return {
+    deleted,
+    failed: failureReasons.length,
+    failureReasons,
+    failureSummary: summarizeTrashFailures(failureReasons),
+  };
 }
 
 /**
@@ -1318,7 +1403,7 @@ export async function purgeExpiredTrash(
   now: number = Date.now()
 ): Promise<TrashCleanupResult> {
   const expired = nodes.filter((node) => node.isTrashed && isTrashExpired(node, now));
-  if (expired.length === 0) return { deleted: 0, failed: 0 };
+  if (expired.length === 0) return EMPTY_TRASH_RESULT;
 
   const expiredIds = new Set(expired.map((node) => node.id));
   const roots = pickTopLevelTrashNodes(expired, expiredIds);
@@ -1336,7 +1421,7 @@ export async function purgeExpiredTrash(
       console.warn('휴지통 자동 삭제 재확인 실패:', root.id, err);
     }
   }
-  if (confirmedRoots.length === 0) return { deleted: 0, failed: 0 };
+  if (confirmedRoots.length === 0) return EMPTY_TRASH_RESULT;
 
   let freshNodes = nodes;
   try {
@@ -1366,7 +1451,7 @@ export async function emptyTrash(
   user: User
 ): Promise<TrashCleanupResult> {
   const trashed = nodes.filter((node) => node.isTrashed);
-  if (trashed.length === 0) return { deleted: 0, failed: 0 };
+  if (trashed.length === 0) return EMPTY_TRASH_RESULT;
 
   const trashedIds = new Set(trashed.map((node) => node.id));
   const roots = pickTopLevelTrashNodes(trashed, trashedIds);

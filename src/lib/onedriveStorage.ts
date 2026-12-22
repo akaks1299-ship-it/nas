@@ -677,6 +677,13 @@ export async function downloadFileFromOneDrive(
   return blob;
 }
 
+/**
+ * OneDrive 항목 삭제.
+ * 휴지통 비우기처럼 연속으로 지울 때 Graph가 429(요청 제한)·일시 5xx를
+ * 돌려주는 경우가 있어, 일시 오류는 짧게 쉬었다가 최대 3회까지 재시도합니다.
+ * 이미 없는 항목(404)은 지워진 것으로 보고 성공 처리합니다.
+ * (Worker도 404를 성공으로 돌려주지만, 구버전 Worker 대비 클라이언트에서도 처리)
+ */
 export async function deleteFileFromOneDrive(
   config: GitHubStorageConfig | null | undefined,
   path: string
@@ -684,14 +691,47 @@ export async function deleteFileFromOneDrive(
   const itemId = parseOneDrivePath(path);
   if (!itemId) return;
   const workerUrl = resolveOneDriveWorkerUrl(config);
-  const { res, data } = await workerJson(workerUrl, '/onedrive/delete', {
-    method: 'POST',
-    body: { itemId },
-  });
-  if (!res.ok || !data || data.ok !== true) {
-    const detail = data && typeof data.error === 'string' ? data.error : `HTTP ${res.status}`;
-    throw new Error(`OneDrive 삭제 실패: ${detail}`);
+
+  const MAX_ATTEMPTS = 3;
+  let lastError: Error | null = null;
+  let nextDelayMs = 700;
+
+  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
+    if (attempt > 1) {
+      // 0.7초 → 1.8초 백오프 (연속 삭제 시 Graph 요청 제한을 피하기 위함).
+      // Worker가 Retry-After를 알려주면 그만큼(최대 10초) 기다립니다.
+      await new Promise((resolve) => setTimeout(resolve, nextDelayMs));
+      nextDelayMs = 1800;
+    }
+    try {
+      const { res, data } = await workerJson(workerUrl, '/onedrive/delete', {
+        method: 'POST',
+        body: { itemId },
+      });
+      if (res.status === 404) return; // 이미 없음 = 삭제 완료
+      if (res.ok && data && data.ok === true) return;
+
+      const detail =
+        data && typeof data.error === 'string' ? data.error : `HTTP ${res.status}`;
+      lastError = new Error(`OneDrive 삭제 실패 (HTTP ${res.status}): ${detail}`);
+      // Worker는 Graph 오류를 502로 감싸므로 5xx·429·408만 일시 오류로 보고 재시도합니다.
+      // 400·401·403 같은 오류는 다시 해도 같으니 바로 실패시킵니다.
+      const retryable = res.status === 408 || res.status === 429 || res.status >= 500;
+      if (!retryable) throw lastError;
+      const retryAfterSec = Number(data?.retryAfter);
+      if (Number.isFinite(retryAfterSec) && retryAfterSec > 0) {
+        nextDelayMs = Math.min(10_000, Math.max(nextDelayMs, retryAfterSec * 1000));
+      }
+    } catch (err) {
+      if (err === lastError) throw err; // 재시도 불가 오류
+      // fetch 자체 실패(네트워크 끊김, Failed to fetch 등)는 일시 오류로 보고 재시도합니다.
+      lastError = new Error(
+        `OneDrive 삭제 실패 (연결 오류): ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
   }
+
+  throw new Error(`${lastError?.message || 'OneDrive 삭제 실패'} (${MAX_ATTEMPTS}회 시도)`);
 }
 
 /**

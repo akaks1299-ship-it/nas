@@ -573,7 +573,11 @@ function NasWorkspaceApp() {
         if (result.deleted > 0) {
           showToast(`휴지통에서 30일이 지난 항목 ${result.deleted}개를 자동 삭제했습니다.`);
         } else if (result.failed > 0) {
-          showToast(`휴지통 자동 삭제 ${result.failed}건이 실패했습니다.`, 'error');
+          showToast(
+            `휴지통 자동 삭제 ${result.failed}건이 실패했습니다.` +
+              (result.failureSummary ? ` (${result.failureSummary})` : ''),
+            'error'
+          );
         }
       } catch (err) {
         console.warn('Trash auto purge failed:', err);
@@ -747,7 +751,12 @@ function NasWorkspaceApp() {
       showToast(`휴지통을 비웠습니다 (${result.deleted}개 항목 영구 삭제).`);
     }
     if (result.failed > 0) {
-      showToast(`휴지통 항목 ${result.failed}개를 지우지 못했습니다. 잠시 후 다시 시도해 주세요.`, 'error');
+      showToast(
+        `휴지통 항목 ${result.failed}개를 지우지 못했습니다.` +
+          (result.failureSummary ? ` (${result.failureSummary})` : '') +
+          ' 잠시 후 다시 시도해 주세요.',
+        'error'
+      );
     }
   };
 
@@ -1060,6 +1069,7 @@ function NasWorkspaceApp() {
     const tops = pickOutermost(allowed, nodes);
     let ok = 0;
     let failed = 0;
+    let firstFailureReason = '';
     for (const node of tops) {
       try {
         await permanentlyDeleteNode(workspace.id, node, githubConfig, user, { allNodes: nodes });
@@ -1067,11 +1077,20 @@ function NasWorkspaceApp() {
         if (selectedNodeId === node.id) setSelectedNodeId(null);
       } catch (err) {
         failed += 1;
+        if (!firstFailureReason) {
+          firstFailureReason = `'${node.name}': ${err instanceof Error ? err.message : String(err)}`.slice(0, 180);
+        }
         console.warn('Bulk permanent delete failed:', node.id, node.name, err);
       }
     }
     if (ok > 0) showToast(`${ok}개 항목을 영구 삭제했습니다.`);
-    if (failed > 0) showToast(`${failed}개 항목을 지우지 못했습니다.`, 'error');
+    if (failed > 0) {
+      showToast(
+        `${failed}개 항목을 지우지 못했습니다.` +
+          (firstFailureReason ? ` (${firstFailureReason})` : ''),
+        'error'
+      );
+    }
     if (skipped > 0 && failed === 0) {
       showToast(`${skipped}개 항목은 권한이 없어 건너뛰었습니다.`, 'error');
     }

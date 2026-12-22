@@ -1092,9 +1092,17 @@ async function handleOneDriveApi(request, env, url, path, caller, cors) {
         return json({ ok: true, deleted: true }, 200, cors);
       }
       if (!meta.res.ok) {
+        // Graph 429(요청 제한)·503은 클라이언트가 재시도할 수 있게 상태를 그대로 전달합니다.
+        const status = meta.res.status === 429 || meta.res.status === 503 ? meta.res.status : 502;
+        const retryAfter = Number(meta.res.headers.get('Retry-After')) || undefined;
         return json(
-          { ok: false, error: `OneDrive 삭제 전 항목 조회 실패 (HTTP ${meta.res.status}) ${meta.text.slice(0, 160)}` },
-          502,
+          {
+            ok: false,
+            error: `OneDrive 삭제 전 항목 조회 실패 (HTTP ${meta.res.status}) ${meta.text.slice(0, 160)}`,
+            graphStatus: meta.res.status,
+            retryAfter,
+          },
+          status,
           cors
         );
       }
@@ -1102,9 +1110,16 @@ async function handleOneDriveApi(request, env, url, path, caller, cors) {
       const res = await graphFetch(env, `/me/drive/items/${itemId}`, { method: 'DELETE' });
       if (!res.ok && res.status !== 404) {
         const text = await res.text().catch(() => '');
+        const status = res.status === 429 || res.status === 503 ? res.status : 502;
+        const retryAfter = Number(res.headers.get('Retry-After')) || undefined;
         return json(
-          { ok: false, error: `OneDrive 삭제 실패 (HTTP ${res.status}) ${text.slice(0, 160)}` },
-          502,
+          {
+            ok: false,
+            error: `OneDrive 삭제 실패 (HTTP ${res.status}) ${text.slice(0, 160)}`,
+            graphStatus: res.status,
+            retryAfter,
+          },
+          status,
           cors
         );
       }
