@@ -471,6 +471,33 @@ function VerifyApp() {
             );
           }
         }
+
+        // ── 3) 외부(OS) 파일 드롭은 업로드로 처리되고 내부 이동 드래그와 섞이지 않는다 ──
+        if (ENV !== 'mobile') {
+          const table = document.querySelector('table') as HTMLElement | null;
+          if (table) {
+            const dt = new DataTransfer();
+            dt.items.add(new File(['hello-os'], 'os-test.txt', { type: 'text/plain' }));
+            table.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt }));
+            await wait(80);
+            const overlayShown = document.body.innerText.includes('여기에 파일을 놓아 현재 폴더에 업로드하세요');
+            table.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
+            await wait(120);
+            const overlayGone = !document.body.innerText.includes('여기에 파일을 놓아 현재 폴더에 업로드하세요');
+            const uploaded = uploadsRef.current.some((names) => names.includes('os-test.txt'));
+            check(
+              '외부 파일 드래그: 업로드 오버레이 표시(내부 이동 드래그와 구분)',
+              overlayShown,
+              `overlay=${overlayShown}`
+            );
+            check(
+              '외부 파일 드롭 → onUploadFiles 호출(os-test.txt), 이동 드래그로 오인 안 함',
+              uploaded && movesRef.current.length === 0,
+              JSON.stringify({ uploads: uploadsRef.current, moves: movesRef.current.length })
+            );
+            check('외부 파일 드롭 후 업로드 오버레이 사라짐', overlayGone, `gone=${overlayGone}`);
+          }
+        }
       } catch (err) {
         check('테스트 실행 오류', false, err instanceof Error ? err.message : String(err));
       }
