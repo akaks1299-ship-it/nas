@@ -1,5 +1,4 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { flushSync } from 'react-dom';
 import {
   ArrowLeft,
   ArrowUpDown,
@@ -173,28 +172,6 @@ const parseNameDateKey = (name: string): number | null => {
   return null;
 };
 
-/** 순수 터치 기기(폰·태블릿)인지 감지 — 터치에서는 HTML5 draggable을 끕니다.
- *  터치 노트북처럼 마우스·트랙패드(pointer: fine)를 함께 쓰는 기기는 마우스 드래그를
- *  처음부터 허용합니다. (maxTouchPoints > 0 만으로 터치 UI로 잡으면 첫 마우스 드래그가 막힘)
- *  화면을 손가락으로 만지는 순간에는 touch 이벤트 핸들러가 touchUi를 다시 켭니다. */
-const detectTouchInput = (): boolean => {
-  if (typeof window === 'undefined') return false;
-  try {
-    if (typeof window.matchMedia === 'function') {
-      const coarsePrimary = window.matchMedia('(pointer: coarse)').matches;
-      const anyFinePointer = window.matchMedia('(any-pointer: fine)').matches;
-      if (anyFinePointer) return false; // 마우스·트랙패드가 있으면 데스크톱 드래그 허용
-      return coarsePrimary;
-    }
-  } catch {
-    /* ignore */
-  }
-  return (
-    'ontouchstart' in window &&
-    (typeof navigator !== 'undefined' ? navigator.maxTouchPoints ?? 0 : 0) > 0
-  );
-};
-
 export function NodeIcon({ node, className = 'w-4 h-4' }: { node: NasNode; className?: string }) {
   if (node.type === 'folder') return <Folder className={`${className} text-blue-600`} />;
   if (node.storageProvider === 'external_link')
@@ -319,42 +296,10 @@ export function FileExplorer({
   // 터치 드래그 이동 상태
   const [touchDrag, setTouchDrag] = useState<{ x: number; y: number; label: string } | null>(null);
   const touchGestureRef = useRef<TouchDragGesture | null>(null);
-  // 터치 입력에서는 HTML5 draggable을 끕니다(안드로이드 Chrome 기본 드래그·진동·pointercancel 차단).
-  const [touchUi, setTouchUi] = useState<boolean>(() => detectTouchInput());
-
-  // 터치 노트북처럼 둘 다 되는 기기에서 마우스가 움직이거나 눌리는 순간 터치 UI를 끄고
-  // 행·카드의 HTML5 드래그를 바로 켭니다. (첫 드래그부터 동작하도록 pointermove도 감시)
+  // 덱스 등에서 마우스 입력과 함께 따라오는 터치 이벤트를 무시하기 위한 마지막 마우스 입력 시각
   const lastMouseAtRef = useRef(0);
-  const touchUiRef = useRef(touchUi);
-  touchUiRef.current = touchUi;
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    // 덱스·터치 노트북처럼 터치 기기로 감지된 환경에서는 draggable이 꺼져 있어
-    // 마우스를 눌러도 드래그가 시작되지 않습니다. 마우스 입력이 감지되면
-    // flushSync로 그 자리에서 draggable을 켜야 같은 제스처에서 드래그가 시작됩니다.
-    // (일반 setState는 리렌더가 늦어 첫 드래그가 버려집니다.)
-    const enableMouseUi = () => {
-      lastMouseAtRef.current = Date.now();
-      if (touchUiRef.current) {
-        touchUiRef.current = false;
-        flushSync(() => setTouchUi(false));
-      }
-    };
-    const onPointer = (ev: PointerEvent) => {
-      if (ev.pointerType === 'mouse' || ev.pointerType === 'pen') enableMouseUi();
-    };
-    window.addEventListener('pointerdown', onPointer, true);
-    window.addEventListener('pointermove', onPointer, true);
-    // 포인터 이벤트를 제대로 주지 않는 덱스 브라우저 대비 마우스 이벤트도 감시합니다.
-    window.addEventListener('mousedown', enableMouseUi, true);
-    window.addEventListener('mousemove', enableMouseUi, true);
-    return () => {
-      window.removeEventListener('pointerdown', onPointer, true);
-      window.removeEventListener('pointermove', onPointer, true);
-      window.removeEventListener('mousedown', enableMouseUi, true);
-      window.removeEventListener('mousemove', enableMouseUi, true);
-    };
-  }, []);
+  // 마우스 커스텀 드래그 추적 해제 함수 (언마운트 정리용)
+  const mouseDragCleanupRef = useRef<(() => void) | null>(null);
   // Shift+클릭 범위 선택 기준이 되는 마지막으로 클릭·체크한 항목
   const lastAnchorIdRef = useRef<string | null>(null);
 
@@ -816,59 +761,6 @@ export function FileExplorer({
     setDragOverKey(null);
   };
 
-  const handleNodeDragStart = (e: React.DragEvent, node: NasNode) => {
-    clearLongPress();
-    if (!(mode === 'drive' && canEdit)) {
-      e.preventDefault();
-      return;
-    }
-    const ids =
-      selectionMode && selectedIds.has(node.id)
-        ? selectedNodes.map((n) => n.id)
-        : [node.id];
-    if (ids.length === 0) {
-      e.preventDefault();
-      return;
-    }
-    dragNodeIdsRef.current = ids;
-    setDraggingIds(ids);
-    setDragOverKey(null);
-    e.dataTransfer.effectAllowed = 'move';
-    try {
-      e.dataTransfer.setData(NAS_NODE_DRAG_MIME, JSON.stringify(ids));
-      e.dataTransfer.setData(
-        'text/plain',
-        ids.length === 1 ? node.name : `${node.name} 외 ${ids.length - 1}개`
-      );
-    } catch {
-      /* ignore */
-    }
-  };
-
-  /** 행·카드 안의 조작 요소(버튼·입력칸·링크·핸들)에서 시작한 드래그인지 — 이때는 이동 드래그로 보지 않습니다. */
-  const isInteractiveDragTarget = (target: EventTarget | null): boolean => {
-    if (!(target instanceof Element)) return false;
-    return Boolean(
-      target.closest(
-        'button, a, input, textarea, select, label, [role="button"], [contenteditable="true"], [data-drag-handle]'
-      )
-    );
-  };
-
-  /** 행·카드 본문 드래그: 조작 버튼·입력칸에서 시작하면 드래그를 취소하고, 본문이면 이동 드래그를 시작합니다. */
-  const handleBodyDragStart = (e: React.DragEvent, node: NasNode) => {
-    if (isInteractiveDragTarget(e.target)) {
-      e.preventDefault();
-      e.stopPropagation();
-      return;
-    }
-    handleNodeDragStart(e, node);
-  };
-
-  const handleNodeDragEnd = () => {
-    resetDragState();
-  };
-
   const handleDragOverTarget = (e: React.DragEvent, key: string, targetParentId: string) => {
     if (!isInternalNodeDrag(e)) return; // 외부 파일 드래그는 업로드 드롭존이 처리
     const ids = dragNodeIdsRef.current ?? [];
@@ -1109,6 +1001,119 @@ export function FileExplorer({
     }
   };
 
+  /** 마우스·펜 커스텀 드래그 추적: HTML5 draggable에 의존하지 않고 pointer 이벤트로
+   *  터치 드래그와 같은 고스트·하이라이트·드롭 로직을 재사용합니다.
+   *  (덱스 브라우저의 포인터 감지 차이로 draggable이 꺼지는 문제 회피)
+   *  pointerdown 후 6px 이상 움직이면 드래그 시작, pointerup에서 드롭, Esc 취소. */
+  const MOUSE_DRAG_START_DISTANCE = 6;
+  const beginMouseDragTracking = (e: React.PointerEvent, node: NasNode) => {
+    if (!(mode === 'drive' && canEdit)) return;
+    if (mouseDragCleanupRef.current) mouseDragCleanupRef.current();
+    const pointerId = e.pointerId;
+    const g: TouchDragGesture = {
+      touchId: pointerId,
+      node,
+      startX: e.clientX,
+      startY: e.clientY,
+      lastX: e.clientX,
+      lastY: e.clientY,
+      armed: true,
+      dragging: false,
+      // startTouchDrag의 핸들 전용 검사를 통과시키기 위한 표시 (마우스는 본문·핸들 모두 허용)
+      fromHandle: true,
+      ids: [],
+      hoverKey: null,
+      hoverTargetParentId: null,
+      timer: null,
+      moveHandler: null,
+      endHandler: null,
+      cancelHandler: null,
+    };
+    let prevUserSelect = '';
+    let prevCursor = '';
+    const cleanup = () => {
+      document.removeEventListener('pointermove', onMove, true);
+      document.removeEventListener('pointerup', onUp, true);
+      document.removeEventListener('pointercancel', onCancel, true);
+      document.removeEventListener('keydown', onKeyDown, true);
+      if (g.dragging) {
+        document.body.style.userSelect = prevUserSelect;
+        document.body.style.cursor = prevCursor;
+      }
+      if (mouseDragCleanupRef.current === cleanup) mouseDragCleanupRef.current = null;
+    };
+    const onMove = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
+      lastMouseAtRef.current = Date.now();
+      g.lastX = ev.clientX;
+      g.lastY = ev.clientY;
+      if (!g.dragging) {
+        if (Math.hypot(ev.clientX - g.startX, ev.clientY - g.startY) < MOUSE_DRAG_START_DISTANCE) {
+          return;
+        }
+        // 드래그 시작: 롱프레스 선택 타이머와 터치 제스처를 취소하고 텍스트 선택을 막습니다.
+        clearMouseLongPress();
+        const tg = touchGestureRef.current;
+        if (tg) cancelTouchGesture(tg);
+        prevUserSelect = document.body.style.userSelect;
+        prevCursor = document.body.style.cursor;
+        document.body.style.userSelect = 'none';
+        document.body.style.cursor = 'grabbing';
+        startTouchDrag(g, ev.clientX, ev.clientY);
+        if (!g.dragging) {
+          cleanup();
+          return;
+        }
+      }
+      ev.preventDefault();
+      updateTouchDragHover(g, ev.clientX, ev.clientY);
+    };
+    const onUp = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
+      lastMouseAtRef.current = Date.now();
+      clearMouseLongPress();
+      const wasDragging = g.dragging;
+      cleanup();
+      if (wasDragging) {
+        ev.preventDefault();
+        // finishTouchDrag가 뒤따르는 click을 한 번 무시하게 합니다.
+        void finishTouchDrag(g, ev.clientX, ev.clientY, false);
+      }
+    };
+    const onCancel = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
+      clearMouseLongPress();
+      const wasDragging = g.dragging;
+      cleanup();
+      if (wasDragging) void finishTouchDrag(g, g.lastX, g.lastY, true);
+    };
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key !== 'Escape') return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      clearMouseLongPress();
+      const wasDragging = g.dragging;
+      cleanup();
+      if (wasDragging) void finishTouchDrag(g, g.lastX, g.lastY, true);
+    };
+    mouseDragCleanupRef.current = cleanup;
+    document.addEventListener('pointermove', onMove, { capture: true, passive: false });
+    document.addEventListener('pointerup', onUp, true);
+    document.addEventListener('pointercancel', onCancel, true);
+    document.addEventListener('keydown', onKeyDown, true);
+  };
+
+  /** ⋮⋮ 핸들 마우스 누르기: 본문과 같은 커스텀 드래그 추적을 시작합니다. */
+  const handleDragHandlePointerDown = (e: React.PointerEvent, node: NasNode) => {
+    if (e.pointerType === 'touch') return;
+    if (e.button !== 0) return;
+    e.stopPropagation();
+    e.preventDefault();
+    lastMouseAtRef.current = Date.now();
+    longPressTriggeredRef.current = false;
+    beginMouseDragTracking(e, node);
+  };
+
   /** 네이티브 touch 이벤트(touchmove/touchend/touchcancel)로 제스처를 끝까지 추적합니다.
    *  · 롱프레스(본문 선택) 전에 움직이면 제스처를 취소하고 브라우저 스크롤에 맡깁니다.
    *  · armed/dragging 중에는 touchmove를 passive:false로 막아 스크롤·롱프레스 메뉴를 차단합니다.
@@ -1183,8 +1188,8 @@ export function FileExplorer({
     ) {
       return;
     }
-    // 덱스에서 마우스 입력 직후 따라오는 터치 이벤트가 draggable을 다시 끄지 않게 합니다.
-    if (!touchUi && Date.now() - lastMouseAtRef.current > 2000) setTouchUi(true);
+    // 덱스에서 마우스 입력과 함께 따라오는 터치 이벤트는 무시합니다. (마우스 추적이 처리)
+    if (Date.now() - lastMouseAtRef.current < 1000) return;
     clearLongPress();
     longPressTriggeredRef.current = false;
     const t = e.touches[0];
@@ -1237,8 +1242,8 @@ export function FileExplorer({
     e.stopPropagation();
     if (e.touches.length !== 1) return;
     if (!(mode === 'drive' && canEdit)) return;
-    // 덱스에서 마우스 입력 직후 따라오는 터치 이벤트가 draggable을 다시 끄지 않게 합니다.
-    if (!touchUi && Date.now() - lastMouseAtRef.current > 2000) setTouchUi(true);
+    // 덱스에서 마우스 입력과 함께 따라오는 터치 이벤트는 무시합니다. (마우스 추적이 처리)
+    if (Date.now() - lastMouseAtRef.current < 1000) return;
     clearLongPress();
     longPressTriggeredRef.current = false;
     const t = e.touches[0];
@@ -1269,12 +1274,12 @@ export function FileExplorer({
     e.stopPropagation();
   };
 
-  /** 마우스 포인터: 길게 누르면 선택 모드 진입(드래그는 HTML5 draggable), 터치는 네이티브 touch 이벤트로 처리합니다. */
+  /** 마우스·펜 포인터: 6px 이상 끌면 커스텀 드래그 이동, 길게 누르면 선택 모드 진입.
+   *  터치는 네이티브 touch 이벤트로 처리합니다. */
   const handleNodePointerDown = (e: React.PointerEvent, node: NasNode) => {
     if (e.pointerType === 'touch') return;
-    if (e.pointerType === 'mouse' && e.button !== 0) return;
-    if (e.pointerType === 'mouse' && touchUi) setTouchUi(false); // 터치 노트북에서 마우스를 쓰면 HTML5 드래그 허용
-    if (selectionMode) return;
+    if (e.button !== 0) return;
+    lastMouseAtRef.current = Date.now();
     const el = e.target as HTMLElement | null;
     if (
       el &&
@@ -1283,6 +1288,9 @@ export function FileExplorer({
     ) {
       return;
     }
+    // 선택 모드에서도 드래그 이동은 허용합니다. (선택된 항목을 끌면 다중 이동)
+    beginMouseDragTracking(e, node);
+    if (selectionMode) return;
     clearMouseLongPress();
     longPressTriggeredRef.current = false;
     const start = { x: e.clientX, y: e.clientY, pointerId: e.pointerId };
@@ -1343,6 +1351,7 @@ export function FileExplorer({
       }
       const g = touchGestureRef.current;
       if (g) releaseTouchGesture(g);
+      if (mouseDragCleanupRef.current) mouseDragCleanupRef.current();
     };
   }, []);
 
@@ -2498,13 +2507,7 @@ export function FileExplorer({
                       <tr
                         key={node.id}
                         data-node-id={node.id}
-                        draggable={mode === 'drive' && canEdit && !touchUi}
-                        onDragStart={
-                          mode === 'drive' && canEdit
-                            ? (e) => handleBodyDragStart(e, node)
-                            : undefined
-                        }
-                        onDragEnd={mode === 'drive' && canEdit ? handleNodeDragEnd : undefined}
+                        draggable={false}
                         {...(mode === 'drive' && node.type === 'folder'
                           ? { 'data-drop-target-key': node.id, 'data-drop-folder-id': node.id }
                           : {})}
@@ -2556,12 +2559,8 @@ export function FileExplorer({
                               <button
                                 type="button"
                                 data-drag-handle={node.id}
-                                draggable={!touchUi}
-                                onDragStart={(e) => {
-                                  e.stopPropagation(); // 부모 행의 본문 드래그 핸들러와 중복 실행 방지
-                                  handleNodeDragStart(e, node);
-                                }}
-                                onDragEnd={handleNodeDragEnd}
+                                draggable={false}
+                                onPointerDown={(e) => handleDragHandlePointerDown(e, node)}
                                 aria-label={`${node.name} 끌어서 이동`}
                                 title="잡아서 폴더로 끌어 이동"
                                 onTouchStart={(e) => handleDragHandleTouchStart(e, node)}
@@ -2806,13 +2805,7 @@ export function FileExplorer({
                 <div
                   key={node.id}
                   data-node-id={node.id}
-                  draggable={mode === 'drive' && canEdit && !touchUi}
-                  onDragStart={
-                    mode === 'drive' && canEdit
-                      ? (e) => handleBodyDragStart(e, node)
-                      : undefined
-                  }
-                  onDragEnd={mode === 'drive' && canEdit ? handleNodeDragEnd : undefined}
+                  draggable={false}
                   {...(mode === 'drive' && node.type === 'folder'
                     ? { 'data-drop-target-key': node.id, 'data-drop-folder-id': node.id }
                     : {})}
@@ -2861,12 +2854,8 @@ export function FileExplorer({
                       <button
                         type="button"
                         data-drag-handle={node.id}
-                        draggable={!touchUi}
-                        onDragStart={(e) => {
-                          e.stopPropagation(); // 부모 카드의 본문 드래그 핸들러와 중복 실행 방지
-                          handleNodeDragStart(e, node);
-                        }}
-                        onDragEnd={handleNodeDragEnd}
+                        draggable={false}
+                        onPointerDown={(e) => handleDragHandlePointerDown(e, node)}
                         aria-label={`${node.name} 끌어서 이동`}
                         title="잡아서 폴더로 끌어 이동"
                         onTouchStart={(e) => handleDragHandleTouchStart(e, node)}
