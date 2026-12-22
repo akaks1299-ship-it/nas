@@ -582,6 +582,14 @@ function NasWorkspaceApp() {
   }, [authReady, uid, user, workspace, nodesLoading, activeNav, githubConfig, currentRole]);
 
   // Handlers
+  // 제목 클릭: 최상위(전체 파일 루트)로 이동
+  const handleGoHome = () => {
+    setActiveNav('drive');
+    setCurrentFolderId('root');
+    setSelectedNodeId(null);
+    setMobileMenuOpen(false);
+  };
+
   const handleSelectWorkspace = (wsId: string) => {
     setActiveWorkspaceId(wsId);
     setActiveNav('drive');
@@ -1286,7 +1294,7 @@ function NasWorkspaceApp() {
         onEditNickname={workspace && myMember ? () => setNicknameEditOpen(true) : undefined}
         mobileOpen={mobileMenuOpen}
         onCloseMobile={() => setMobileMenuOpen(false)}
-        onTitleClick={() => setQuickMemoOpen(true)}
+        onTitleClick={handleGoHome}
       />
 
       <div className="flex-1 flex flex-col min-w-0 h-screen overflow-hidden">
@@ -1302,7 +1310,7 @@ function NasWorkspaceApp() {
           </button>
           <button
             type="button"
-            onDoubleClick={() => setQuickMemoOpen(true)}
+            onClick={handleGoHome}
             className="min-w-0 flex-1 flex items-center justify-center gap-1.5 text-sm font-bold text-slate-900 cursor-pointer"
           >
             <img
@@ -1359,6 +1367,7 @@ function NasWorkspaceApp() {
                   currentRole={currentRole}
                   currentUserId={user.uid}
                   nicknameByUid={nicknameByUid}
+                  onVersionClick={() => setQuickMemoOpen(true)}
                   githubConnected={workspace.githubConnected}
                   storageEngine={storageEngine}
                   storageUsage={storageUsage}

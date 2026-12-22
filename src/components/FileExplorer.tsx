@@ -78,6 +78,8 @@ interface FileExplorerProps {
   currentUserId: string;
   /** uid -> 멤버 호칭 (호칭 열·검색에서 구글 이름 대신 표시) */
   nicknameByUid?: Record<string, string>;
+  /** 버전 배지 클릭 (퀵메모 이스터에그) */
+  onVersionClick?: () => void;
   githubConnected: boolean;
   storageEngine?: StorageEngine;
   storageUsage?: {
@@ -204,6 +206,7 @@ export function FileExplorer({
   currentRole,
   currentUserId,
   nicknameByUid,
+  onVersionClick,
   githubConnected,
   storageEngine = githubConnected ? 'github' : 'firebase_inline',
   storageUsage,
@@ -1999,14 +2002,16 @@ export function FileExplorer({
             </React.Fragment>
           ))}
           {/* 앱 버전: 화면 맨 위 제목(전체 파일·최근 파일 등) 옆에 바로 보이도록 둡니다. */}
-          <span
+          <button
+            type="button"
             data-app-version=""
+            onClick={onVersionClick}
             aria-label={`앱 버전 ${APP_VERSION}`}
             title={`앱 버전 ${APP_VERSION}`}
-            className="ml-0.5 shrink-0 inline-flex items-center rounded-full border border-slate-200 bg-slate-50 px-1.5 py-px font-mono text-[10px] font-semibold leading-none text-slate-500 select-none"
+            className="ml-0.5 shrink-0 inline-flex items-center rounded-full border border-slate-200 bg-slate-50 px-1.5 py-px font-mono text-[10px] font-semibold leading-none text-slate-500 select-none cursor-pointer"
           >
             {APP_VERSION}
-          </span>
+          </button>
         </div>
 
         {mode !== 'trash' && canEdit && (

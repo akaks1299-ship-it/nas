@@ -50,7 +50,7 @@ interface SidebarProps {
   onEditNickname?: () => void;
   mobileOpen: boolean;
   onCloseMobile: () => void;
-  /** 제목 클릭 (퀵메모 이스터에그) */
+  /** 제목 클릭 시 최상위(홈)로 이동 */
   onTitleClick?: () => void;
 }
 
@@ -107,7 +107,7 @@ export function Sidebar({
       <div className="h-14 px-4 border-b border-slate-200 flex items-center justify-between gap-2 shrink-0">
         <button
           type="button"
-          onDoubleClick={onTitleClick}
+          onClick={onTitleClick}
           className="flex items-center gap-2 min-w-0 cursor-pointer text-left"
         >
           <img
