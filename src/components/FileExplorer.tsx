@@ -13,6 +13,7 @@ import {
   FileVideo,
   Folder,
   FolderInput,
+  FolderUp,
   FolderPlus,
   GripVertical,
   LayoutGrid,
@@ -87,7 +88,7 @@ interface FileExplorerProps {
     limitBytes: number;
     percent: number;
   };
-  onUploadFiles: (files: FileList | File[], options?: UploadOptions) => void;
+  onUploadFiles: (files: FileList | File[], options?: UploadOptions) => void | Promise<void>;
   /** 휴지통의 모든 항목을 즉시 영구 삭제합니다. */
   onEmptyTrash: () => Promise<void>;  /** 새 폴더를 만들고 생성된 폴더 ID를 반환합니다. parentId를 주면 그 폴더 아래에 만듭니다. */
   onCreateFolder: (
@@ -124,6 +125,58 @@ const CATEGORY_TABS: { id: FileCategory; label: string }[] = [
 
 // 내부 파일·폴더 이동 드래그에만 쓰는 커스텀 MIME (외부 파일 업로드 드롭과 구분)
 const NAS_NODE_DRAG_MIME = 'application/x-nas-node-ids';
+
+// 폴더 통째로 업로드: 파일 1개와 그 파일이 들어갈 상대 폴더 경로('' = 현재 폴더 바로 아래)
+type FolderUploadEntry = { file: File; dirPath: string };
+// 한 번에 올릴 수 있는 파일 수 상한을 넘으면 진행 전에 확인을 받습니다.
+const FOLDER_UPLOAD_CONFIRM_THRESHOLD = 500;
+
+/** 드롭된 FileSystemEntry(파일·폴더)를 재귀 탐색해 파일 목록과 빈 폴더 경로를 모읍니다. */
+async function collectDroppedEntries(
+  roots: FileSystemEntry[]
+): Promise<{ entries: FolderUploadEntry[]; emptyDirs: string[] }> {
+  const entries: FolderUploadEntry[] = [];
+  const emptyDirs: string[] = [];
+
+  const readAllChildren = (dir: FileSystemDirectoryEntry) =>
+    new Promise<FileSystemEntry[]>((resolve, reject) => {
+      const reader = dir.createReader();
+      const all: FileSystemEntry[] = [];
+      const readBatch = () =>
+        reader.readEntries((batch) => {
+          if (batch.length === 0) {
+            resolve(all);
+            return;
+          }
+          all.push(...batch);
+          readBatch(); // readEntries는 한 번에 일부만 줄 수 있어 빈 배치가 올 때까지 반복
+        }, reject);
+      readBatch();
+    });
+
+  const walk = async (entry: FileSystemEntry, parentPath: string): Promise<void> => {
+    if (entry.isFile) {
+      const file = await new Promise<File>((resolve, reject) =>
+        (entry as FileSystemFileEntry).file(resolve, reject)
+      );
+      entries.push({ file, dirPath: parentPath });
+      return;
+    }
+    if (entry.isDirectory) {
+      const dirPath = parentPath ? `${parentPath}/${entry.name}` : entry.name;
+      const children = await readAllChildren(entry as FileSystemDirectoryEntry);
+      if (children.length === 0) emptyDirs.push(dirPath);
+      for (const child of children) {
+        await walk(child, dirPath);
+      }
+    }
+  };
+
+  for (const root of roots) {
+    await walk(root, '');
+  }
+  return { entries, emptyDirs };
+}
 // 텍스트 파일 이름: 확장자로 볼 수 있는 꼬리(.txt·.md·.json 등)만 확장자로 인정합니다.
 const TEXT_FILE_EXTENSION_RE = /\.[A-Za-z0-9]{1,10}$/;
 // OneDrive·Windows에서 파일 이름에 쓸 수 없는 문자(제어문자 포함)
@@ -227,6 +280,11 @@ export function FileExplorer({
 }: FileExplorerProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const photoInputRef = useRef<HTMLInputElement | null>(null);
+  const folderInputRef = useRef<HTMLInputElement | null>(null);
+  // webkitdirectory 폴더 선택을 지원하지 않는 환경(일부 모바일 브라우저)에서는 버튼을 숨깁니다.
+  const [folderUploadSupported] = useState(
+    () => typeof document !== 'undefined' && 'webkitdirectory' in document.createElement('input')
+  );
   const [searchQuery, setSearchQuery] = useState('');
   const [category, setCategory] = useState<FileCategory>('all');
   const [viewMode, setViewMode] = useState<'list' | 'grid'>('list');
@@ -1674,7 +1732,103 @@ export function FileExplorer({
     onUploadFiles(files, { preserveOriginal });
   };
 
-  const handleDrop = (e: React.DragEvent) => {
+  /** 폴더 통째로 업로드: 하위 폴더 구조를 현재 폴더 아래에 그대로 만들고,
+   *  같은 이름 폴더가 이미 있으면 그 안에 합쳐서 올립니다. 빈 폴더도 만듭니다.
+   *  파일 업로드는 기존 onUploadFiles 경로(진행 바·자동 압축)를 폴더별로 재사용합니다. */
+  const beginFolderUpload = async (entries: FolderUploadEntry[], emptyDirs: string[] = []) => {
+    if (entries.length === 0 && emptyDirs.length === 0) return;
+    if (
+      entries.length > FOLDER_UPLOAD_CONFIRM_THRESHOLD &&
+      !window.confirm(
+        `파일이 ${entries.length}개로 많습니다. 업로드에 시간이 오래 걸릴 수 있습니다.\n그래도 계속할까요?`
+      )
+    ) {
+      return;
+    }
+
+    const baseParentId = mode === 'drive' ? currentFolderId : 'root';
+    // 상대 경로('폴더/하위') -> 만들어진(또는 기존) 폴더 ID 캐시
+    const folderIdByPath = new Map<string, string>();
+
+    const ensureFolderPath = async (dirPath: string): Promise<string> => {
+      const cached = folderIdByPath.get(dirPath);
+      if (cached) return cached;
+      let parentId = baseParentId;
+      let cumulative = '';
+      for (const segment of dirPath.split('/').filter(Boolean)) {
+        cumulative = cumulative ? `${cumulative}/${segment}` : segment;
+        const hit = folderIdByPath.get(cumulative);
+        if (hit) {
+          parentId = hit;
+          continue;
+        }
+        // 같은 이름 폴더가 이미 있으면 새로 만들지 않고 그 안에 합칩니다.
+        const existing = nodes.find(
+          (node) =>
+            node.type === 'folder' &&
+            !node.isTrashed &&
+            node.parentId === parentId &&
+            node.name === segment
+        );
+        let folderId = existing?.id;
+        if (!folderId) {
+          folderId =
+            (await onCreateFolder(segment, {
+              parentId,
+              silent: true,
+              getOrCreate: true,
+            })) || undefined;
+        }
+        if (!folderId) {
+          throw new Error(`'${segment}' 폴더를 만들지 못했습니다.`);
+        }
+        folderIdByPath.set(cumulative, folderId);
+        parentId = folderId;
+      }
+      return parentId;
+    };
+
+    try {
+      // 1) 필요한 폴더(빈 폴더 포함)를 얕은 쪽부터 모두 만듭니다.
+      const dirPaths = Array.from(
+        new Set([...entries.map((entry) => entry.dirPath).filter(Boolean), ...emptyDirs])
+      ).sort((a, b) => a.split('/').length - b.split('/').length);
+      for (const dirPath of dirPaths) {
+        await ensureFolderPath(dirPath);
+      }
+
+      // 2) 폴더별로 묶어 기존 업로드 경로로 순차 업로드합니다.
+      const filesByDir = new Map<string, File[]>();
+      for (const entry of entries) {
+        const group = filesByDir.get(entry.dirPath);
+        if (group) group.push(entry.file);
+        else filesByDir.set(entry.dirPath, [entry.file]);
+      }
+      for (const [dirPath, files] of filesByDir) {
+        const targetFolderId = dirPath ? folderIdByPath.get(dirPath) : baseParentId;
+        await onUploadFiles(files, {
+          preserveOriginal,
+          targetFolderId,
+          openTargetFolder: false,
+        });
+      }
+    } catch (err) {
+      window.alert(err instanceof Error ? err.message : '폴더 업로드 중 오류가 발생했습니다.');
+    }
+  };
+
+  /** 폴더 선택(input webkitdirectory) 결과: webkitRelativePath로 구조를 복원합니다.
+   *  빈 폴더는 파일 목록에 포함되지 않아 이 경로로는 만들어지지 않습니다(드래그 앤 드롭은 가능). */
+  const beginFolderInputUpload = (fileList: FileList) => {
+    const entries: FolderUploadEntry[] = Array.from(fileList).map((file) => {
+      const relativePath = file.webkitRelativePath || '';
+      const slash = relativePath.lastIndexOf('/');
+      return { file, dirPath: slash > 0 ? relativePath.slice(0, slash) : '' };
+    });
+    void beginFolderUpload(entries);
+  };
+
+  const handleDrop = async (e: React.DragEvent) => {
     e.preventDefault();
     setIsDraggingOver(false);
     if (isInternalNodeDrag(e)) {
@@ -1683,6 +1837,21 @@ export function FileExplorer({
       return;
     }
     if (!canEdit || mode === 'trash') return;
+    // 폴더가 섞여 있으면 구조 그대로 올립니다. entry는 드롭 이벤트 안에서 동기적으로 확보해야 합니다.
+    const droppedEntries = Array.from(e.dataTransfer.items || [])
+      .map((item) => (item.kind === 'file' ? item.webkitGetAsEntry?.() : null))
+      .filter((entry): entry is FileSystemEntry => Boolean(entry));
+    if (droppedEntries.some((entry) => entry.isDirectory)) {
+      try {
+        const { entries, emptyDirs } = await collectDroppedEntries(droppedEntries);
+        await beginFolderUpload(entries, emptyDirs);
+      } catch (err) {
+        window.alert(
+          err instanceof Error ? err.message : '폴더를 읽지 못했습니다. 다시 시도해 주세요.'
+        );
+      }
+      return;
+    }
     if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
       beginUpload(e.dataTransfer.files);
     }
@@ -1918,6 +2087,23 @@ export function FileExplorer({
         }}
       />
 
+      {/* Hidden Folder Input: 폴더를 고르면 하위 구조 그대로 업로드합니다 (webkitdirectory) */}
+      <input
+        ref={(el) => {
+          folderInputRef.current = el;
+          el?.setAttribute('webkitdirectory', '');
+        }}
+        type="file"
+        multiple
+        className="hidden"
+        onChange={(e) => {
+          if (e.target.files && e.target.files.length > 0) {
+            beginFolderInputUpload(e.target.files);
+            e.target.value = '';
+          }
+        }}
+      />
+
       {/* Hidden Photo Input: 안드로이드에서 갤러리 포토 피커(체크박스 다중 선택)를 바로 엽니다
           작업 사진 올리기 버튼 전용이라 이미지 1장만 골라도 작업 사진 올리기 모달을 엽니다 */}
       <input
@@ -1942,7 +2128,7 @@ export function FileExplorer({
         >
           <Upload className="w-8 h-8 text-blue-600 mb-2" />
           <p className="text-sm font-semibold text-blue-900">
-            여기에 파일을 놓아 현재 폴더에 업로드하세요
+            여기에 파일이나 폴더를 놓아 현재 폴더에 업로드하세요
           </p>
           <p className="text-xs text-blue-700 mt-1">
             {preserveOriginal ? '원본 화질 모드 · ' : '사진 자동 압축 모드 · '}
@@ -2037,6 +2223,16 @@ export function FileExplorer({
               <Upload className="w-3.5 h-3.5 shrink-0" />
               파일 업로드
             </button>
+            {folderUploadSupported && (
+              <button
+                type="button"
+                onClick={() => folderInputRef.current?.click()}
+                className="inline-flex items-center justify-center gap-1 sm:gap-1.5 px-2 sm:px-3.5 py-1.5 sm:py-2 text-xs font-medium text-blue-700 bg-blue-50 border border-blue-200 hover:bg-blue-100 rounded-lg transition-colors whitespace-nowrap min-w-0"
+              >
+                <FolderUp className="w-3.5 h-3.5 shrink-0" />
+                폴더 업로드
+              </button>
+            )}
             <button
               type="button"
               onClick={() => photoInputRef.current?.click()}

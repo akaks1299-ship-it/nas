@@ -626,7 +626,7 @@ function NasWorkspaceApp() {
       const stillActive = prev.filter(
         (task) => task.status === 'pending' || task.status === 'compressing' || task.status === 'uploading'
       );
-      return [...stillActive, ...newTasks].slice(0, 200);
+      return [...stillActive, ...newTasks].slice(0, 1000);
     });
 
     const updateTask = (taskId: string, patch: Partial<UploadTask>) =>
