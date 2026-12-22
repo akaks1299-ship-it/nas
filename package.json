@@ -1,7 +1,7 @@
 {
   "name": "gyeongnam-nas",
   "private": true,
-  "version": "0.36.0",
+  "version": "0.37.0",
   "type": "module",
   "scripts": {
     "dev": "vite --port=3000 --host=0.0.0.0",
@@ -27,7 +27,7 @@
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.1.1",
-    "esbuild": "^0.36.0",
+    "esbuild": "^0.37.0",
     "eslint": "^10.17.0",
     "tailwindcss": "^4.3.3",
     "tsx": "^4.21.0",

@@ -1,5 +1,6 @@
 import type { GitHubStorageConfig, NasNode } from '../types/nas';
 import { auth } from './firebase';
+import { getCurrentWorkspaceId } from './onedriveStorage';
 import {
   readResponseBlobWithProgress,
   throwIfAborted,
@@ -184,6 +185,8 @@ export async function presignR2(
     headers: {
       Authorization: `Bearer ${token}`,
       'Content-Type': 'application/json',
+      // 옛 R2 파일 삭제(DELETE) presign은 Worker가 워크스페이스 멤버십(editor 이상)을 확인합니다.
+      ...(getCurrentWorkspaceId() ? { 'X-Workspace-Id': getCurrentWorkspaceId() } : {}),
     },
     body: JSON.stringify({ method, key, expiresIn }),
     signal,

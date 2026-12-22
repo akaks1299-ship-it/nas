@@ -199,6 +199,11 @@ export function setOneDriveWorkspaceId(workspaceId: string | null | undefined): 
   currentOneDriveWorkspaceId = String(workspaceId || '').trim();
 }
 
+/** 옛 R2 파일 삭제 presign 등 다른 Worker 인가에도 같은 워크스페이스 ID를 씁니다. */
+export function getCurrentWorkspaceId(): string {
+  return currentOneDriveWorkspaceId;
+}
+
 function workspaceHeaders(): Record<string, string> {
   return currentOneDriveWorkspaceId
     ? { 'X-Workspace-Id': currentOneDriveWorkspaceId }

@@ -24,7 +24,7 @@
  *
  * 엔드포인트
  *   GET  /health                     : 인증 없이 동작 확인
- *   POST /presign                    : 비활성화됨 (410, R2 미사용)
+ *   POST /presign                    : R2 미사용으로 비활성화 (410). 단 옛 파일 삭제(DELETE)만 멤버 editor 이상 허용
  *   OneDrive API는 X-Workspace-Id 헤더 + 워크스페이스 멤버십·역할 확인을 거칩니다.
  *   (status/quota/download-url/content=viewer, upload-session/upload-proxy/delete=editor, auth-url=admin)
  *   GET  /onedrive/callback          : Microsoft OAuth 리다이렉트 콜백 (state 검증)
@@ -1261,9 +1261,37 @@ export default {
       }
     }
 
-    // R2 저장소는 사용하지 않으므로 presign 엔드포인트는 비활성화합니다.
+    // R2 저장소는 더 이상 사용하지 않으므로 presign은 원칙적으로 비활성화합니다.
+    // 단, 옛 r2:// 파일의 영구 삭제(휴지통 비우기 등)를 위해 DELETE 목적만
+    // Firebase 토큰 + 워크스페이스 멤버십(editor 이상) 확인 후 허용합니다.
+    // GET/PUT/HEAD presign은 계속 410입니다.
     if (path === '/presign' || path === '/api/presign') {
-      return json({ ok: false, error: 'R2 저장소는 더 이상 사용하지 않습니다.', code: 'r2_disabled' }, 410, cors);
+      if (request.method !== 'POST') {
+        return json({ ok: false, error: 'POST 요청만 지원합니다.' }, 405, cors);
+      }
+      const body = await request.json().catch(() => null);
+      const method = String(body?.method || '').toUpperCase();
+      if (method !== 'DELETE') {
+        return json({ ok: false, error: 'R2 저장소는 더 이상 사용하지 않습니다.', code: 'r2_disabled' }, 410, cors);
+      }
+      const auth = await authenticate(request, workerEnv, cors);
+      if (auth.response) return auth.response;
+      const authz = await authorizeWorkspace(request, workerEnv, cors, auth.caller, 'editor');
+      if (authz.response) return authz.response;
+      const key = String(body?.key || '');
+      if (!key || key.length > 1024 || key.includes('..') || key.startsWith('/')) {
+        return json({ ok: false, error: '삭제할 파일 경로가 올바르지 않습니다.', code: 'invalid_key' }, 400, cors);
+      }
+      // 다른 워크스페이스의 옛 파일을 지우지 못하게 키 안의 워크스페이스 구간을 확인합니다.
+      if (!key.split('/').includes(authz.workspaceId)) {
+        return json({ ok: false, error: '이 워크스페이스의 파일이 아닙니다.', code: 'not_own_workspace' }, 403, cors);
+      }
+      if (!workerEnv.R2_ACCOUNT_ID || !workerEnv.R2_BUCKET_NAME || !workerEnv.R2_ACCESS_KEY_ID || !workerEnv.R2_SECRET_ACCESS_KEY) {
+        return json({ ok: false, error: 'Worker에 R2 설정이 없습니다.', code: 'r2_not_configured' }, 500, cors);
+      }
+      const expiresIn = Math.min(900, Math.max(60, Number(body?.expiresIn) || 300));
+      const url = await presignS3Url(workerEnv, { method: 'DELETE', key, expiresIn });
+      return json({ ok: true, url }, 200, cors);
     }
 
     return json({ ok: false, error: 'not_found' }, 404, cors);
