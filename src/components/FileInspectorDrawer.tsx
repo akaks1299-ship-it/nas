@@ -29,6 +29,7 @@ import {
 import {
   canAdminWorkspace,
   canEditWorkspace,
+  displayNameWithNickname,
   formatBytes,
   formatTimestamp,
   isImagePreviewable,
@@ -48,6 +49,8 @@ interface FileInspectorDrawerProps {
   folderStats?: FolderStats;
   user: User;
   currentRole: WorkspaceRole | null;
+  /** uid -> 멤버 호칭 (호칭 값에서 구글 이름 대신 표시) */
+  nicknameByUid?: Record<string, string>;
   githubConfig: GitHubStorageConfig | null;
   onClose: () => void;
   onToggleStar: (node: NasNode) => void;
@@ -63,6 +66,7 @@ export function FileInspectorDrawer({
   folderStats,
   user,
   currentRole,
+  nicknameByUid,
   githubConfig,
   onClose,
   onToggleStar,
@@ -437,7 +441,9 @@ export function FileInspectorDrawer({
           <dl className="space-y-2">
             <div className="flex justify-between gap-4">
               <dt className="text-slate-500">호칭</dt>
-              <dd className="text-slate-900 font-medium text-right">{node.createdByName}</dd>
+              <dd className="text-slate-900 font-medium text-right">
+                {displayNameWithNickname(nicknameByUid, node.createdBy, node.createdByName)}
+              </dd>
             </div>
             <div className="flex justify-between gap-4">
               <dt className="text-slate-500">생성 일시</dt>

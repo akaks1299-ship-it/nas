@@ -57,6 +57,7 @@ import { MoveNodesModal } from './MoveNodesModal';
 import {
   canAdminWorkspace,
   canEditWorkspace,
+  displayNameWithNickname,
   formatBytes,
   formatShortDate,
   formatTimestamp,
@@ -76,6 +77,8 @@ interface FileExplorerProps {
   githubConfig: GitHubStorageConfig | null;
   currentRole: WorkspaceRole | null;
   currentUserId: string;
+  /** uid -> 멤버 호칭 (호칭 열·검색에서 구글 이름 대신 표시) */
+  nicknameByUid?: Record<string, string>;
   githubConnected: boolean;
   storageEngine?: StorageEngine;
   storageUsage?: {
@@ -223,6 +226,7 @@ export function FileExplorer({
   githubConfig,
   currentRole,
   currentUserId,
+  nicknameByUid,
   githubConnected,
   storageEngine = githubConnected ? 'github' : 'firebase_inline',
   storageUsage,
@@ -559,6 +563,7 @@ export function FileExplorer({
         (n) =>
           n.name.toLowerCase().includes(q) ||
           n.createdByName.toLowerCase().includes(q) ||
+          (nicknameByUid?.[n.createdBy] ?? '').toLowerCase().includes(q) ||
           n.description.toLowerCase().includes(q) ||
           n.tags.some((t) => t.toLowerCase().includes(q))
       );
@@ -602,7 +607,7 @@ export function FileExplorer({
       }
       return sortDir === 'asc' ? cmp : -cmp;
     });
-  }, [nodes, mode, currentFolderId, searchQuery, category, sortField, sortDir, folderStats, isDailyWorkSubtree, sortTouched]);
+  }, [nodes, mode, currentFolderId, searchQuery, category, sortField, sortDir, folderStats, isDailyWorkSubtree, sortTouched, nicknameByUid]);
 
   /** 필터 탭 전환: 「이미지·동영상」 탭은 그리드 보기로, 「전체·문서」 탭은 기본 목록 보기로 바꿉니다.
    *  같은 탭 안에서 수동으로 고른 보기 전환(목록↔그리드)은 탭을 바꿀 때까지 그대로 둡니다. */
@@ -2631,7 +2636,7 @@ export function FileExplorer({
                           {providerLabel(node)}
                         </td>
                         <td className="py-2.5 px-3 text-xs text-slate-600 hidden md:table-cell whitespace-nowrap">
-                          {node.createdByName}
+                          {displayNameWithNickname(nicknameByUid, node.createdBy, node.createdByName)}
                         </td>
                         <td className="py-2.5 px-2 sm:px-3 text-[11px] sm:text-xs font-mono tabular-nums text-slate-600 text-right whitespace-nowrap hidden sm:table-cell">
                           {node.type === 'folder' ? (

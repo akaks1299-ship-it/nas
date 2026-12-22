@@ -2,13 +2,21 @@ import { useState } from 'react';
 import { ArrowUpRight, Check, Copy, Download, Link2, Trash2, X } from 'lucide-react';
 import type { ShareLink, WorkspaceRole } from '../types/nas';
 import { deleteShareLink, isShareLinkUsable, toggleShareLink } from '../lib/nasService';
-import { canAdminWorkspace, canEditWorkspace, formatBytes, formatTimestamp } from '../lib/validation';
+import {
+  canAdminWorkspace,
+  canEditWorkspace,
+  displayNameWithNickname,
+  formatBytes,
+  formatTimestamp,
+} from '../lib/validation';
 
 interface ShareLinksViewProps {
   workspaceId: string;
   shares: ShareLink[];
   currentRole: WorkspaceRole | null;
   currentUserId: string;
+  /** uid -> 멤버 호칭 (공유자 표시에 구글 이름 대신 표시) */
+  nicknameByUid?: Record<string, string>;
   onToast: (msg: string, tone?: 'default' | 'error') => void;
 }
 
@@ -17,6 +25,7 @@ export function ShareLinksView({
   shares,
   currentRole,
   currentUserId,
+  nicknameByUid,
   onToast,
 }: ShareLinksViewProps) {
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -101,7 +110,9 @@ export function ShareLinksView({
                         <td className="py-3 px-5 font-medium text-slate-900 max-w-[260px] truncate">
                           {s.fileName}
                         </td>
-                        <td className="py-3 px-4 text-xs text-slate-600">{s.createdByName}</td>
+                        <td className="py-3 px-4 text-xs text-slate-600">
+                          {displayNameWithNickname(nicknameByUid, s.createdBy, s.createdByName)}
+                        </td>
                         <td className="py-3 px-4 text-xs">
                           {isShareLinkUsable(s) ? (
                             <span className="text-emerald-700 font-medium">
@@ -174,6 +185,8 @@ export function ShareLinksView({
 
 interface SharedLinkBannerModalProps {
   share: ShareLink;
+  /** uid -> 멤버 호칭 (같은 워크스페이스일 때만 전달) */
+  nicknameByUid?: Record<string, string>;
   canDownloadDirectly: boolean;
   onDownload: () => void;
   onClose: () => void;
@@ -181,6 +194,7 @@ interface SharedLinkBannerModalProps {
 
 export function SharedLinkModal({
   share,
+  nicknameByUid,
   canDownloadDirectly,
   onDownload,
   onClose,
@@ -204,7 +218,7 @@ export function SharedLinkModal({
         </div>
 
         <p className="text-xs text-slate-600 mb-5 font-mono tabular-nums">
-          공유자: {share.createdByName} · {share.storageProvider === 'external_link' ? '외부 링크' : formatBytes(share.fileSize)}
+          공유자: {displayNameWithNickname(nicknameByUid, share.createdBy, share.createdByName)} · {share.storageProvider === 'external_link' ? '외부 링크' : formatBytes(share.fileSize)}
           {share.expiresAt ? ` · ${formatTimestamp(share.expiresAt)}까지 사용 가능` : ''}
         </p>
 

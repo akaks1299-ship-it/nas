@@ -403,6 +403,16 @@ function NasWorkspaceApp() {
     [members, uid]
   );
   const myNickname = (myMember?.department ?? '').trim();
+  // uid -> 호칭 맵: 파일 목록 등에서 구글 이름 대신 호칭을 표시할 때 씁니다.
+  const nicknameByUid = useMemo<Record<string, string>>(() => {
+    const map: Record<string, string> = {};
+    for (const member of members) {
+      if (!isNicknameMissing(member.department)) {
+        map[member.uid] = member.department.trim();
+      }
+    }
+    return map;
+  }, [members]);
   // 기존에 호칭이 비었거나 예전 기본값('구성원')으로 저장된 팀원만 호칭 설정을 강제합니다.
   // 호칭을 이미 정한 팀원(그리고 모든 워크스페이스 소유자 포함)은 방해받지 않습니다.
   const mustSetNickname = Boolean(workspace && myMember) && isNicknameMissing(myNickname);
@@ -1348,6 +1358,7 @@ function NasWorkspaceApp() {
                   onSelectNode={(node) => setSelectedNodeId(node.id)}
                   currentRole={currentRole}
                   currentUserId={user.uid}
+                  nicknameByUid={nicknameByUid}
                   githubConnected={workspace.githubConnected}
                   storageEngine={storageEngine}
                   storageUsage={storageUsage}
@@ -1430,6 +1441,7 @@ function NasWorkspaceApp() {
                   shares={shares}
                   currentRole={currentRole}
                   currentUserId={user.uid}
+                  nicknameByUid={nicknameByUid}
                   onToast={showToast}
                 />
               )}
@@ -1468,6 +1480,7 @@ function NasWorkspaceApp() {
                     folderStats={folderStats.get(selectedNode.id)}
                     user={user}
                     currentRole={currentRole}
+                    nicknameByUid={nicknameByUid}
                     githubConfig={githubConfig}
                     onClose={() => setSelectedNodeId(null)}
                     onToggleStar={(n) => void toggleStarNode(workspace.id, n.id, !n.isStarred, user)}
@@ -1552,6 +1565,9 @@ function NasWorkspaceApp() {
       {incomingShare && (
         <SharedLinkModal
           share={incomingShare}
+          nicknameByUid={
+            incomingShare.workspaceId === activeWorkspaceId ? nicknameByUid : undefined
+          }
           canDownloadDirectly={memberships.some((m) => m.workspaceId === incomingShare.workspaceId)}
           onDownload={handleDownloadIncomingShare}
           onClose={() => {

@@ -46,6 +46,19 @@ export function isNicknameMissing(value?: string | null): boolean {
   return clean.length === 0 || clean === DEFAULT_NICKNAME_PLACEHOLDER;
 }
 
+/**
+ * 만든 사람 표시 이름: 멤버 호칭(회원 문서 department)이 있으면 호칭을,
+ * 비어 있거나 기본값('구성원')이면 저장된 이름(구글 displayName 등)을 씁니다.
+ */
+export function displayNameWithNickname(
+  nicknameByUid: Record<string, string> | undefined,
+  uid: string,
+  fallbackName: string
+): string {
+  const nickname = nicknameByUid?.[uid];
+  return isNicknameMissing(nickname) ? fallbackName : (nickname as string).trim();
+}
+
 export function sanitizeTags(tags: string[]): string[] {
   return tags
     .map((t) => truncate(t, SCHEMA_LIMITS.TAG_MAX_LEN))
