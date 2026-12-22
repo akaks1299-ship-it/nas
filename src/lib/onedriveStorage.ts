@@ -14,6 +14,8 @@ import {
  * 파일 본문은 Worker가 아닌 Microsoft Graph와 브라우저가 직접 주고받습니다.
  *   · 업로드: Worker(/onedrive/upload-session)가 Firebase 로그인 토큰을 검증한 뒤
  *            Graph createUploadSession URL을 발급 → 브라우저가 청크(10MiB)로 직접 PUT.
+ *            브라우저가 업로드 세션 호스트 연결을 막아 직접 업로드가 최종 실패하면
+ *            50MB 이하 파일은 Worker(/onedrive/upload-proxy) 경유로 자동 폴백합니다.
  *   · 다운로드/미리보기: Worker(/onedrive/download-url)가 받은 @microsoft.graph.downloadUrl로
  *            브라우저가 직접 받고, CORS 등으로 막히면 Worker(/onedrive/content) 프록시로 대체.
  *   · 삭제: Worker(/onedrive/delete)가 Graph DELETE 호출.
@@ -44,6 +46,9 @@ export const ONEDRIVE_SAFE_LIMIT_BYTES = 100 * 1024 * 1024 * 1024; // 100GB
 
 /** Graph 업로드 세션 청크 크기: 320KiB의 배수(10MiB = 320KiB × 32) */
 export const ONEDRIVE_CHUNK_BYTES = 10 * 1024 * 1024;
+
+/** Worker 경유(프록시) 폴백 업로드 상한 — Worker 요청/메모리 제한을 고려한 값 */
+export const ONEDRIVE_PROXY_MAX_BYTES = 50 * 1024 * 1024;
 
 export interface OneDriveConfigView {
   workerUrl: string;
@@ -349,6 +354,14 @@ export async function fetchOneDriveAuthUrl(
 /** 업로드 진행 콜백: percent와 선택적 상태 문구(예: "재시도 중 2/5") */
 export type OneDriveUploadProgress = (percent: number, statusText?: string) => void;
 
+/** 직접 청크 업로드가 최종 실패해 Worker 경유 폴백을 시도할 수 있는 오류 */
+class DirectUploadFailedError extends Error {
+  constructor(detail: string) {
+    super(detail);
+    this.name = 'DirectUploadFailedError';
+  }
+}
+
 /** 업로드 세션이 만료/무효(404·410)라 새 세션을 발급받아야 할 때 던지는 오류 */
 class UploadSessionExpiredError extends Error {
   constructor(detail: string) {
@@ -488,7 +501,7 @@ async function uploadOneDriveChunks(
         } catch {
           // ignore
         }
-        throw new Error(
+        throw new DirectUploadFailedError(
           `OneDrive 업로드 실패 (HTTP ${res.status}, ${uploadHost(uploadUrl)}, ${offset}바이트 지점) ${detail}`
         );
       }
@@ -533,17 +546,13 @@ async function uploadOneDriveChunks(
   return lastJson;
 }
 
-export async function uploadFileToOneDrive(
-  config: GitHubStorageConfig,
-  workspaceId: string,
+async function uploadFileToOneDriveDirect(
+  view: OneDriveConfigView,
   file: File,
-  nodeId: string,
+  fileName: string,
+  folderPath: string,
   onProgress?: OneDriveUploadProgress
 ): Promise<OneDriveUploadResult> {
-  setOneDriveWorkspaceId(workspaceId);
-  const view = readOneDriveConfig(config);
-  const fileName = `${nodeId}_${sanitizeOneDriveFileName(file.name)}`.slice(0, 180);
-  const folderPath = buildOneDriveFolderPath(view.basePath, workspaceId);
 
   let lastError: Error | null = null;
   for (let sessionAttempt = 1; sessionAttempt <= SESSION_MAX_ATTEMPTS; sessionAttempt++) {
@@ -592,7 +601,7 @@ export async function uploadFileToOneDrive(
       }
     }
   }
-  throw new Error(
+  throw new DirectUploadFailedError(
     `OneDrive 업로드 실패: ${SESSION_MAX_ATTEMPTS}번 시도했지만 완료하지 못했습니다. ` +
       `(${lastError ? lastError.message : '원인 미상'}) 네트워크를 확인하고 다시 올려 주세요.`
   );
@@ -683,5 +692,104 @@ export async function deleteFileFromOneDrive(
   if (!res.ok || !data || data.ok !== true) {
     const detail = data && typeof data.error === 'string' ? data.error : `HTTP ${res.status}`;
     throw new Error(`OneDrive 삭제 실패: ${detail}`);
+  }
+}
+
+/**
+ * Worker 경유 폴백 업로드. 브라우저가 Microsoft 업로드 세션 호스트 연결을
+ * 막아 직접 청크 업로드가 최종 실패했을 때만 호출합니다.
+ * 업로드 진행률을 보여주기 위해 fetch 대신 XMLHttpRequest를 사용합니다.
+ */
+async function uploadFileViaWorkerProxy(
+  view: OneDriveConfigView,
+  file: File,
+  fileName: string,
+  folderPath: string,
+  onProgress?: OneDriveUploadProgress
+): Promise<OneDriveUploadResult> {
+  const token = await requireIdToken();
+  const base = (view.workerUrl || DEFAULT_ONEDRIVE_WORKER_URL).trim().replace(/\/+$/, '');
+  const query = new URLSearchParams({ path: folderPath, fileName });
+  onProgress?.(5, '중계 업로드 중');
+
+  const data = await new Promise<Record<string, unknown>>((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', `${base}/onedrive/upload-proxy?${query.toString()}`);
+    xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+    for (const [key, value] of Object.entries(workspaceHeaders())) {
+      xhr.setRequestHeader(key, value);
+    }
+    xhr.setRequestHeader('Content-Type', file.type || 'application/octet-stream');
+    xhr.timeout = 300000;
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable && event.total > 0) {
+        // 본문 전송이 끝나도 Worker가 OneDrive에 올리는 시간이 남아 95%까지만 표시합니다.
+        const percent = Math.min(95, Math.max(5, Math.round((event.loaded / event.total) * 95)));
+        onProgress?.(percent, '중계 업로드 중');
+      }
+    };
+    xhr.onload = () => {
+      let parsed: Record<string, unknown> | null = null;
+      try {
+        parsed = JSON.parse(xhr.responseText) as Record<string, unknown>;
+      } catch {
+        parsed = null;
+      }
+      if (xhr.status >= 200 && xhr.status < 300 && parsed && parsed.ok === true) {
+        resolve(parsed);
+        return;
+      }
+      const detail =
+        parsed && typeof parsed.error === 'string' ? parsed.error : `HTTP ${xhr.status}`;
+      reject(new Error(detail));
+    };
+    xhr.onerror = () => reject(new Error('Worker에 연결하지 못했습니다. (네트워크 오류)'));
+    xhr.ontimeout = () => reject(new Error('중계 업로드 시간이 초과됐습니다.'));
+    xhr.send(file);
+  });
+
+  const item = (data.item || {}) as Record<string, unknown>;
+  const itemId = String(item.id || '');
+  if (!itemId) throw new Error('중계 업로드 응답에 항목 ID가 없습니다.');
+  onProgress?.(100);
+  return {
+    itemId,
+    path: oneDrivePathForNode(itemId),
+    rootFolder: view.rootFolder,
+    etag: String(item.eTag || item.cTag || ''),
+  };
+}
+
+export async function uploadFileToOneDrive(
+  config: GitHubStorageConfig,
+  workspaceId: string,
+  file: File,
+  nodeId: string,
+  onProgress?: OneDriveUploadProgress
+): Promise<OneDriveUploadResult> {
+  setOneDriveWorkspaceId(workspaceId);
+  const view = readOneDriveConfig(config);
+  const fileName = `${nodeId}_${sanitizeOneDriveFileName(file.name)}`.slice(0, 180);
+  const folderPath = buildOneDriveFolderPath(view.basePath, workspaceId);
+
+  try {
+    return await uploadFileToOneDriveDirect(view, file, fileName, folderPath, onProgress);
+  } catch (directError) {
+    // 세션 발급 실패(권한·Worker 문제 등)는 중계로도 풀리지 않으므로 그대로 던집니다.
+    // 큰 파일도 Worker 경유가 불가능해 기존 오류를 유지합니다.
+    if (!(directError instanceof DirectUploadFailedError)) throw directError;
+    if (file.size > ONEDRIVE_PROXY_MAX_BYTES) throw directError;
+    const directMessage =
+      directError instanceof Error ? directError.message : '직접 업로드 실패';
+    try {
+      return await uploadFileViaWorkerProxy(view, file, fileName, folderPath, onProgress);
+    } catch (proxyError) {
+      const proxyMessage =
+        proxyError instanceof Error ? proxyError.message : '중계 업로드 실패';
+      throw new Error(
+        `OneDrive 업로드 실패: 직접 업로드와 중계 업로드가 모두 실패했습니다. ` +
+          `(직접: ${directMessage} / 중계: ${proxyMessage}) 네트워크를 확인하고 다시 올려 주세요.`
+      );
+    }
   }
 }

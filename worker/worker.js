@@ -26,12 +26,14 @@
  *   GET  /health                     : 인증 없이 동작 확인
  *   POST /presign                    : 비활성화됨 (410, R2 미사용)
  *   OneDrive API는 X-Workspace-Id 헤더 + 워크스페이스 멤버십·역할 확인을 거칩니다.
- *   (status/quota/download-url/content=viewer, upload-session/delete=editor, auth-url=admin)
+ *   (status/quota/download-url/content=viewer, upload-session/upload-proxy/delete=editor, auth-url=admin)
  *   GET  /onedrive/callback          : Microsoft OAuth 리다이렉트 콜백 (state 검증)
  *   POST /onedrive/auth-url          : Microsoft 계정 권한 승인 URL 생성 (ID Token 필요)
  *   GET  /onedrive/status            : OneDrive 연결 상태 + 계정 + 드라이브 용량
  *   GET  /onedrive/quota             : OneDrive 드라이브 용량(total/used/remaining)
  *   POST /onedrive/upload-session    : { path, fileName, fileSize } → createUploadSession URL
+ *   POST /onedrive/upload-proxy?path=&fileName= : 파일 본문(raw)을 받아 Worker가 대신 업로드
+ *        (브라우저가 업로드 세션 호스트 연결을 막을 때의 폴백, 50MB 이하, editor 이상)
  *   POST /onedrive/download-url      : { itemId } → @microsoft.graph.downloadUrl
  *   GET  /onedrive/content?itemId=   : (CORS 대비 프록시) 파일 본문 스트리밍
  *   POST /onedrive/delete            : { itemId } → OneDrive 항목 삭제
@@ -59,6 +61,9 @@ const ONEDRIVE_KV_TOKEN = 'onedrive:token';
 const ONEDRIVE_KV_REFRESH = 'onedrive:refresh_token';
 const ONEDRIVE_KV_STATE = 'onedrive:oauth_state';
 const MAX_CHUNK_SIZE = 60 * 1024 * 1024; // Graph upload session chunk limit (60 MiB)
+// 프록시 업로드 상한: Worker가 본문을 메모리에 올려 청크로 나눠 보내므로 50MB로 제한합니다.
+const MAX_PROXY_UPLOAD_BYTES = 50 * 1024 * 1024;
+const PROXY_CHUNK_BYTES = 10 * 1024 * 1024; // 320KiB의 배수
 
 const enc = new TextEncoder();
 
@@ -817,6 +822,169 @@ async function handleOneDriveApi(request, env, url, path, caller, cors) {
     }
   }
 
+
+  if (path === '/onedrive/upload-proxy' && method === 'POST') {
+    // 브라우저가 Microsoft 업로드 세션 호스트(my.microsoftpersonalcontent.com 등)
+    // 연결을 막아 직접 청크 업로드가 최종 실패했을 때의 폴백입니다.
+    // 클라이언트가 보낸 본문을 Worker가 받아 Graph 업로드 세션으로 대신 올립니다.
+    try {
+      const fileName = sanitizeOneDriveSegment(url.searchParams.get('fileName') || 'file');
+      const folderPath = normalizeOneDriveFolderPath(url.searchParams.get('path') || '');
+      const declaredLength = Number(request.headers.get('Content-Length'));
+      if (Number.isFinite(declaredLength) && declaredLength > MAX_PROXY_UPLOAD_BYTES) {
+        return json(
+          { ok: false, error: '중계 업로드는 50MB 이하 파일만 가능합니다.', code: 'proxy_too_large' },
+          413,
+          cors
+        );
+      }
+      const buffer = await request.arrayBuffer();
+      if (buffer.byteLength > MAX_PROXY_UPLOAD_BYTES) {
+        return json(
+          { ok: false, error: '중계 업로드는 50MB 이하 파일만 가능합니다.', code: 'proxy_too_large' },
+          413,
+          cors
+        );
+      }
+      const rootFolder = oneDriveRootFolder(env);
+      const fullPath = [rootFolder, folderPath, fileName].filter(Boolean).join('/');
+      const encodedPath = encodeGraphDrivePath(fullPath);
+      const itemPath = `/me/drive/root:/${encodedPath}:`;
+      const bytes = new Uint8Array(buffer);
+
+      const itemResponse = (item) =>
+        json(
+          {
+            ok: true,
+            done: true,
+            via: 'proxy',
+            item: {
+              id: item.id || '',
+              name: item.name || fileName,
+              size: Number(item.size) || buffer.byteLength,
+              eTag: item.eTag || '',
+              cTag: item.cTag || '',
+            },
+            path: fullPath,
+          },
+          200,
+          cors
+        );
+
+      // 0바이트는 세션 없이 단순 PUT (기존 upload-session 경로와 동일).
+      if (buffer.byteLength === 0) {
+        const putRes = await graphFetch(env, `${itemPath}/content`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/octet-stream' },
+          body: bytes,
+        });
+        const itemText = await putRes.text().catch(() => '');
+        if (!putRes.ok) {
+          return json(
+            { ok: false, error: `OneDrive 중계 업로드 실패 (HTTP ${putRes.status}) ${itemText.slice(0, 160)}` },
+            502,
+            cors
+          );
+        }
+        let item = {};
+        try { item = JSON.parse(itemText); } catch { /* ignore */ }
+        return itemResponse(item);
+      }
+
+      // 같은 물리 파일명(nodeId 기반)이 이미 있으면 덮어써서 멱등하게 만듭니다.
+      // 직접 업로드가 실제로는 완료됐는데 클라이언트만 실패로 본 경우에도 중복이 생기지 않습니다.
+      const sessionRes = await graphFetch(env, `${itemPath}/createUploadSession`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ item: { '@microsoft.graph.conflictBehavior': 'replace' } }),
+      });
+      const sessionText = await sessionRes.text().catch(() => '');
+      if (!sessionRes.ok) {
+        return json(
+          { ok: false, error: `OneDrive 중계 업로드 세션 생성 실패 (HTTP ${sessionRes.status}) ${sessionText.slice(0, 200)}` },
+          502,
+          cors
+        );
+      }
+      let session = {};
+      try { session = JSON.parse(sessionText); } catch { /* ignore */ }
+      if (!session.uploadUrl) {
+        return json({ ok: false, error: 'OneDrive가 업로드 세션 URL을 반환하지 않았습니다.' }, 502, cors);
+      }
+
+      const size = buffer.byteLength;
+      let offset = 0;
+      while (offset < size) {
+        const end = Math.min(offset + PROXY_CHUNK_BYTES, size) - 1;
+        let lastDetail = '';
+        let advanced = false;
+        for (let attempt = 1; attempt <= 3 && !advanced; attempt++) {
+          let chunkRes = null;
+          try {
+            chunkRes = await fetch(session.uploadUrl, {
+              method: 'PUT',
+              headers: { 'Content-Range': `bytes ${offset}-${end}/${size}` },
+              body: bytes.subarray(offset, end + 1),
+            });
+          } catch (err) {
+            lastDetail = err instanceof Error ? `${err.name}: ${err.message}` : 'network error';
+          }
+          if (chunkRes) {
+            const chunkText = await chunkRes.text().catch(() => '');
+            let parsed = {};
+            if (chunkText) {
+              try { parsed = JSON.parse(chunkText); } catch { parsed = {}; }
+            }
+            if (chunkRes.status === 200 || chunkRes.status === 201) {
+              if (parsed && typeof parsed.id === 'string' && parsed.id) {
+                return itemResponse(parsed);
+              }
+              offset = end + 1;
+              advanced = true;
+              break;
+            }
+            if (chunkRes.status === 202) {
+              offset = end + 1;
+              advanced = true;
+              break;
+            }
+            lastDetail =
+              (parsed && parsed.error && parsed.error.message) ||
+              chunkText.slice(0, 180) ||
+              `HTTP ${chunkRes.status}`;
+            const retryable =
+              chunkRes.status === 408 || chunkRes.status === 429 || chunkRes.status >= 500;
+            if (!retryable) {
+              return json(
+                { ok: false, error: `OneDrive 중계 업로드 실패 (HTTP ${chunkRes.status}, ${offset}바이트 지점) ${lastDetail}` },
+                502,
+                cors
+              );
+            }
+          }
+          if (attempt < 3) {
+            await new Promise((resolve) => setTimeout(resolve, 1000 * 2 ** (attempt - 1)));
+          }
+        }
+        if (!advanced) {
+          return json(
+            { ok: false, error: `OneDrive 중계 업로드 실패 (${offset}바이트 지점, 3회 재시도 후): ${lastDetail}` },
+            502,
+            cors
+          );
+        }
+      }
+      return json({ ok: false, error: 'OneDrive 중계 업로드가 완료되지 않았습니다. (항목 ID 없음)' }, 502, cors);
+    } catch (err) {
+      const status = err && err.status ? err.status : 502;
+      return json(
+        { ok: false, error: err instanceof Error ? err.message : 'OneDrive 중계 업로드 실패', code: err?.code || 'onedrive_error' },
+        status,
+        cors
+      );
+    }
+  }
+
   if (path === '/onedrive/download-url' && method === 'POST') {
     let body;
     try {
@@ -968,7 +1136,7 @@ const ROLE_RANK = { viewer: 1, editor: 2, admin: 3, owner: 4 };
 
 function requiredRoleForOneDrivePath(path) {
   if (path === '/onedrive/auth-url') return 'admin';
-  if (path === '/onedrive/upload-session' || path === '/onedrive/delete') return 'editor';
+  if (path === '/onedrive/upload-session' || path === '/onedrive/upload-proxy' || path === '/onedrive/delete') return 'editor';
   // status, quota, download-url, content, 그 외 OneDrive 경로는 멤버(viewer) 이상
   return 'viewer';
 }
