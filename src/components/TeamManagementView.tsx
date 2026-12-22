@@ -78,9 +78,13 @@ export function TeamManagementView({
     setCreatingInvite(true);
     try {
       const code = await createInviteCode(workspace, inviteRole, user);
-      await navigator.clipboard?.writeText(code).catch(() => {});
-      setCopiedCode(code);
-      onToast(`초대 코드(${code})가 발급되어 복사되었습니다.`);
+      try {
+        await navigator.clipboard.writeText(code);
+        setCopiedCode(code);
+        onToast(`초대 코드(${code})가 발급되어 복사되었습니다. 7일 후 만료됩니다.`);
+      } catch {
+        onToast(`초대 코드(${code})가 발급되었습니다. 7일 후 만료됩니다. (자동 복사 실패)`);
+      }
       await refreshInvites();
     } catch (err) {
       onToast(err instanceof Error ? err.message : '초대 코드 발급 실패', 'error');
@@ -90,10 +94,37 @@ export function TeamManagementView({
   };
 
   const handleCopyCode = async (code: string) => {
-    await navigator.clipboard?.writeText(code).catch(() => {});
+    try {
+      await navigator.clipboard.writeText(code);
+    } catch {
+      onToast('초대 코드 복사에 실패했습니다. 브라우저 권한을 확인해 주세요.', 'error');
+      return;
+    }
     setCopiedCode(code);
     onToast(`초대 코드 ${code}가 복사되었습니다.`);
     setTimeout(() => setCopiedCode((prev) => (prev === code ? null : prev)), 2000);
+  };
+
+  const handleToggleInvite = async (inv: WorkspaceInvite) => {
+    try {
+      await toggleInviteCode(workspace.id, inv.code, !inv.active);
+      await refreshInvites();
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : '초대 코드 상태 변경 실패', 'error');
+    }
+  };
+
+  const handleDeleteInvite = async (inv: WorkspaceInvite) => {
+    if (!window.confirm(`초대 코드 ${inv.code}를 삭제할까요? 이 코드로는 더 이상 합류할 수 없습니다.`)) {
+      return;
+    }
+    try {
+      await deleteInviteCode(workspace.id, inv.code);
+      await refreshInvites();
+      onToast('초대 코드를 삭제했습니다.');
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : '초대 코드 삭제 실패', 'error');
+    }
   };
 
   const handleRoleChange = async (member: WorkspaceMember, nextRole: 'admin' | 'editor' | 'viewer') => {
@@ -148,7 +179,7 @@ export function TeamManagementView({
                   사내 팀원 초대 코드
                 </h2>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  발급된 코드를 동료에게 공유하면 Google 로그인 후 바로 합류할 수 있습니다.
+                  발급된 코드를 동료에게 공유하면 Google 로그인 후 바로 합류할 수 있습니다. 코드는 발급 후 7일이 지나면 만료됩니다.
                 </p>
               </div>
               <div className="flex items-center gap-2 shrink-0">
@@ -189,8 +220,24 @@ export function TeamManagementView({
                         {inv.code}
                       </code>
                       <span className="text-slate-500">
-                        {getRoleLabel(inv.role)} · {inv.active ? '사용 가능' : '비활성'} ·{' '}
+                        {getRoleLabel(inv.role)} ·{' '}
+                        {inv.active &&
+                        inv.expiresAt &&
+                        inv.expiresAt.toMillis() <= Date.now()
+                          ? '만료됨'
+                          : inv.active
+                            ? '사용 가능'
+                            : '비활성'}{' '}
+                        ·{' '}
                         <span className="font-mono tabular-nums">{formatTimestamp(inv.createdAt)}</span>
+                        {inv.expiresAt ? (
+                          <>
+                            {' '}· 만료{' '}
+                            <span className="font-mono tabular-nums">
+                              {formatTimestamp(inv.expiresAt)}
+                            </span>
+                          </>
+                        ) : null}
                       </span>
                     </div>
                     <div className="flex items-center gap-2">
@@ -208,20 +255,14 @@ export function TeamManagementView({
                       </button>
                       <button
                         type="button"
-                        onClick={async () => {
-                          await toggleInviteCode(workspace.id, inv.code, !inv.active);
-                          await refreshInvites();
-                        }}
+                        onClick={() => void handleToggleInvite(inv)}
                         className="px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-100 rounded-md"
                       >
                         {inv.active ? '중지' : '재활성화'}
                       </button>
                       <button
                         type="button"
-                        onClick={async () => {
-                          await deleteInviteCode(workspace.id, inv.code);
-                          await refreshInvites();
-                        }}
+                        onClick={() => void handleDeleteInvite(inv)}
                         aria-label="초대 코드 삭제"
                         className="p-1.5 text-slate-400 hover:text-red-600 rounded-md"
                       >

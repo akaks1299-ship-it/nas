@@ -78,7 +78,7 @@
 - 모바일 상단은 `새 폴더 · 파일 업로드 · 작업 사진 올리기 · 텍스트 작성` / `원본 화질로 올리기` 두 줄로 정리되어 있고, OneDrive 용량이 **80% 이상**일 때만 용량 배너가 뜹니다.
 - PWA로 홈 화면·앱 서랍에 설치할 수 있습니다(`📲 앱 설치` 버튼은 설치 가능할 때만 표시).
 - 같은 탭에서 **검침앱 GUNCHIM**(`⚡ 검침앱`)으로 이동할 수 있습니다.
-- 파일 탐색기 맨 위 제목(`전체 파일` 등 브레드크럼) 바로 옆에 현재 앱 버전 배지(`v18`, `src/lib/version.ts` `APP_VERSION` · `public/sw.js` `CACHE_VERSION`과 동일)가 데스크톱·모바일 모두 화면에 바로 보이게 표시됩니다.
+- 파일 탐색기 맨 위 제목(`전체 파일` 등 브레드크럼) 바로 옆에 현재 앱 버전 배지(`v19`, `src/lib/version.ts` `APP_VERSION` · `public/sw.js` `CACHE_VERSION`과 동일)가 데스크톱·모바일 모두 화면에 바로 보이게 표시됩니다.
 
 ![사이드바와 내 호칭 수정 버튼](docs/screenshots/07-sidebar-nickname.png)
 
@@ -104,6 +104,7 @@ nas/
 │  │  ├─ StorageSettingsView.tsx# 저장소(OneDrive·R2·GitHub) 연동 설정
 │  │  ├─ FileInspectorDrawer.tsx, ShareLinksView.tsx, MoveNodesModal.tsx
 │  │  ├─ MultiDownloadChoiceModal.tsx, DownloadProgressOverlay.tsx, UploadProgressOverlay.tsx
+│  │  ├─ VideoPreview.tsx, ToastNotification.tsx
 │  │  └─ InstallAppButton.tsx, NodeThumbnail.tsx, ErrorBoundary.tsx
 │  ├─ lib/
 │  │  ├─ firebase.ts           # Firebase 앱·Auth·Firestore 초기화
@@ -114,6 +115,10 @@ nas/
 │  │  ├─ downloadTransfer.ts, zipDownload.ts, folderSize.ts
 │  │  ├─ imageCompression.ts   # 사진 자동 압축(1920px · 0.80)
 │  │  ├─ trashRetention.ts     # 휴지통 30일 보관 계산
+│  │  ├─ trashUndo.ts          # 휴지통 이동 실행 취소
+│  │  ├─ version.ts            # 앱 버전 (브레드크럼 옆 배지, sw.js CACHE_VERSION과 동일)
+│  │  ├─ videoPreview.ts       # 동영상 미리보기 보조
+│  │  ├─ workPhotoPath.ts      # 작업 사진 폴더 경로 계산
 │  │  └─ pwaInstall.ts, thumbnailLoader.ts, validation.ts
 │  └─ types/nas.ts             # 워크스페이스·노드·멤버·초대 타입 정의
 ├─ worker/                     # Cloudflare Worker (OneDrive 중계, R2 presign)
@@ -129,6 +134,7 @@ nas/
 npm install
 npm run dev        # http://localhost:3000 (앱 엔트리 app.html)
 npm run lint       # tsc --noEmit
+npm test           # scripts/*.test.ts 단위 테스트
 npm run build:root # vite build 후 index.html·assets/·sw.js 등을 루트로 동기화
 ```
 
@@ -139,12 +145,12 @@ npm run build:root # vite build 후 index.html·assets/·sw.js 등을 루트로 
 
 ## 저장소 연동
 
-파일 본문 저장 엔진은 워크스페이스 설정 문서(`storageConfig`)에 하나만 붙습니다.
+파일 본문 저장 엔진은 워크스페이스 설정 문서(`storageConfig`)에 하나만 붙습니다. **현재 운영에서는 OneDrive만 사용하며, Cloudflare R2는 사용하지 않습니다.**
 
 | 엔진 | 설명 |
 | --- | --- |
 | **OneDrive** (기본) | 개인 OneDrive의 `TeamVault-NAS` 폴더를 Cloudflare Worker(`/onedrive/*`, KV)로 중계합니다. 워크스페이스 저장 상한은 **100GB**이며, 넘으면 업로드를 차단합니다. |
-| **Cloudflare R2** | 기존에 올린 파일 열람·다운로드용으로 남아 있습니다(버킷 `teamvault-nas`, Worker presigned URL, 9GB 안전 상한). 새 업로드에는 쓰지 않습니다. |
+| **Cloudflare R2** | **현재 운영에서는 사용하지 않습니다.** 무료 용량이 작아 파일 저장소는 OneDrive만 사용합니다. 관련 코드는 기존 파일 열람·다운로드 호환용으로 남아 있습니다(버킷 `teamvault-nas`, Worker presigned URL, 9GB 안전 상한). |
 | **GitHub** | 저장소를 저장 엔진으로 연결하는 선택지(Contents API, 파일당 24MB 안전 상한). |
 
 - Worker 비밀값(OneDrive 앱 비밀키, R2 액세스 키 등)은 Worker 시크릿에만 두며 저장소·앱 번들에 넣지 않습니다. 로컬 Worker 개발은 `worker/` 폴더의 `wrangler.toml`과 `worker/README.md`를 참고하세요.

@@ -184,6 +184,23 @@ export function assertOneDriveQuota(nodes: NasNode[], incomingBytes: number): vo
   );
 }
 
+/**
+ * 현재 워크스페이스 ID — Worker 인가(X-Workspace-Id 헤더)에 사용됩니다.
+ * 워크스페이스가 정해지거나 바뀔 때 App에서 호출해 주세요. 설정되지 않으면
+ * Worker가 403으로 거부합니다.
+ */
+let currentOneDriveWorkspaceId = '';
+
+export function setOneDriveWorkspaceId(workspaceId: string | null | undefined): void {
+  currentOneDriveWorkspaceId = String(workspaceId || '').trim();
+}
+
+function workspaceHeaders(): Record<string, string> {
+  return currentOneDriveWorkspaceId
+    ? { 'X-Workspace-Id': currentOneDriveWorkspaceId }
+    : {};
+}
+
 async function requireIdToken(): Promise<string> {
   const user = auth.currentUser;
   if (!user) throw new Error('로그인이 필요합니다. 다시 로그인한 뒤 시도해 주세요.');
@@ -199,6 +216,7 @@ async function workerJson(
   const base = (workerUrl || DEFAULT_ONEDRIVE_WORKER_URL).trim().replace(/\/+$/, '');
   const headers: Record<string, string> = {
     Authorization: `Bearer ${token}`,
+    ...workspaceHeaders(),
   };
   const requestInit: RequestInit = { method: init.method || 'GET', headers };
   if (init.signal) requestInit.signal = init.signal;
@@ -253,18 +271,16 @@ export async function testOneDriveWorker(rawWorkerUrl: string): Promise<{
         rootFolder: DEFAULT_ONEDRIVE_ROOT_FOLDER,
       };
     }
+    // /health는 인증 없는 엔드포인트라 { ok, configured }만 반환합니다.
+    // KV 바인딩·루트 폴더는 더 이상 health로 알 수 없어 기본값으로 둡니다
+    // (실제 연결 상태는 fetchOneDriveStatus로 확인).
     const od = data.onedrive && typeof data.onedrive === 'object' ? data.onedrive : {};
-    const configured = Boolean(od.configured);
-    const kvBound = Boolean(od.kvBound);
+    const configured = Boolean(data.configured ?? od.configured);
+    const kvBound = od.kvBound === undefined ? true : Boolean(od.kvBound);
     const rootFolder = String(od.rootFolder || DEFAULT_ONEDRIVE_ROOT_FOLDER);
-    let message: string;
-    if (!configured) {
-      message = `Worker 연결 확인 · OneDrive 설정(MS_CLIENT_ID/MS_CLIENT_SECRET)이 아직 등록되지 않았습니다.`;
-    } else if (!kvBound) {
-      message = `Worker 연결 확인 · OneDrive 설정됨, KV 바인딩 없음(토큰 자동 저장 불가)`;
-    } else {
-      message = `Worker 연결 확인 · OneDrive 사용 가능 · 저장 폴더 ${rootFolder}`;
-    }
+    const message = configured
+      ? 'Worker 연결 확인 · OneDrive 사용 가능'
+      : 'Worker 연결 확인 · OneDrive 설정(MS_CLIENT_ID/MS_CLIENT_SECRET)이 아직 등록되지 않았습니다.';
     return { ok: true, message, workerUrl, configured, kvBound, rootFolder };
   } catch (err) {
     return {
@@ -420,6 +436,7 @@ export async function uploadFileToOneDrive(
   nodeId: string,
   onProgress?: (percent: number) => void
 ): Promise<OneDriveUploadResult> {
+  setOneDriveWorkspaceId(workspaceId);
   const view = readOneDriveConfig(config);
   const fileName = `${nodeId}_${sanitizeOneDriveFileName(file.name)}`.slice(0, 180);
   const folderPath = buildOneDriveFolderPath(view.basePath, workspaceId);
@@ -516,7 +533,11 @@ export async function downloadFileFromOneDrive(
     throwIfAborted(signal);
     const proxy = await fetch(
       `${workerUrl}/onedrive/content?itemId=${encodeURIComponent(itemId)}`,
-      { method: 'GET', headers: { Authorization: `Bearer ${token}` }, signal }
+      {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${token}`, ...workspaceHeaders() },
+        signal,
+      }
     );
     if (!proxy.ok) {
       const detail = data && typeof data.error === 'string' ? data.error : `HTTP ${proxy.status}`;

@@ -10,7 +10,7 @@
  */
 
 const CACHE_PREFIX = 'gyeongnam-nas-';
-const CACHE_VERSION = 'v18';
+const CACHE_VERSION = 'v19';
 const CACHE_NAME = `${CACHE_PREFIX}${CACHE_VERSION}`;
 const BASE_PATH = '/nas/';
 
@@ -23,14 +23,92 @@ const PRECACHE_URLS = [
   `${BASE_PATH}icon-512.png`,
 ];
 
+function extractAssetUrls(text) {
+  const urls = new Set();
+  const pattern = /(?:src|href)=["']([^"']+)["']|["']((?:\/nas\/)?assets\/[A-Za-z0-9._/-]+)["']/g;
+  let match;
+  while ((match = pattern.exec(text)) !== null) {
+    const raw = match[1] || match[2];
+    if (!raw) continue;
+    try {
+      const url = new URL(raw, `${self.location.origin}${BASE_PATH}`);
+      if (url.origin === self.location.origin && url.pathname.startsWith(`${BASE_PATH}assets/`)) {
+        urls.add(url.href);
+      }
+    } catch (error) {
+      // 해석할 수 없는 주소는 precache 대상에서 제외한다.
+    }
+  }
+  return urls;
+}
+
+async function precacheShell(cache) {
+  const urls = new Set(PRECACHE_URLS.map((url) => new URL(url, self.location.origin).href));
+
+  // index.html이 가리키는 해시 JS/CSS까지 설치 시점에 함께 담아야
+  // 설치 직후 오프라인으로 열어도 셸이 완성된다.
+  try {
+    const indexUrl = `${BASE_PATH}index.html`;
+    const response = await fetch(new Request(indexUrl, { cache: 'reload' }));
+    if (response.ok) {
+      const html = await response.clone().text();
+      await cache.put(indexUrl, response.clone());
+      await cache.put(BASE_PATH, response.clone());
+      for (const assetUrl of extractAssetUrls(html)) urls.add(assetUrl);
+    }
+  } catch (error) {
+    // 오프라인 설치 등 — 아래 개별 precache 시도만으로 계속 진행한다.
+  }
+
+  // 개별 실패가 설치 자체를 막지 않게 한다(cache: 'reload'로 HTTP 캐시 우회).
+  await Promise.allSettled(
+    [...urls].map((url) => cache.add(new Request(url, { cache: 'reload' })))
+  );
+}
+
+/**
+ * 같은 캐시 이름 안에서 더 이상 index.html(및 그 JS)이 참조하지 않는
+ * 옛 해시 자산을 지운다. 동적 import 청크는 메인 JS 본문에서 찾아 보존한다.
+ */
+async function pruneStaleAssets(cache) {
+  try {
+    const indexResponse = await cache.match(`${BASE_PATH}index.html`);
+    if (!indexResponse) return;
+    const currentAssets = extractAssetUrls(await indexResponse.clone().text());
+    if (currentAssets.size === 0) return;
+
+    for (const assetUrl of [...currentAssets]) {
+      if (!assetUrl.endsWith('.js')) continue;
+      const scriptResponse = await cache.match(assetUrl);
+      if (!scriptResponse) continue;
+      const scriptText = await scriptResponse.clone().text();
+      for (const referenced of extractAssetUrls(scriptText)) currentAssets.add(referenced);
+      // Vite 동적 import는 파일명만으로 청크를 참조하기도 한다.
+      const fileNames = scriptText.match(/[A-Za-z0-9._-]+\.(?:js|css)/g) || [];
+      for (const fileName of fileNames) {
+        currentAssets.add(new URL(`${BASE_PATH}assets/${fileName}`, self.location.origin).href);
+      }
+    }
+
+    const requests = await cache.keys();
+    await Promise.all(
+      requests
+        .filter((request) => {
+          const url = new URL(request.url);
+          return url.pathname.startsWith(`${BASE_PATH}assets/`) && !currentAssets.has(url.href);
+        })
+        .map((request) => cache.delete(request))
+    );
+  } catch (error) {
+    // 정리 실패가 앱 실행을 막지 않게 무시한다.
+  }
+}
+
 self.addEventListener('install', (event) => {
   event.waitUntil(
     (async () => {
       const cache = await caches.open(CACHE_NAME);
-      // 개별 실패가 설치 자체를 막지 않게 한다(cache: 'reload'로 HTTP 캐시 우회).
-      await Promise.allSettled(
-        PRECACHE_URLS.map((url) => cache.add(new Request(url, { cache: 'reload' })))
-      );
+      await precacheShell(cache);
       await self.skipWaiting();
     })()
   );
@@ -45,6 +123,8 @@ self.addEventListener('activate', (event) => {
           .filter((key) => key.startsWith(CACHE_PREFIX) && key !== CACHE_NAME)
           .map((key) => caches.delete(key))
       );
+      const cache = await caches.open(CACHE_NAME);
+      await pruneStaleAssets(cache);
       await self.clients.claim();
     })()
   );
@@ -66,6 +146,24 @@ async function networkFirst(request, fallbackUrl) {
   try {
     const response = await fetch(request);
     await putInCache(request, response);
+    const requestUrl = new URL(request.url);
+    if (requestUrl.pathname === BASE_PATH || requestUrl.pathname === `${BASE_PATH}index.html`) {
+      // 새 index.html을 받았으면 이전 해시 자산이 같은 캐시에 쌓이지 않게 정리한다.
+      // 단, 새 자산이 아직 캐시에 없을 수 있으므로 index가 참조하는 자산은 먼저 담는다.
+      try {
+        const html = await response.clone().text();
+        await Promise.allSettled(
+          [...extractAssetUrls(html)].map(async (url) => {
+            if (!(await cache.match(url))) {
+              await cache.add(new Request(url, { cache: 'reload' }));
+            }
+          })
+        );
+      } catch (error) {
+        // 자산 precache 실패는 문서 응답을 막지 않는다.
+      }
+      await pruneStaleAssets(cache);
+    }
     return response;
   } catch (error) {
     const cached = await cache.match(request, { ignoreSearch: true });

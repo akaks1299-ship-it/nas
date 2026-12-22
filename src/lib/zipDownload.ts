@@ -1,4 +1,3 @@
-import JSZip from 'jszip';
 import type { GitHubStorageConfig, NasNode } from '../types/nas';
 import { fetchNasNodeBlob } from './nasService';
 import { createAbortError, isAbortError, throwIfAborted } from './downloadTransfer';
@@ -47,6 +46,9 @@ export interface ZipDownloadOptions {
   signal?: AbortSignal;
   onProgress?: (state: ZipProgressState) => void;
 }
+
+/** 브라우저 메모리에 ZIP 전체를 올리는 구조라 한 번에 담을 수 있는 원본 용량 상한 */
+export const ZIP_MAX_TOTAL_BYTES = 500 * 1024 * 1024;
 
 export interface ZipDownloadResult {
   fileName: string;
@@ -224,10 +226,29 @@ export async function downloadNodesAsZip(options: ZipDownloadOptions): Promise<Z
 
   report({ phase: 'preparing', percent: totalFiles === 0 ? 0 : 2 });
 
+  // 파일을 받기 전에 노드 메타데이터의 크기 합계로 메모리 사용량을 먼저 검사합니다.
+  // 외부 링크는 .url 바로가기만 담기므로 원본 크기를 세지 않습니다.
+  const estimatedTotalBytes = entries.reduce((sum, entry) => {
+    if (entry.node.storageProvider === 'external_link') return sum;
+    const size = Number(entry.node.size);
+    return sum + (Number.isFinite(size) && size > 0 ? size : 0);
+  }, 0);
+  if (estimatedTotalBytes > ZIP_MAX_TOTAL_BYTES) {
+    const estimatedMb = Math.ceil(estimatedTotalBytes / (1024 * 1024));
+    const limitMb = Math.floor(ZIP_MAX_TOTAL_BYTES / (1024 * 1024));
+    throw new Error(
+      `ZIP으로 담을 파일이 너무 큽니다 (약 ${estimatedMb}MB, 한 번에 최대 ${limitMb}MB). ` +
+        '폴더를 나눠서 받거나 파일을 하나씩 내려받아 주세요.'
+    );
+  }
+
   if (totalFiles === 0) {
     throw new Error('ZIP으로 담을 파일이 없습니다. (빈 폴더이거나 모든 항목이 휴지통에 있습니다)');
   }
 
+  // JSZip은 ZIP 다운로드를 실제로 시작할 때만 불러와 초기 번들에서 분리합니다.
+  const { default: JSZip } = await import('jszip');
+  throwIfAborted(signal);
   const zip = new JSZip();
   let fileCount = 0;
   let totalBytes = 0;
@@ -264,6 +285,10 @@ export async function downloadNodesAsZip(options: ZipDownloadOptions): Promise<Z
   }
 
   throwIfAborted(signal);
+  if (fileCount === 0) {
+    const detail = failures.length > 0 ? ` 첫 실패: ${failures[0]}` : '';
+    throw new Error(`ZIP에 담을 수 있는 파일이 없어 다운로드를 중단했습니다.${detail}`);
+  }
   report({
     phase: 'zipping',
     fetchedFiles: totalFiles,

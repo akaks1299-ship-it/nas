@@ -28,8 +28,7 @@ import {
   auth,
   completeRedirectSignIn,
   db,
-  handleFirestoreError,
-  OperationType,
+  firestoreErrorMessage,
   signOutUser,
 } from './lib/firebase';
 import {
@@ -39,7 +38,9 @@ import {
   ensureUserProfile,
   fetchFileContent,
   fetchSharedLinkDetail,
+  isShareLinkUsable,
   moveNasNodes,
+  oneDriveUsageBytesIncludingTrash,
   permanentlyDeleteNode,
   purgeExpiredTrash,
   toggleStarNode,
@@ -64,12 +65,11 @@ import {
   r2UsageBytes,
 } from './lib/r2Storage';
 import {
-  assertOneDriveQuota,
   fetchOneDriveStatus,
   isOneDriveStorageConfig,
   oneDriveQuotaState,
-  oneDriveUsageBytes,
   readOneDriveConfig,
+  setOneDriveWorkspaceId,
   type OneDriveQuota,
 } from './lib/onedriveStorage';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -162,6 +162,11 @@ function NasWorkspaceApp() {
   const [nicknameEditOpen, setNicknameEditOpen] = useState(false);
   // OneDrive 실제 드라이브 잔여 용량(참고 표시) — NAS 저장 상한(100GB)과 별개
   const [oneDriveQuota, setOneDriveQuota] = useState<OneDriveQuota | null>(null);
+  // 오프라인 여부와 실시간 구독 오류 (배너 표시용)
+  const [isOnline, setIsOnline] = useState<boolean>(
+    typeof navigator === 'undefined' ? true : navigator.onLine
+  );
+  const [syncError, setSyncError] = useState<string | null>(null);
 
   // Incoming URL share link (?ws=...&share=...)
   const [incomingShare, setIncomingShare] = useState<ShareLink | null>(null);
@@ -199,6 +204,23 @@ function NasWorkspaceApp() {
     return unsub;
   }, []);
 
+  // 온라인/오프라인 상태 추적 (오프라인 배너)
+  useEffect(() => {
+    const goOnline = () => setIsOnline(true);
+    const goOffline = () => setIsOnline(false);
+    window.addEventListener('online', goOnline);
+    window.addEventListener('offline', goOffline);
+    return () => {
+      window.removeEventListener('online', goOnline);
+      window.removeEventListener('offline', goOffline);
+    };
+  }, []);
+
+  // OneDrive Worker 요청에 현재 워크스페이스를 알려 권한 확인에 쓰게 합니다.
+  useEffect(() => {
+    setOneDriveWorkspaceId(activeWorkspaceId ?? '');
+  }, [activeWorkspaceId]);
+
   // 2. Subscribe to user's private workspace memberships
   const uid = user?.uid;
   useEffect(() => {
@@ -223,7 +245,10 @@ function NasWorkspaceApp() {
           setActiveWorkspaceId(null);
         }
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, path)
+      (err) => {
+        console.warn('Memberships subscription error:', path, err);
+        setSyncError(firestoreErrorMessage(err));
+      }
     );
     return unsub;
   }, [authReady, uid]);
@@ -265,20 +290,25 @@ function NasWorkspaceApp() {
       (snap) => {
         setWorkspace(snap.exists() ? (snap.data() as Workspace) : null);
       },
-      (err) => handleFirestoreError(err, OperationType.GET, `workspaces/${activeWorkspaceId}`)
+      (err) => {
+        console.warn('Workspace subscription error:', err);
+        setSyncError(firestoreErrorMessage(err));
+      }
     );
 
     const membersPath = `workspaces/${activeWorkspaceId}/members`;
     const unsubMembers = onSnapshot(
       query(
         collection(db, 'workspaces', activeWorkspaceId, 'members'),
-        where('workspaceId', '==', activeWorkspaceId),
-        limit(100)
+        where('workspaceId', '==', activeWorkspaceId)
       ),
       (snap) => {
         setMembers(snap.docs.map((d) => d.data() as WorkspaceMember));
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, membersPath)
+      (err) => {
+        console.warn('Members subscription error:', membersPath, err);
+        setSyncError(firestoreErrorMessage(err));
+      }
     );
 
     const ghPath = `workspaces/${activeWorkspaceId}/storageConfig/github`;
@@ -287,29 +317,35 @@ function NasWorkspaceApp() {
       (snap) => {
         setGithubConfig(snap.exists() ? (snap.data() as GitHubStorageConfig) : null);
       },
-      (err) => handleFirestoreError(err, OperationType.GET, ghPath)
+      (err) => {
+        console.warn('Storage config subscription error:', ghPath, err);
+        setSyncError(firestoreErrorMessage(err));
+      }
     );
 
     const nodesPath = `workspaces/${activeWorkspaceId}/nodes`;
     const unsubNodes = onSnapshot(
       query(
         collection(db, 'workspaces', activeWorkspaceId, 'nodes'),
-        where('workspaceId', '==', activeWorkspaceId),
-        limit(300)
+        where('workspaceId', '==', activeWorkspaceId)
       ),
       (snap) => {
         setNodes(snap.docs.map((d) => d.data() as NasNode));
         setNodesLoading(false);
+        setSyncError(null);
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, nodesPath)
+      (err) => {
+        console.warn('Nodes subscription error:', nodesPath, err);
+        setNodesLoading(false);
+        setSyncError(firestoreErrorMessage(err));
+      }
     );
 
     const sharesPath = `workspaces/${activeWorkspaceId}/shares`;
     const unsubShares = onSnapshot(
       query(
         collection(db, 'workspaces', activeWorkspaceId, 'shares'),
-        where('workspaceId', '==', activeWorkspaceId),
-        limit(100)
+        where('workspaceId', '==', activeWorkspaceId)
       ),
       (snap) => {
         const list = snap.docs
@@ -317,7 +353,10 @@ function NasWorkspaceApp() {
           .sort((a, b) => (b.createdAt?.toMillis?.() ?? 0) - (a.createdAt?.toMillis?.() ?? 0));
         setShares(list);
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, sharesPath)
+      (err) => {
+        console.warn('Shares subscription error:', sharesPath, err);
+        setSyncError(firestoreErrorMessage(err));
+      }
     );
 
     const actPath = `workspaces/${activeWorkspaceId}/activities`;
@@ -333,7 +372,10 @@ function NasWorkspaceApp() {
           .sort((a, b) => (b.createdAt?.toMillis?.() ?? 0) - (a.createdAt?.toMillis?.() ?? 0));
         setActivities(list);
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, actPath)
+      (err) => {
+        console.warn('Activities subscription error:', actPath, err);
+        setSyncError(firestoreErrorMessage(err));
+      }
     );
 
     return () => {
@@ -481,7 +523,7 @@ function NasWorkspaceApp() {
   //   · OneDrive: 워크스페이스 OneDrive 파일 합계 / 100GB 저장 상한 (실제 드라이브 잔여는 참고 표시)
   const storageUsage = useMemo(() => {
     if (storageEngine === 'onedrive') {
-      const state = oneDriveQuotaState(oneDriveUsageBytes(nodes), 0);
+      const state = oneDriveQuotaState(oneDriveUsageBytesIncludingTrash(nodes), 0);
       return { ...state, oneDriveDriveQuota: oneDriveQuota };
     }
     const usedBytes = r2UsageBytes(nodes);
@@ -500,7 +542,9 @@ function NasWorkspaceApp() {
   const purgeCheckedRef = useRef<{ workspaceId: string; at: number } | null>(null);
 
   useEffect(() => {
+    // 자동 영구 삭제는 관리자/소유자 기기에서만 실행합니다.
     if (!authReady || !uid || !user || !workspace || nodesLoading) return;
+    if (!canAdminWorkspace(currentRole)) return;
     const last = purgeCheckedRef.current;
     const now = Date.now();
     if (last && last.workspaceId === workspace.id && now - last.at < 30_000) return;
@@ -522,7 +566,7 @@ function NasWorkspaceApp() {
         console.warn('Trash auto purge failed:', err);
       }
     })();
-  }, [authReady, uid, user, workspace, nodesLoading, activeNav, githubConfig]);
+  }, [authReady, uid, user, workspace, nodesLoading, activeNav, githubConfig, currentRole]);
 
   // Handlers
   const handleSelectWorkspace = (wsId: string) => {
@@ -607,7 +651,19 @@ function NasWorkspaceApp() {
       const incomingBytes = preparedFiles.reduce((sum, file) => sum + file.size, 0);
       try {
         if (engine === 'r2') assertR2Quota(nodes, incomingBytes);
-        else assertOneDriveQuota(nodes, incomingBytes);
+        else {
+          // 휴지통 파일도 본문이 남아 있으므로 용량에 포함해 검사합니다.
+          const usedBytes = oneDriveUsageBytesIncludingTrash(nodes);
+          const state = oneDriveQuotaState(usedBytes, incomingBytes);
+          if (state.exceeded) {
+            const usedGb = (usedBytes / (1024 * 1024 * 1024)).toFixed(2);
+            const incomingMb = (incomingBytes / (1024 * 1024)).toFixed(1);
+            throw new Error(
+              `OneDrive 저장 상한 100GB를 넘어 업로드를 차단했습니다. 현재 OneDrive 파일(휴지통 포함) ${usedGb}GB, 이번 파일 ${incomingMb}MB. ` +
+                `휴지통의 파일을 영구 삭제하면 그만큼 용량이 확보됩니다.`
+            );
+          }
+        }
       } catch (quotaErr) {
         const msg = quotaErr instanceof Error ? quotaErr.message : '저장 용량 상한 초과';
         showToast(msg, 'error');
@@ -1131,6 +1187,12 @@ function NasWorkspaceApp() {
   const handleDownloadIncomingShare = async () => {
     if (!incomingShare) return;
     try {
+      // 다운로드 직전에 공유 링크 상태(활성·만료)와 원본 휴지통 여부를 다시 확인합니다.
+      const freshShare = await fetchSharedLinkDetail(incomingShare.workspaceId, incomingShare.id);
+      if (!freshShare || !isShareLinkUsable(freshShare)) {
+        showToast('만료되었거나 중지된 공유 링크입니다.', 'error');
+        return;
+      }
       const nodeSnap = await getDoc(
         doc(db, 'workspaces', incomingShare.workspaceId, 'nodes', incomingShare.nodeId)
       );
@@ -1139,6 +1201,10 @@ function NasWorkspaceApp() {
         return;
       }
       const nodeData = nodeSnap.data() as NasNode;
+      if (nodeData.isTrashed) {
+        showToast('휴지통에 있는 파일은 공유 링크로 받을 수 없습니다.', 'error');
+        return;
+      }
       let gh: GitHubStorageConfig | null = null;
       if (nodeData.storageProvider === 'github') {
         const ghSnap = await getDoc(
@@ -1240,6 +1306,17 @@ function NasWorkspaceApp() {
           <InstallAppButton variant="mobile" />
         </header>
 
+        {!isOnline && (
+          <div role="alert" className="px-4 py-2 bg-amber-100 border-b border-amber-300 text-xs font-medium text-amber-900 shrink-0">
+            오프라인 상태입니다. 저장된 목록은 볼 수 있지만 업로드·다운로드·수정은 연결이 돌아온 뒤에 반영됩니다.
+          </div>
+        )}
+        {isOnline && syncError && (
+          <div role="alert" className="px-4 py-2 bg-red-50 border-b border-red-200 text-xs font-medium text-red-800 shrink-0">
+            실시간 동기화에 문제가 있습니다: {syncError}
+          </div>
+        )}
+
         {/* Main Workspace Split (Content + Inspector Drawer) */}
         <div className="flex-1 flex min-h-0 overflow-hidden">
           {workspace ? (
@@ -1271,7 +1348,9 @@ function NasWorkspaceApp() {
                   onCreateFolder={async (name, options) => {
                     const parentId =
                       options?.parentId ?? (activeNav === 'drive' ? currentFolderId : 'root');
-                    const folderId = await createFolder(workspace.id, parentId, name, user);
+                    const folderId = await createFolder(workspace.id, parentId, name, user, {
+                      getOrCreate: Boolean(options?.getOrCreate),
+                    });
                     if (!options?.silent) {
                       showToast(`'${name}' 폴더가 생성되었습니다.`);
                     }

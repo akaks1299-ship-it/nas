@@ -66,10 +66,13 @@ export function generateSafeId(prefix: string): string {
 }
 
 export function generateInviteCode(): string {
+  // 암호학적 난수로 12자를 뽑습니다. (Math.random은 예측 가능해 초대 코드에 쓰지 않습니다)
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const bytes = new Uint8Array(12);
+  crypto.getRandomValues(bytes);
   let result = 'TV-';
-  for (let i = 0; i < 8; i++) {
-    result += chars.charAt(Math.floor(Math.random() * chars.length));
+  for (const byte of bytes) {
+    result += chars.charAt(byte % chars.length);
   }
   return result;
 }

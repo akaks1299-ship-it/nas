@@ -67,6 +67,61 @@ service cloud.firestore {
       return isVerified() && isWorkspaceMember(wsId) && workspaceRole(wsId) == 'owner';
     }
 
+    // 만료 시각이 있고 아직 지나지 않았는지 확인한다.
+    // 초대 코드는 이 검사를 통과해야만 합류할 수 있다. 따라서 expiresAt이 없는
+    // 기존 초대 문서는 의도적으로 거부되며, 관리자가 새 코드로 재발급해야 한다.
+    function hasFutureExpiry(data) {
+      return 'expiresAt' in data &&
+        data.expiresAt is timestamp &&
+        request.time < data.expiresAt;
+    }
+
+    // 공유 링크는 기존 링크와의 호환을 위해 expiresAt이 없거나 null인 경우를
+    // 무기한 링크로 본다. 단, 새로 만드는 링크는 아래 create 규칙에서
+    // 미래의 expiresAt을 반드시 요구하므로 무기한 링크는 더 이상 늘어나지 않는다.
+    function isShareLinkCurrentlyActive(data) {
+      return data.active == true && (
+        !('expiresAt' in data) ||
+        data.expiresAt == null ||
+        (data.expiresAt is timestamp && request.time < data.expiresAt)
+      );
+    }
+
+    function isHttpsUrl(value) {
+      return value is string &&
+        value.size() <= 1000 &&
+        value.matches('^https://[^\\s]+$');
+    }
+
+    // 외부 링크가 아닌 노드/공유 링크는 빈 문자열을 허용하되, 값이 있으면
+    // https:// URL만 허용한다. external_link인 경우에는 https URL이 필수다.
+    function isValidExternalUrlField(data) {
+      return data.externalUrl is string &&
+        data.externalUrl.size() <= 1000 &&
+        (data.externalUrl == '' || isHttpsUrl(data.externalUrl)) &&
+        (data.storageProvider != 'external_link' || isHttpsUrl(data.externalUrl));
+    }
+
+    // 편집자의 카운터 변경은 실제 앱 동작(파일 1개 업로드/영구 삭제)에 맞춰
+    // 한 번의 요청에서 파일 수 ±1, 바이트는 같은 방향으로 최대 100GiB까지만 허용한다.
+    // 한계: 카운터 갱신이 노드 생성/삭제와 별도 요청이라 규칙만으로는 대응하는
+    // 노드 변경이 실제로 있었는지 검증할 수 없고, ±1 요청을 반복하면 여전히
+    // 카운터를 조금씩 왜곡할 수 있다. 완전한 방지는 서버 측 집계/트랜잭션이 필요하다.
+    function isValidEditorCounterDelta() {
+      return incoming().totalFiles - existing().totalFiles >= -1 &&
+        incoming().totalFiles - existing().totalFiles <= 1 &&
+        incoming().totalBytes - existing().totalBytes >= -107374182400 &&
+        incoming().totalBytes - existing().totalBytes <= 107374182400 &&
+        (
+          (incoming().totalFiles - existing().totalFiles == 1 &&
+            incoming().totalBytes - existing().totalBytes >= 0) ||
+          (incoming().totalFiles - existing().totalFiles == -1 &&
+            incoming().totalBytes - existing().totalBytes <= 0) ||
+          (incoming().totalFiles - existing().totalFiles == 0 &&
+            incoming().totalBytes - existing().totalBytes == 0)
+        );
+    }
+
     // =========================================================================
     // Validation Blueprints (Synchronized with firebase-blueprint.json)
     // =========================================================================
@@ -153,7 +208,7 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'code', 'workspaceId', 'workspaceName', 'role',
-          'createdBy', 'active', 'createdAt', 'updatedAt'
+          'createdBy', 'active', 'createdAt', 'updatedAt', 'expiresAt'
         ]) &&
         isValidId(data.code) && data.code == inviteCode &&
         data.code.size() >= 6 && data.code.size() <= 32 &&
@@ -163,7 +218,10 @@ service cloud.firestore {
         isValidId(data.createdBy) &&
         data.active is bool &&
         data.createdAt is timestamp &&
-        data.updatedAt is timestamp;
+        data.updatedAt is timestamp &&
+        // 기존 문서의 비활성화/삭제를 막지 않기 위해 필드 자체는 선택 사항이다.
+        // 다만 새 초대 생성과 합류 시점에는 hasFutureExpiry()로 반드시 강제한다.
+        (!('expiresAt' in data) || data.expiresAt is timestamp);
     }
 
     function isValidGitHubStorageConfig(data) {
@@ -201,7 +259,7 @@ service cloud.firestore {
         data.keys().hasOnly([
           'id', 'workspaceId', 'name', 'type', 'parentId', 'mimeType', 'size',
           'storageProvider', 'githubPath', 'githubSha', 'githubRepo', 'externalUrl',
-          'description', 'tags', 'isStarred', 'isTrashed',
+          'description', 'tags', 'isStarred', 'isTrashed', 'trashedAt',
           'createdBy', 'createdByName', 'updatedBy', 'updatedByName',
           'createdAt', 'updatedAt'
         ]) &&
@@ -216,12 +274,20 @@ service cloud.firestore {
         data.githubPath is string && data.githubPath.size() <= 500 &&
         data.githubSha is string && data.githubSha.size() <= 100 &&
         data.githubRepo is string && data.githubRepo.size() <= 160 &&
-        data.externalUrl is string && data.externalUrl.size() <= 1000 &&
+        isValidExternalUrlField(data) &&
         data.description is string && data.description.size() <= 500 &&
         data.tags is list && data.tags.size() <= 8 &&
         (data.tags.size() == 0 || (data.tags[0] is string && data.tags[0].size() <= 32)) &&
         data.isStarred is bool &&
         data.isTrashed is bool &&
+        // trashedAt은 선택 필드다(기존 문서 호환). 휴지통에 있지 않은 노드는
+        // null이거나 필드가 없어야 하고, 휴지통 노드는 null/없음(기존 문서) 또는
+        // timestamp만 허용한다. 실제 이동/복원 시점의 값은 update 규칙에서 강제한다.
+        (
+          !('trashedAt' in data) ||
+          data.trashedAt == null ||
+          (data.isTrashed == true && data.trashedAt is timestamp)
+        ) &&
         isValidId(data.createdBy) &&
         data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 80 &&
         isValidId(data.updatedBy) &&
@@ -274,7 +340,7 @@ service cloud.firestore {
         data.keys().hasOnly([
           'id', 'workspaceId', 'nodeId', 'fileName', 'fileSize', 'mimeType',
           'storageProvider', 'externalUrl', 'createdBy', 'createdByName',
-          'active', 'createdAt', 'updatedAt'
+          'active', 'createdAt', 'updatedAt', 'expiresAt'
         ]) &&
         isValidId(data.id) && data.id == shareId &&
         isValidId(data.workspaceId) &&
@@ -283,12 +349,15 @@ service cloud.firestore {
         data.fileSize is number && data.fileSize >= 0 &&
         data.mimeType is string && data.mimeType.size() <= 120 &&
         data.storageProvider in ['github', 'firebase_inline', 'external_link'] &&
-        data.externalUrl is string && data.externalUrl.size() <= 1000 &&
+        isValidExternalUrlField(data) &&
         isValidId(data.createdBy) &&
         data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 80 &&
         data.active is bool &&
         data.createdAt is timestamp &&
-        data.updatedAt is timestamp;
+        data.updatedAt is timestamp &&
+        // 기존 링크 호환을 위해 필드 자체는 선택 사항이다. 새 링크 생성 시에는
+        // create 규칙에서 미래의 expiresAt을 반드시 요구한다.
+        (!('expiresAt' in data) || data.expiresAt == null || data.expiresAt is timestamp);
     }
 
     // =========================================================================
@@ -355,6 +424,8 @@ service cloud.firestore {
       allow create: if isVerified() && isValidId(workspaceId) &&
         isValidWorkspace(incoming(), workspaceId) &&
         incoming().ownerId == request.auth.uid &&
+        incoming().totalFiles == 0 &&
+        incoming().totalBytes == 0 &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
         existsAfter(memberPath(workspaceId, request.auth.uid));
@@ -370,9 +441,14 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly([
               'name', 'description', 'storageMode', 'githubConnected', 'githubRepoLabel', 'updatedAt'
             ])) ||
-          // Action: Editor updates workspace file/byte counters
+          // Action: Admin corrects workspace file/byte counters (drift repair)
+          (isWorkspaceAdmin(workspaceId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['totalFiles', 'totalBytes', 'updatedAt'])) ||
+          // Action: Editor updates counters for one file upload/permanent delete.
+          // 변경 폭과 방향을 제한해 한 번에 임의 값으로 바꾸는 것을 막는다.
           (isWorkspaceEditor(workspaceId) &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['totalFiles', 'totalBytes', 'updatedAt']))
+            incoming().diff(existing()).affectedKeys().hasOnly(['totalFiles', 'totalBytes', 'updatedAt']) &&
+            isValidEditorCounterDelta())
         );
       allow delete: if isVerified() && isValidId(workspaceId) && (isWorkspaceOwner(workspaceId) || isAppAdmin());
 
@@ -398,6 +474,9 @@ service cloud.firestore {
               exists(/databases/$(database)/documents/workspaceInvites/$(incoming().inviteCodeUsed)) &&
               get(/databases/$(database)/documents/workspaceInvites/$(incoming().inviteCodeUsed)).data.workspaceId == workspaceId &&
               get(/databases/$(database)/documents/workspaceInvites/$(incoming().inviteCodeUsed)).data.active == true &&
+              // 만료된 초대와 expiresAt이 없는 기존 초대는 모두 거부한다.
+              // 기존 코드는 관리자가 만료 시각이 있는 새 코드로 재발급해야 한다.
+              hasFutureExpiry(get(/databases/$(database)/documents/workspaceInvites/$(incoming().inviteCodeUsed)).data) &&
               incoming().role == get(/databases/$(database)/documents/workspaceInvites/$(incoming().inviteCodeUsed)).data.role)
           );
         allow update: if isVerified() && isValidId(workspaceId) && isValidId(memberId) &&
@@ -408,7 +487,8 @@ service cloud.firestore {
           incoming().inviteCodeUsed == existing().inviteCodeUsed &&
           incoming().updatedAt == request.time && (
             isAppAdmin() ||
-            // Action: Workspace Admin updates member role/department (cannot assign or revoke owner)
+            // Action: Workspace Admin updates member role/department (cannot assign or revoke owner).
+            // 정책: 관리자끼리 서로 강등하는 것도 허용한다. 소유자만 보호 대상이다.
             (isWorkspaceAdmin(workspaceId) &&
               existing().role != 'owner' &&
               incoming().role != 'owner' &&
@@ -419,6 +499,7 @@ service cloud.firestore {
               incoming().role == existing().role &&
               incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'department', 'updatedAt']))
           );
+        // 정책: 관리자끼리 서로 삭제하는 것도 허용한다. 소유자만 보호 대상이다.
         allow delete: if isVerified() && isValidId(workspaceId) && isValidId(memberId) && (
           isAppAdmin() ||
           (isWorkspaceAdmin(workspaceId) && existing().role != 'owner') ||
@@ -466,6 +547,7 @@ service cloud.firestore {
           incoming().updatedBy == request.auth.uid &&
           incoming().createdAt == request.time &&
           incoming().updatedAt == request.time &&
+          (!('trashedAt' in incoming()) || incoming().trashedAt == null || incoming().trashedAt == request.time) &&
           (isWorkspaceEditor(workspaceId) || isAppAdmin());
         allow update: if isVerified() && isValidId(workspaceId) && isValidId(nodeId) &&
           isValidNasNode(incoming(), workspaceId, nodeId) &&
@@ -488,11 +570,22 @@ service cloud.firestore {
               incoming().diff(existing()).affectedKeys().hasOnly([
                 'isStarred', 'updatedBy', 'updatedByName', 'updatedAt'
               ])) ||
-            // Action: Soft trash or restore
+            // Action: Soft trash or restore.
+            // 휴지통으로 이동하면 trashedAt은 반드시 서버 시각(request.time)이어야 하고,
+            // 복원하면 trashedAt을 null로 만들거나 필드를 삭제해야 한다.
+            // 복원 시 부모가 없으면 parentId를 최상위로 함께 바꾸는 것도 허용한다.
             (isWorkspaceEditor(workspaceId) &&
               incoming().diff(existing()).affectedKeys().hasOnly([
-                'isTrashed', 'updatedBy', 'updatedByName', 'updatedAt'
-              ])) ||
+                'isTrashed', 'trashedAt', 'parentId', 'updatedBy', 'updatedByName', 'updatedAt'
+              ]) &&
+              (
+                (incoming().isTrashed == true &&
+                  'trashedAt' in incoming() &&
+                  incoming().trashedAt == request.time &&
+                  incoming().parentId == existing().parentId) ||
+                (incoming().isTrashed == false &&
+                  (!('trashedAt' in incoming()) || incoming().trashedAt == null))
+              )) ||
             // Action: Migrate inline file to GitHub storage
             (isWorkspaceEditor(workspaceId) &&
               incoming().diff(existing()).affectedKeys().hasOnly([
@@ -575,6 +668,7 @@ service cloud.firestore {
           incoming().createdBy == request.auth.uid &&
           incoming().createdAt == request.time &&
           incoming().updatedAt == request.time &&
+          hasFutureExpiry(incoming()) &&
           existsAfter(/databases/$(database)/documents/workspaceInvites/$(inviteCode)) &&
           (isWorkspaceAdmin(workspaceId) || isAppAdmin());
         allow update: if isVerified() && isValidId(workspaceId) && isValidId(inviteCode) &&
@@ -586,7 +680,11 @@ service cloud.firestore {
           incoming().updatedAt == request.time && (
             isAppAdmin() ||
             (isWorkspaceAdmin(workspaceId) &&
-              incoming().diff(existing()).affectedKeys().hasOnly(['active', 'updatedAt']))
+              incoming().diff(existing()).affectedKeys().hasOnly(['active', 'expiresAt', 'updatedAt']) &&
+              // 만료 시각을 바꿀 때만 미래 시각을 요구한다. 이미 만료된 코드의
+              // 비활성화(active=false)까지 막지는 않는다.
+              (!incoming().diff(existing()).affectedKeys().hasAny(['expiresAt']) ||
+                hasFutureExpiry(incoming())))
           );
         allow delete: if isVerified() && isValidId(workspaceId) && isValidId(inviteCode) &&
           (isWorkspaceAdmin(workspaceId) || isAppAdmin());
@@ -595,7 +693,9 @@ service cloud.firestore {
       // 3g. Workspace-Scoped Share Links
       match /shares/{shareId} {
         allow get: if isSignedIn() && isValidId(workspaceId) && isValidId(shareId) && (
-          existing().active == true ||
+          // 비멤버는 활성 상태이고 만료되지 않은 링크만 읽을 수 있다.
+          // expiresAt이 없는 기존 링크는 호환을 위해 무기한으로 취급한다.
+          isShareLinkCurrentlyActive(existing()) ||
           isWorkspaceMember(workspaceId) ||
           isAppAdmin()
         );
@@ -608,6 +708,7 @@ service cloud.firestore {
           incoming().createdBy == request.auth.uid &&
           incoming().createdAt == request.time &&
           incoming().updatedAt == request.time &&
+          hasFutureExpiry(incoming()) &&
           exists(/databases/$(database)/documents/workspaces/$(workspaceId)/nodes/$(incoming().nodeId)) &&
           (isWorkspaceEditor(workspaceId) || isAppAdmin());
         allow update: if isVerified() && isValidId(workspaceId) && isValidId(shareId) &&
@@ -621,7 +722,12 @@ service cloud.firestore {
             isAppAdmin() ||
             ((isWorkspaceAdmin(workspaceId) ||
               (isWorkspaceEditor(workspaceId) && existing().createdBy == request.auth.uid)) &&
-              incoming().diff(existing()).affectedKeys().hasOnly(['active', 'updatedAt']))
+              incoming().diff(existing()).affectedKeys().hasOnly(['active', 'expiresAt', 'updatedAt']) &&
+              // 만료 시각을 바꿀 때는 미래 시각이어야 하고, 만료된 링크를
+              // 만료 연장 없이 다시 활성화할 수도 없다. 기존 무기한 링크는 예외다.
+              (!incoming().diff(existing()).affectedKeys().hasAny(['expiresAt']) ||
+                hasFutureExpiry(incoming())) &&
+              (incoming().active == false || isShareLinkCurrentlyActive(incoming())))
           );
         allow delete: if isVerified() && isValidId(workspaceId) && isValidId(shareId) && (
           isAppAdmin() ||
@@ -643,6 +749,7 @@ service cloud.firestore {
         incoming().createdBy == request.auth.uid &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
+        hasFutureExpiry(incoming()) &&
         exists(/databases/$(database)/documents/workspaces/$(incoming().workspaceId)) &&
         existsAfter(/databases/$(database)/documents/workspaces/$(incoming().workspaceId)/invites/$(inviteCode)) &&
         (isWorkspaceAdmin(incoming().workspaceId) || isAppAdmin());
@@ -655,7 +762,9 @@ service cloud.firestore {
         incoming().updatedAt == request.time && (
           isAppAdmin() ||
           (isWorkspaceAdmin(existing().workspaceId) &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['active', 'updatedAt']))
+            incoming().diff(existing()).affectedKeys().hasOnly(['active', 'expiresAt', 'updatedAt']) &&
+            (!incoming().diff(existing()).affectedKeys().hasAny(['expiresAt']) ||
+              hasFutureExpiry(incoming())))
         );
       allow delete: if isVerified() && isValidId(inviteCode) &&
         (isWorkspaceAdmin(existing().workspaceId) || isAppAdmin());

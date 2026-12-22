@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { ArrowUpRight, Check, Copy, Download, Link2, Trash2, X } from 'lucide-react';
 import type { ShareLink, WorkspaceRole } from '../types/nas';
-import { deleteShareLink, toggleShareLink } from '../lib/nasService';
+import { deleteShareLink, isShareLinkUsable, toggleShareLink } from '../lib/nasService';
 import { canAdminWorkspace, canEditWorkspace, formatBytes, formatTimestamp } from '../lib/validation';
 
 interface ShareLinksViewProps {
@@ -29,10 +29,36 @@ export function ShareLinksView({
     )}&share=${encodeURIComponent(shareId)}`;
 
   const handleCopy = async (shareId: string) => {
-    await navigator.clipboard?.writeText(buildUrl(shareId)).catch(() => {});
+    try {
+      await navigator.clipboard.writeText(buildUrl(shareId));
+    } catch {
+      onToast('링크 복사에 실패했습니다. 브라우저 권한을 확인해 주세요.', 'error');
+      return;
+    }
     setCopiedId(shareId);
     onToast('공유 링크가 클립보드에 복사되었습니다.');
     setTimeout(() => setCopiedId((prev) => (prev === shareId ? null : prev)), 2000);
+  };
+
+  const handleToggle = async (share: ShareLink) => {
+    try {
+      await toggleShareLink(workspaceId, share.id, !share.active);
+      onToast(share.active ? '공유 링크를 중지했습니다.' : '공유 링크를 활성화했습니다.');
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : '공유 링크 상태 변경 실패', 'error');
+    }
+  };
+
+  const handleDelete = async (share: ShareLink) => {
+    if (!window.confirm(`'${share.fileName}' 공유 링크를 삭제할까요? 이 링크로는 더 이상 받을 수 없습니다.`)) {
+      return;
+    }
+    try {
+      await deleteShareLink(workspaceId, share.id);
+      onToast('공유 링크를 삭제했습니다.');
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : '공유 링크 삭제 실패', 'error');
+    }
   };
 
   return (
@@ -77,9 +103,20 @@ export function ShareLinksView({
                         </td>
                         <td className="py-3 px-4 text-xs text-slate-600">{s.createdByName}</td>
                         <td className="py-3 px-4 text-xs">
-                          <span className={s.active ? 'text-emerald-700 font-medium' : 'text-slate-400'}>
-                            {s.active ? '활성' : '중지됨'}
-                          </span>
+                          {isShareLinkUsable(s) ? (
+                            <span className="text-emerald-700 font-medium">
+                              활성
+                              {s.expiresAt ? (
+                                <span className="block text-[11px] text-slate-500 font-mono tabular-nums">
+                                  {formatTimestamp(s.expiresAt)}까지
+                                </span>
+                              ) : null}
+                            </span>
+                          ) : (
+                            <span className="text-slate-400">
+                              {s.active ? '만료됨' : '중지됨'}
+                            </span>
+                          )}
                         </td>
                         <td className="py-3 px-4 text-xs font-mono tabular-nums text-slate-600 text-right whitespace-nowrap">
                           {s.storageProvider === 'external_link' ? 'URL' : formatBytes(s.fileSize)}
@@ -105,14 +142,14 @@ export function ShareLinksView({
                               <>
                                 <button
                                   type="button"
-                                  onClick={() => toggleShareLink(workspaceId, s.id, !s.active)}
+                                  onClick={() => void handleToggle(s)}
                                   className="px-2 py-1 text-xs text-slate-600 hover:bg-slate-100 rounded-md"
                                 >
                                   {s.active ? '중지' : '활성화'}
                                 </button>
                                 <button
                                   type="button"
-                                  onClick={() => deleteShareLink(workspaceId, s.id)}
+                                  onClick={() => void handleDelete(s)}
                                   aria-label="공유 링크 삭제"
                                   className="p-1.5 text-slate-400 hover:text-red-600 rounded-md"
                                 >
@@ -168,11 +205,12 @@ export function SharedLinkModal({
 
         <p className="text-xs text-slate-600 mb-5 font-mono tabular-nums">
           공유자: {share.createdByName} · {share.storageProvider === 'external_link' ? '외부 링크' : formatBytes(share.fileSize)}
+          {share.expiresAt ? ` · ${formatTimestamp(share.expiresAt)}까지 사용 가능` : ''}
         </p>
 
-        {!share.active ? (
+        {!isShareLinkUsable(share) ? (
           <p className="text-xs text-red-600 bg-red-50 border border-red-200 rounded-lg p-3 mb-4">
-            비활성화된 공유 링크입니다.
+            {share.active ? '만료된 공유 링크입니다.' : '비활성화된 공유 링크입니다.'}
           </p>
         ) : share.storageProvider === 'external_link' ? (
           <a

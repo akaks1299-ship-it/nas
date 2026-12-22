@@ -8,7 +8,9 @@ import {
   increment,
   limit,
   query,
+  runTransaction,
   serverTimestamp,
+  Timestamp,
   setDoc,
   updateDoc,
   where,
@@ -75,6 +77,103 @@ function safeDisplayName(user: User): string {
 
 function safePhotoURL(user: User): string {
   return truncate(user.photoURL || '', SCHEMA_LIMITS.PHOTO_URL_MAX);
+}
+
+/** 워크스페이스의 모든 노드를 한 번에 읽습니다. (검증·용량 계산용) */
+async function fetchAllNodes(workspaceId: string): Promise<NasNode[]> {
+  const snap = await getDocs(
+    query(collection(db, 'workspaces', workspaceId, 'nodes'), where('workspaceId', '==', workspaceId))
+  );
+  return snap.docs.map((d) => d.data() as NasNode);
+}
+
+/**
+ * 같은 폴더 안에 같은 이름이 있으면 "이름 (2)", "이름 (3)"처럼 번호를 붙입니다.
+ * 휴지통에 있는 항목은 이름 충돌로 보지 않습니다.
+ */
+export function uniqueSiblingName(
+  nodes: NasNode[],
+  parentId: string,
+  desiredName: string,
+  excludeNodeId?: string
+): string {
+  const taken = new Set(
+    nodes
+      .filter(
+        (n) =>
+          !n.isTrashed &&
+          (n.parentId || 'root') === (parentId || 'root') &&
+          n.id !== excludeNodeId
+      )
+      .map((n) => n.name.normalize('NFC').toLowerCase())
+  );
+  const clean = desiredName.normalize('NFC');
+  if (!taken.has(clean.toLowerCase())) return clean;
+  const dot = clean.lastIndexOf('.');
+  const hasExt = dot > 0 && clean.length - dot <= 11;
+  const stem = hasExt ? clean.slice(0, dot) : clean;
+  const ext = hasExt ? clean.slice(dot) : '';
+  for (let i = 2; i < 1000; i++) {
+    const candidate = `${stem} (${i})${ext}`;
+    if (!taken.has(candidate.toLowerCase())) return candidate;
+  }
+  return `${stem} (${Date.now()})${ext}`;
+}
+
+/** OneDrive 파일 용량 합계 — 휴지통 파일도 본문이 남아 있으므로 포함합니다. */
+export function oneDriveUsageBytesIncludingTrash(nodes: NasNode[]): number {
+  return nodes.reduce((sum, node) => {
+    if (node.type !== 'file') return sum;
+    return isOneDriveNode(node) ? sum + Math.max(0, node.size || 0) : sum;
+  }, 0);
+}
+
+const ONEDRIVE_LIMIT_BYTES = 100 * 1024 * 1024 * 1024;
+
+/** 업로드 직전 용량 검사 (휴지통 포함). 초과하면 한국어 오류를 던집니다. */
+function assertOneDriveQuotaIncludingTrash(nodes: NasNode[], incomingBytes: number): void {
+  const used = oneDriveUsageBytesIncludingTrash(nodes);
+  if (used + Math.max(0, incomingBytes) <= ONEDRIVE_LIMIT_BYTES) return;
+  const usedGb = (used / (1024 * 1024 * 1024)).toFixed(2);
+  const incomingMb = (Math.max(0, incomingBytes) / (1024 * 1024)).toFixed(1);
+  throw new Error(
+    `OneDrive 저장 상한 100GB를 넘어 업로드를 차단했습니다. 현재 OneDrive 파일(휴지통 포함) ${usedGb}GB, 이번 파일 ${incomingMb}MB. ` +
+      `휴지통의 파일을 영구 삭제하면 그만큼 용량이 확보됩니다.`
+  );
+}
+
+/** 노드(들)에 연결된 활성 공유 링크를 비활성화합니다. 실패해도 본 작업을 막지 않습니다. */
+async function deactivateShareLinksForNodes(workspaceId: string, nodeIds: string[]): Promise<void> {
+  if (nodeIds.length === 0) return;
+  try {
+    const idSet = new Set(nodeIds);
+    const snap = await getDocs(
+      query(collection(db, 'workspaces', workspaceId, 'shares'), where('workspaceId', '==', workspaceId))
+    );
+    const targets = snap.docs.filter((d) => {
+      const data = d.data() as ShareLink;
+      return data.active && idSet.has(data.nodeId);
+    });
+    for (let i = 0; i < targets.length; i += 400) {
+      const batch = writeBatch(db);
+      for (const d of targets.slice(i, i + 400)) {
+        batch.update(d.ref, { active: false, updatedAt: serverTimestamp() });
+      }
+      await batch.commit();
+    }
+  } catch (err) {
+    console.warn('공유 링크 비활성화 실패:', err);
+  }
+}
+
+/** 공유 링크가 지금 사용 가능한지 (활성 + 만료 전) */
+export function isShareLinkUsable(share: ShareLink, now: number = Date.now()): boolean {
+  if (!share.active) return false;
+  const expiresMs =
+    share.expiresAt && typeof share.expiresAt.toMillis === 'function'
+      ? share.expiresAt.toMillis()
+      : null;
+  return expiresMs === null || now < expiresMs;
 }
 
 export async function ensureUserProfile(user: User): Promise<void> {
@@ -274,6 +373,13 @@ export async function joinWorkspaceByInvite(
   if (!invite.active) {
     throw new Error('비활성화되었거나 만료된 초대 코드입니다.');
   }
+  const inviteExpiresMs =
+    invite.expiresAt && typeof invite.expiresAt.toMillis === 'function'
+      ? invite.expiresAt.toMillis()
+      : null;
+  if (inviteExpiresMs !== null && Date.now() >= inviteExpiresMs) {
+    throw new Error('만료된 초대 코드입니다. 관리자에게 새 코드를 발급받아 주세요.');
+  }
 
   const wsId = invite.workspaceId;
 
@@ -295,7 +401,8 @@ export async function joinWorkspaceByInvite(
       photoURL: safePhotoURL(user),
       department: cleanDept,
       role: invite.role,
-      inviteCodeUsed: code,
+      // 초대 코드 원문은 멤버 전원이 읽을 수 있는 문서에 남기지 않습니다.
+      inviteCodeUsed: '',
       joinedAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -309,7 +416,9 @@ export async function joinWorkspaceByInvite(
 
     await batch.commit();
     await updateDefaultWorkspace(user.uid, wsId);
-    await logWorkspaceActivity(wsId, user, 'join_team', safeDisplayName(user), `초대 코드(${code})로 참여 (${cleanDept})`);
+    const roleLabel =
+      invite.role === 'admin' ? '관리자' : invite.role === 'editor' ? '편집자' : '열람자';
+    await logWorkspaceActivity(wsId, user, 'join_team', safeDisplayName(user), `초대 코드로 참여 (${roleLabel} · ${cleanDept})`);
     return { workspaceId: wsId, workspaceName: invite.workspaceName };
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, `workspaces/${wsId}/members/${user.uid}`);
@@ -320,38 +429,90 @@ export async function createFolder(
   workspaceId: string,
   parentId: string,
   name: string,
-  user: User
+  user: User,
+  options?: { getOrCreate?: boolean }
 ): Promise<string> {
-  const cleanName = truncate(name, SCHEMA_LIMITS.NODE_NAME_MAX);
-  if (!cleanName) throw new Error('폴더 이름을 입력해 주세요.');
+  const rawName = truncate(name, SCHEMA_LIMITS.NODE_NAME_MAX);
+  if (!rawName) throw new Error('폴더 이름을 입력해 주세요.');
+  const targetParentId = parentId || 'root';
 
+  const folderDoc = (nodeId: string, folderName: string) => ({
+    id: nodeId,
+    workspaceId,
+    name: folderName,
+    type: 'folder',
+    parentId: targetParentId,
+    mimeType: 'inode/directory',
+    size: 0,
+    storageProvider: 'none',
+    githubPath: '',
+    githubSha: '',
+    githubRepo: '',
+    externalUrl: '',
+    description: '',
+    tags: [],
+    isStarred: false,
+    isTrashed: false,
+    createdBy: user.uid,
+    createdByName: safeDisplayName(user),
+    updatedBy: user.uid,
+    updatedByName: safeDisplayName(user),
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+
+  // 작업 사진 자동 폴더처럼 "있으면 재사용"해야 하는 경우:
+  // 워크스페이스+상위 폴더+이름으로 결정적 문서 ID를 만들어 트랜잭션으로 get-or-create 합니다.
+  // 두 팀원이 동시에 올려도 같은 문서 하나만 생깁니다.
+  if (options?.getOrCreate) {
+    const seed = `${workspaceId}|${targetParentId}|${rawName.normalize('NFC')}`;
+    let h1 = 0x811c9dc5;
+    let h2 = 0x01000193;
+    for (let i = 0; i < seed.length; i++) {
+      h1 = Math.imul(h1 ^ seed.charCodeAt(i), 0x01000193);
+      h2 = Math.imul(h2 ^ seed.charCodeAt(seed.length - 1 - i), 0x811c9dc5);
+    }
+    const nodeId = `fld_${(h1 >>> 0).toString(16).padStart(8, '0')}${(h2 >>> 0).toString(16).padStart(8, '0')}`;
+    const ref = doc(db, 'workspaces', workspaceId, 'nodes', nodeId);
+    try {
+      const created = await runTransaction(db, async (tx) => {
+        const snap = await tx.get(ref);
+        if (snap.exists()) {
+          const data = snap.data() as NasNode;
+          if (data.isTrashed) {
+            tx.update(ref, {
+              isTrashed: false,
+              updatedBy: user.uid,
+              updatedByName: safeDisplayName(user),
+              updatedAt: serverTimestamp(),
+            });
+          }
+          return false;
+        }
+        tx.set(ref, folderDoc(nodeId, rawName));
+        return true;
+      });
+      if (created) {
+        await logWorkspaceActivity(workspaceId, user, 'create_folder', rawName, '새 폴더 생성');
+      }
+      return nodeId;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, `workspaces/${workspaceId}/nodes/${nodeId}`);
+    }
+  }
+
+  // 일반 폴더 생성: 같은 폴더 안에 같은 이름이 있으면 (2), (3)을 붙입니다.
+  let cleanName = rawName;
+  try {
+    const existing = await fetchAllNodes(workspaceId);
+    cleanName = uniqueSiblingName(existing, targetParentId, rawName);
+  } catch {
+    // 이름 중복 확인에 실패해도 폴더 생성 자체는 진행합니다.
+  }
   const nodeId = generateSafeId('fld');
   const path = `workspaces/${workspaceId}/nodes/${nodeId}`;
   try {
-    await setDoc(doc(db, 'workspaces', workspaceId, 'nodes', nodeId), {
-      id: nodeId,
-      workspaceId,
-      name: cleanName,
-      type: 'folder',
-      parentId: parentId || 'root',
-      mimeType: 'inode/directory',
-      size: 0,
-      storageProvider: 'none',
-      githubPath: '',
-      githubSha: '',
-      githubRepo: '',
-      externalUrl: '',
-      description: '',
-      tags: [],
-      isStarred: false,
-      isTrashed: false,
-      createdBy: user.uid,
-      createdByName: safeDisplayName(user),
-      updatedBy: user.uid,
-      updatedByName: safeDisplayName(user),
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
+    await setDoc(doc(db, 'workspaces', workspaceId, 'nodes', nodeId), folderDoc(nodeId, cleanName));
     await logWorkspaceActivity(workspaceId, user, 'create_folder', cleanName, '새 폴더 생성');
     return nodeId;
   } catch (error) {
@@ -368,8 +529,24 @@ export async function uploadNasFile(
   onProgress?: (percent: number) => void
 ): Promise<string> {
   const nodeId = generateSafeId('fil');
-  const cleanName = truncate(file.name, SCHEMA_LIMITS.NODE_NAME_MAX) || 'untitled';
+  const rawName = truncate(file.name, SCHEMA_LIMITS.NODE_NAME_MAX) || 'untitled';
   const cleanMime = truncate(file.type || 'application/octet-stream', SCHEMA_LIMITS.MIME_TYPE_MAX);
+
+  // 이름 중복 (2) 부여 + OneDrive 용량 검사(휴지통 포함)를 업로드 함수 안에서도 수행합니다.
+  let cleanName = rawName;
+  try {
+    const existing = await fetchAllNodes(workspaceId);
+    cleanName = uniqueSiblingName(existing, parentId || 'root', rawName);
+    if (githubConfig && isOneDriveStorageConfig(githubConfig)) {
+      assertOneDriveQuotaIncludingTrash(existing, file.size);
+    }
+  } catch (err) {
+    if (err instanceof Error && err.message.includes('저장 상한')) throw err;
+    if (githubConfig && isOneDriveStorageConfig(githubConfig)) {
+      throw new Error('용량을 확인하지 못해 업로드를 중단했습니다. 연결을 확인한 뒤 다시 시도해 주세요.');
+    }
+    console.warn('이름 중복 확인 실패, 원래 이름으로 진행합니다:', err);
+  }
 
   if (githubConfig && isOneDriveStorageConfig(githubConfig)) {
     // Microsoft OneDrive 모드: Worker에서 업로드 세션 URL을 받아 브라우저가 Graph로 직접 청크 PUT 합니다.
@@ -404,17 +581,25 @@ export async function uploadNasFile(
         updatedAt: serverTimestamp(),
       });
 
+    } catch (error) {
+      // 메타데이터 저장 실패 시 본문만 남는 고아를 막기 위해 OneDrive 본문을 보상 삭제합니다.
+      await deleteFileFromOneDrive(githubConfig, odResult.path).catch((delErr) =>
+        console.warn('업로드 보상 삭제 실패:', delErr)
+      );
+      handleFirestoreError(error, OperationType.CREATE, path);
+    }
+    // 카운터/로그 실패는 업로드 실패로 취급하지 않습니다. (재시도 시 중복 업로드 방지)
+    try {
       await updateDoc(doc(db, 'workspaces', workspaceId), {
         totalFiles: increment(1),
         totalBytes: increment(file.size),
         updatedAt: serverTimestamp(),
       });
-
       await logWorkspaceActivity(workspaceId, user, 'upload', cleanName, `Microsoft OneDrive 업로드 (${odResult.rootFolder})`);
-      return nodeId;
-    } catch (error) {
-      handleFirestoreError(error, OperationType.CREATE, path);
+    } catch (err) {
+      console.warn('업로드 후 카운터/로그 갱신 실패:', err);
     }
+    return nodeId;
   }
 
   if (githubConfig && isR2StorageConfig(githubConfig)) {
@@ -450,17 +635,23 @@ export async function uploadNasFile(
         updatedAt: serverTimestamp(),
       });
 
+    } catch (error) {
+      await deleteFileFromR2(githubConfig, r2Result.path).catch((delErr) =>
+        console.warn('업로드 보상 삭제 실패:', delErr)
+      );
+      handleFirestoreError(error, OperationType.CREATE, path);
+    }
+    try {
       await updateDoc(doc(db, 'workspaces', workspaceId), {
         totalFiles: increment(1),
         totalBytes: increment(file.size),
         updatedAt: serverTimestamp(),
       });
-
       await logWorkspaceActivity(workspaceId, user, 'upload', cleanName, `Cloudflare R2 업로드 (${r2Result.bucket})`);
-      return nodeId;
-    } catch (error) {
-      handleFirestoreError(error, OperationType.CREATE, path);
+    } catch (err) {
+      console.warn('업로드 후 카운터/로그 갱신 실패:', err);
     }
+    return nodeId;
   }
 
   if (githubConfig) {
@@ -497,17 +688,23 @@ export async function uploadNasFile(
         updatedAt: serverTimestamp(),
       });
 
+    } catch (error) {
+      await deleteFileFromGitHub(githubConfig, ghResult.path, ghResult.sha).catch((delErr) =>
+        console.warn('업로드 보상 삭제 실패:', delErr)
+      );
+      handleFirestoreError(error, OperationType.CREATE, path);
+    }
+    try {
       await updateDoc(doc(db, 'workspaces', workspaceId), {
         totalFiles: increment(1),
         totalBytes: increment(file.size),
         updatedAt: serverTimestamp(),
       });
-
       await logWorkspaceActivity(workspaceId, user, 'upload', cleanName, `GitHub 저장소 업로드 (${ghResult.repo})`);
-      return nodeId;
-    } catch (error) {
-      handleFirestoreError(error, OperationType.CREATE, path);
+    } catch (err) {
+      console.warn('업로드 후 카운터/로그 갱신 실패:', err);
     }
+    return nodeId;
   } else {
     // Firebase Quick-Drop inline blob mode (for immediate use before GitHub is connected)
     if (file.size > SCHEMA_LIMITS.INLINE_MAX_RAW_BYTES) {
@@ -556,18 +753,20 @@ export async function uploadNasFile(
       });
 
       await batch.commit();
-
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, path);
+    }
+    try {
       await updateDoc(doc(db, 'workspaces', workspaceId), {
         totalFiles: increment(1),
         totalBytes: increment(file.size),
         updatedAt: serverTimestamp(),
       });
-
       await logWorkspaceActivity(workspaceId, user, 'upload', cleanName, 'Firebase 빠른 저장소 업로드');
-      return nodeId;
-    } catch (error) {
-      handleFirestoreError(error, OperationType.CREATE, path);
+    } catch (err) {
+      console.warn('업로드 후 카운터/로그 갱신 실패:', err);
     }
+    return nodeId;
   }
 }
 
@@ -579,13 +778,20 @@ export async function addExternalLinkNode(
   description: string,
   user: User
 ): Promise<string> {
-  const cleanName = truncate(name, SCHEMA_LIMITS.NODE_NAME_MAX);
+  const rawLinkName = truncate(name, SCHEMA_LIMITS.NODE_NAME_MAX);
+  let cleanName = rawLinkName;
+  try {
+    const existing = await fetchAllNodes(workspaceId);
+    cleanName = uniqueSiblingName(existing, parentId || 'root', rawLinkName);
+  } catch {
+    // 이름 중복 확인에 실패해도 등록 자체는 진행합니다.
+  }
   const cleanUrl = truncate(externalUrl, SCHEMA_LIMITS.EXTERNAL_URL_MAX);
   if (!cleanName || !cleanUrl) {
     throw new Error('파일 이름과 외부 URL을 모두 입력해 주세요.');
   }
-  if (!/^https?:\/\//i.test(cleanUrl)) {
-    throw new Error('URL은 https:// 또는 http://로 시작해야 합니다.');
+  if (!/^https:\/\//i.test(cleanUrl)) {
+    throw new Error('URL은 https://로 시작해야 합니다.');
   }
 
   const nodeId = generateSafeId('lnk');
@@ -640,15 +846,55 @@ export async function updateNasNodeMeta(
     updatedByName: safeDisplayName(user),
     updatedAt: serverTimestamp(),
   };
-  if (updates.name !== undefined) payload.name = truncate(updates.name, SCHEMA_LIMITS.NODE_NAME_MAX);
-  if (updates.parentId !== undefined) payload.parentId = updates.parentId;
+
+  // 이름 변경·이동은 전체 노드를 기준으로 순환/대상/중복을 검증합니다.
+  if (updates.name !== undefined || updates.parentId !== undefined) {
+    let allNodes: NasNode[];
+    try {
+      allNodes = await fetchAllNodes(workspaceId);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, `workspaces/${workspaceId}/nodes`);
+    }
+    const current = allNodes.find((n) => n.id === nodeId);
+    if (!current) throw new Error('항목을 찾을 수 없습니다. 이미 삭제되었을 수 있습니다.');
+
+    const targetParentId =
+      updates.parentId !== undefined ? updates.parentId || 'root' : current.parentId || 'root';
+    if (updates.parentId !== undefined && targetParentId !== (current.parentId || 'root')) {
+      if (targetParentId === nodeId) {
+        throw new Error('자기 자신 아래로는 옮길 수 없습니다.');
+      }
+      if (targetParentId !== 'root') {
+        const target = allNodes.find((n) => n.id === targetParentId);
+        if (!target) throw new Error('옮길 폴더를 찾을 수 없습니다.');
+        if (target.type !== 'folder') throw new Error('폴더 아래로만 옮길 수 있습니다.');
+        if (target.isTrashed) throw new Error('휴지통에 있는 폴더 아래로는 옮길 수 없습니다.');
+        if (current.type === 'folder') {
+          const descendants = collectDescendants(nodeId, allNodes);
+          if (descendants.some((child) => child.id === targetParentId)) {
+            throw new Error('자기 하위 폴더 아래로는 옮길 수 없습니다.');
+          }
+        }
+      }
+      payload.parentId = targetParentId;
+    }
+
+    if (updates.name !== undefined) {
+      const desired = truncate(updates.name, SCHEMA_LIMITS.NODE_NAME_MAX);
+      if (!desired) throw new Error('이름을 입력해 주세요.');
+      payload.name = uniqueSiblingName(allNodes, targetParentId, desired, nodeId);
+    } else if (updates.parentId !== undefined) {
+      // 이동만 하는 경우에도 대상 폴더에서 이름이 겹치면 (2)를 붙입니다.
+      payload.name = uniqueSiblingName(allNodes, targetParentId, current.name, nodeId);
+    }
+  }
   if (updates.description !== undefined) payload.description = truncate(updates.description, SCHEMA_LIMITS.NODE_DESC_MAX);
   if (updates.tags !== undefined) payload.tags = sanitizeTags(updates.tags);
 
   try {
     await updateDoc(doc(db, 'workspaces', workspaceId, 'nodes', nodeId), payload);
     if (updates.name) {
-      await logWorkspaceActivity(workspaceId, user, 'rename', updates.name, '이름 또는 정보 수정');
+      await logWorkspaceActivity(workspaceId, user, 'rename', String(payload.name || updates.name), '이름 또는 정보 수정');
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
@@ -682,12 +928,50 @@ export async function trashOrRestoreNode(
 ): Promise<void> {
   const path = `workspaces/${workspaceId}/nodes/${node.id}`;
   try {
-    await updateDoc(doc(db, 'workspaces', workspaceId, 'nodes', node.id), {
-      isTrashed,
-      updatedBy: user.uid,
-      updatedByName: safeDisplayName(user),
-      updatedAt: serverTimestamp(),
-    });
+    // 폴더를 버리면 자손도 함께 휴지통 상태로, 복원하면 자손도 함께 복원합니다.
+    let allNodes: NasNode[] = [node];
+    try {
+      allNodes = await fetchAllNodes(workspaceId);
+    } catch {
+      // 전체 목록을 못 읽으면 해당 항목만 처리합니다.
+    }
+    const descendants = node.type === 'folder' ? collectDescendants(node.id, allNodes) : [];
+    const targets = [node, ...descendants];
+
+    // 복원 시 부모 폴더가 없거나 휴지통에 있으면 최상위로 복원합니다.
+    let restoreParentId: string | null = null;
+    if (!isTrashed && node.parentId && node.parentId !== 'root') {
+      const parent = allNodes.find((n) => n.id === node.parentId);
+      const parentAlsoRestored = targets.some((t) => t.id === node.parentId);
+      if (!parentAlsoRestored && (!parent || parent.isTrashed)) {
+        restoreParentId = 'root';
+      }
+    }
+
+    for (let i = 0; i < targets.length; i += 400) {
+      const batch = writeBatch(db);
+      for (const target of targets.slice(i, i + 400)) {
+        const payload: Record<string, unknown> = {
+          isTrashed,
+          // 휴지통 진입 시각을 따로 기록해 별표·이름 변경으로 보관 기간이 리셋되지 않게 합니다.
+          trashedAt: isTrashed ? serverTimestamp() : null,
+          updatedBy: user.uid,
+          updatedByName: safeDisplayName(user),
+          updatedAt: serverTimestamp(),
+        };
+        if (target.id === node.id && restoreParentId) payload.parentId = restoreParentId;
+        batch.update(doc(db, 'workspaces', workspaceId, 'nodes', target.id), payload);
+      }
+      await batch.commit();
+    }
+
+    if (isTrashed) {
+      await deactivateShareLinksForNodes(
+        workspaceId,
+        targets.map((t) => t.id)
+      );
+    }
+
     await logWorkspaceActivity(
       workspaceId,
       user,
@@ -749,6 +1033,19 @@ export async function moveNasNodes(
 ): Promise<MoveNodesResult> {
   const targetId = targetParentId && targetParentId.trim() ? targetParentId.trim() : 'root';
   const byId = new Map(allNodes.map((node) => [node.id, node]));
+  // 대상 폴더가 실제로 존재하는 폴더인지, 휴지통이 아닌지 확인합니다.
+  if (targetId !== 'root') {
+    const target = byId.get(targetId);
+    if (!target || target.type !== 'folder' || target.isTrashed) {
+      return { moved: 0, skipped: 0, failed: new Set(nodeIds).size };
+    }
+  }
+  // 이동 후 이름 중복 (2) 부여를 위해 대상 폴더의 기존 이름을 모아 둡니다.
+  const siblingNames = new Set(
+    allNodes
+      .filter((n) => !n.isTrashed && (n.parentId || 'root') === targetId)
+      .map((n) => n.name.normalize('NFC').toLowerCase())
+  );
   const uniqueIds = Array.from(new Set(nodeIds));
 
   let moved = 0;
@@ -789,12 +1086,32 @@ export async function moveNasNodes(
 
     const path = `workspaces/${workspaceId}/nodes/${node.id}`;
     try {
+      const nextName = uniqueSiblingName(
+        allNodes.filter((n) => (n.parentId || 'root') === targetId && !n.isTrashed),
+        targetId,
+        node.name,
+        node.id
+      );
+      // 같은 배치에서 먼저 옮긴 항목과도 겹치지 않게 합니다.
+      let finalName = nextName;
+      if (siblingNames.has(finalName.normalize('NFC').toLowerCase())) {
+        finalName = uniqueSiblingName(
+          [...siblingNames].map(
+            (name) => ({ name, parentId: targetId, isTrashed: false }) as NasNode
+          ),
+          targetId,
+          node.name,
+          node.id
+        );
+      }
       await updateDoc(doc(db, 'workspaces', workspaceId, 'nodes', node.id), {
         parentId: targetId,
+        name: finalName,
         updatedBy: user.uid,
         updatedByName: safeDisplayName(user),
         updatedAt: serverTimestamp(),
       });
+      siblingNames.add(finalName.normalize('NFC').toLowerCase());
       moved += 1;
     } catch (error) {
       failed += 1;
@@ -835,41 +1152,20 @@ function pickTopLevelTrashNodes(nodes: NasNode[], targetIds: Set<string>): NasNo
   return nodes.filter((node) => !isUnderAnother(node));
 }
 
-export async function permanentlyDeleteNode(
+/** 노드 하나(본문+문서)를 영구 삭제합니다. 자손 처리는 호출 쪽에서 순서를 정합니다. */
+async function deleteSingleNodePermanently(
   workspaceId: string,
   node: NasNode,
   githubConfig: GitHubStorageConfig | null,
   user: User,
-  options?: { allNodes?: NasNode[]; skipActivityLog?: boolean }
+  skipActivityLog: boolean
 ): Promise<void> {
-  // 폴더를 영구 삭제할 때는 안에 남아 있는 파일·하위 폴더도 함께 지웁니다.
-  // (그러지 않으면 보이지 않는 자식 문서가 남아 용량도 정리되지 않습니다)
-  if (node.type === 'folder' && options?.allNodes) {
-    const descendants = collectDescendants(node.id, options.allNodes);
-    const failures: string[] = [];
-    for (const child of descendants) {
-      try {
-        await permanentlyDeleteNode(workspaceId, child, githubConfig, user, {
-          skipActivityLog: true,
-        });
-      } catch (err) {
-        failures.push(err instanceof Error ? err.message : String(err));
-      }
-    }
-    if (failures.length > 0) {
-      throw new Error(
-        `폴더 안 항목 ${failures.length}개를 지우지 못해 폴더를 그대로 두었습니다. (${failures[0]})`
-      );
-    }
-  }
-
   const path = `workspaces/${workspaceId}/nodes/${node.id}`;
   try {
     if (node.type === 'file' && isOneDriveNode(node)) {
       // 현재 저장 엔진이 바뀌었어도 기본 Worker가 OneDrive 항목을 삭제합니다.
       await deleteFileFromOneDrive(githubConfig, node.githubPath);
     } else if (node.type === 'file' && node.storageProvider === 'github' && (node.githubPath || '').startsWith('r2://')) {
-      // R2 호환: OneDrive/GitHub로 전환한 뒤에도 DEFAULT_R2_WORKER_URL로 기존 r2:// 객체를 삭제합니다.
       await deleteFileFromR2(isR2StorageConfig(githubConfig) ? githubConfig : null, node.githubPath);
     } else if (node.type === 'file' && node.storageProvider === 'github' && githubConfig && node.githubPath && node.githubSha) {
       await deleteFileFromGitHub(githubConfig, node.githubPath, node.githubSha);
@@ -889,7 +1185,7 @@ export async function permanentlyDeleteNode(
       }).catch(() => {});
     }
 
-    if (!options?.skipActivityLog) {
+    if (!skipActivityLog) {
       await logWorkspaceActivity(
         workspaceId,
         user,
@@ -901,6 +1197,73 @@ export async function permanentlyDeleteNode(
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
+}
+
+export async function permanentlyDeleteNode(
+  workspaceId: string,
+  node: NasNode,
+  githubConfig: GitHubStorageConfig | null,
+  user: User,
+  options?: { allNodes?: NasNode[]; skipActivityLog?: boolean }
+): Promise<void> {
+  // 폴더 영구 삭제: 삭제 시점의 전체 목록으로 자손을 다시 수집하고,
+  // 파일 → 하위 폴더 → 폴더 순(깊은 곳부터)으로 지워 부분 실패 시 부모 없는 고아를 막습니다.
+  if (node.type === 'folder') {
+    let freshNodes: NasNode[] = options?.allNodes ?? [];
+    try {
+      freshNodes = await fetchAllNodes(workspaceId);
+    } catch {
+      // 최신 목록을 못 읽으면 전달받은 목록으로 진행합니다.
+    }
+    const descendants = collectDescendants(node.id, freshNodes);
+    const byId = new Map(freshNodes.map((n) => [n.id, n]));
+    const depthOf = (n: NasNode): number => {
+      let depth = 0;
+      let cursor: NasNode | undefined = n;
+      const seen = new Set<string>();
+      while (cursor && cursor.parentId && cursor.parentId !== 'root' && !seen.has(cursor.id)) {
+        seen.add(cursor.id);
+        depth += 1;
+        cursor = byId.get(cursor.parentId);
+      }
+      return depth;
+    };
+    const ordered = [...descendants].sort((a, b) => {
+      const byDepth = depthOf(b) - depthOf(a);
+      if (byDepth !== 0) return byDepth;
+      if (a.type !== b.type) return a.type === 'file' ? -1 : 1;
+      return 0;
+    });
+
+    await deactivateShareLinksForNodes(workspaceId, [
+      node.id,
+      ...descendants.map((d) => d.id),
+    ]);
+
+    const failures: string[] = [];
+    for (const child of ordered) {
+      try {
+        await deleteSingleNodePermanently(workspaceId, child, githubConfig, user, true);
+      } catch (err) {
+        failures.push(err instanceof Error ? err.message : String(err));
+      }
+    }
+    if (failures.length > 0) {
+      throw new Error(
+        `폴더 안 항목 ${failures.length}개를 지우지 못해 폴더를 그대로 두었습니다. (${failures[0]})`
+      );
+    }
+  } else {
+    await deactivateShareLinksForNodes(workspaceId, [node.id]);
+  }
+
+  await deleteSingleNodePermanently(
+    workspaceId,
+    node,
+    githubConfig,
+    user,
+    Boolean(options?.skipActivityLog)
+  );
 }
 
 export interface TrashCleanupResult {
@@ -950,7 +1313,29 @@ export async function purgeExpiredTrash(
 
   const expiredIds = new Set(expired.map((node) => node.id));
   const roots = pickTopLevelTrashNodes(expired, expiredIds);
-  const result = await deleteTrashRoots(workspaceId, roots, nodes, githubConfig, user);
+
+  // 삭제 직전에 각 항목을 다시 읽어, 그 사이 복원됐거나 만료가 아니게 된 항목은 건너뜁니다.
+  // (기기 시계가 앞선 경우의 오삭제와 동시 복원 경합을 줄입니다)
+  const confirmedRoots: NasNode[] = [];
+  for (const root of roots) {
+    try {
+      const snap = await getDoc(doc(db, 'workspaces', workspaceId, 'nodes', root.id));
+      if (!snap.exists()) continue;
+      const fresh = snap.data() as NasNode;
+      if (fresh.isTrashed && isTrashExpired(fresh, now)) confirmedRoots.push(fresh);
+    } catch (err) {
+      console.warn('휴지통 자동 삭제 재확인 실패:', root.id, err);
+    }
+  }
+  if (confirmedRoots.length === 0) return { deleted: 0, failed: 0 };
+
+  let freshNodes = nodes;
+  try {
+    freshNodes = await fetchAllNodes(workspaceId);
+  } catch {
+    // 최신 목록을 못 읽으면 전달받은 목록으로 진행합니다.
+  }
+  const result = await deleteTrashRoots(workspaceId, confirmedRoots, freshNodes, githubConfig, user);
 
   if (result.deleted > 0) {
     await logWorkspaceActivity(
@@ -1337,6 +1722,7 @@ export async function createInviteCode(
     role,
     createdBy: user.uid,
     active: true,
+    expiresAt: Timestamp.fromMillis(Date.now() + 7 * 24 * 60 * 60 * 1000),
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
@@ -1490,10 +1876,11 @@ export async function createShareLink(
       createdBy: user.uid,
       createdByName: safeDisplayName(user),
       active: true,
+      expiresAt: Timestamp.fromMillis(Date.now() + 30 * 24 * 60 * 60 * 1000),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
-    await logWorkspaceActivity(workspaceId, user, 'share', node.name, '공유 링크 생성');
+    await logWorkspaceActivity(workspaceId, user, 'share', node.name, '공유 링크 생성 (30일 후 만료)');
     return shareId;
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);

@@ -87,7 +87,7 @@ interface FileExplorerProps {
   onEmptyTrash: () => Promise<void>;  /** 새 폴더를 만들고 생성된 폴더 ID를 반환합니다. parentId를 주면 그 폴더 아래에 만듭니다. */
   onCreateFolder: (
     name: string,
-    options?: { parentId?: string; silent?: boolean }
+    options?: { parentId?: string; silent?: boolean; getOrCreate?: boolean }
   ) => Promise<string | void>;
   onAddExternalLink: (name: string, url: string, description: string) => Promise<void>;
   onToggleStar: (node: NasNode) => void;
@@ -1669,6 +1669,7 @@ export function FileExplorer({
         const createdDailyId = await onCreateFolder(DAILY_WORK_FOLDER_DEFAULT, {
           parentId: 'root',
           silent: true,
+          getOrCreate: true,
         });
         if (!createdDailyId) {
           throw new Error('일일작업 폴더를 만든 뒤 폴더 ID를 확인하지 못했습니다.');
@@ -1685,6 +1686,7 @@ export function FileExplorer({
         const createdMonthId = await onCreateFolder(monthFolderName, {
           parentId: dailyFolderId,
           silent: true,
+          getOrCreate: true,
         });
         if (!createdMonthId) {
           throw new Error('월 폴더를 만든 뒤 폴더 ID를 확인하지 못했습니다.');
@@ -1696,6 +1698,7 @@ export function FileExplorer({
       const createdFolderId = await onCreateFolder(workFolderTitle, {
         parentId: monthFolderId,
         silent: true,
+        getOrCreate: true,
       });
       if (!createdFolderId) {
         throw new Error('작업 폴더를 만든 뒤 폴더 ID를 확인하지 못했습니다.');
@@ -3594,7 +3597,18 @@ export function FileExplorer({
                 >
                   <option value="root">전체 파일 (최상위)</option>
                   {allFolders
-                    .filter((f) => f.id !== editNode.id)
+                    .filter((f) => {
+                      if (f.id === editNode.id) return false;
+                      // 폴더를 자기 하위 폴더 아래로 옮기는 순환 이동을 선택지에서 제외합니다.
+                      let cursor: NasNode | undefined = f;
+                      const seen = new Set<string>();
+                      while (cursor && cursor.parentId && cursor.parentId !== 'root' && !seen.has(cursor.id)) {
+                        if (cursor.parentId === editNode.id) return false;
+                        seen.add(cursor.id);
+                        cursor = nodes.find((n) => n.id === cursor?.parentId);
+                      }
+                      return true;
+                    })
                     .map((f) => (
                       <option key={f.id} value={f.id}>
                         {f.name}

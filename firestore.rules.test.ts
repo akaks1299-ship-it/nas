@@ -1,6 +1,8 @@
 /**
  * Phase 0 Security Test Specification for TeamVault NAS Firestore Rules.
- * Covers all 12 Dirty Dozen adversarial payloads against firestore.rules.
+ * Covers the original 12 Dirty Dozen adversarial payloads plus expiry,
+ * trash timestamp, external URL, and workspace counter regression cases.
+ * This file is a specification only; it does not execute an emulator.
  */
 
 export interface DirtyDozenTestCase {
@@ -15,7 +17,7 @@ export interface DirtyDozenTestCase {
     workspaceRole?: 'owner' | 'admin' | 'editor' | 'viewer' | 'none';
   };
   payload?: Record<string, unknown>;
-  expected: 'PERMISSION_DENIED';
+  expected: 'PERMISSION_DENIED' | 'ALLOWED';
 }
 
 export const DIRTY_DOZEN_CASES: DirtyDozenTestCase[] = [
@@ -157,5 +159,194 @@ export const DIRTY_DOZEN_CASES: DirtyDozenTestCase[] = [
     path: '/users',
     actor: { uid: 'user_editor', email: 'editor@corp.com', email_verified: true, workspaceRole: 'editor' },
     expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 13,
+    name: 'Expired Invite Code Join',
+    operation: 'create',
+    path: '/workspaces/ws_1/members/user_new',
+    actor: { uid: 'user_new', email: 'new@corp.com', email_verified: true, workspaceRole: 'none' },
+    payload: {
+      uid: 'user_new',
+      workspaceId: 'ws_1',
+      role: 'editor',
+      inviteCodeUsed: 'EXPIRED_INVITE',
+      // Fixture: workspaceInvites/EXPIRED_INVITE.active=true, expiresAt <= request.time.
+    },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 14,
+    name: 'Legacy Invite Without Expiry Join',
+    operation: 'create',
+    path: '/workspaces/ws_1/members/user_new',
+    actor: { uid: 'user_new', email: 'new@corp.com', email_verified: true, workspaceRole: 'none' },
+    payload: {
+      uid: 'user_new',
+      workspaceId: 'ws_1',
+      role: 'editor',
+      inviteCodeUsed: 'LEGACY_INVITE',
+      // Fixture: active invite document has no expiresAt field. It must be reissued.
+    },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 15,
+    name: 'Invite Creation Without Future Expiry',
+    operation: 'create',
+    path: '/workspaceInvites/NEW_INVITE',
+    actor: { uid: 'user_admin', email: 'admin@corp.com', email_verified: true, workspaceRole: 'admin' },
+    payload: {
+      code: 'NEW_INVITE',
+      workspaceId: 'ws_1',
+      role: 'editor',
+      active: true,
+      expiresAt: '2020-01-01T00:00:00.000Z',
+    },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 16,
+    name: 'Expired Share Link Read by Non-Member',
+    operation: 'get',
+    path: '/workspaces/ws_1/shares/shr_expired',
+    actor: { uid: 'user_outsider', email: 'outsider@corp.com', email_verified: true, workspaceRole: 'none' },
+    payload: {
+      // Fixture: active=true, expiresAt <= request.time.
+    },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 17,
+    name: 'Legacy Share Link Without Expiry Read by Non-Member',
+    operation: 'get',
+    path: '/workspaces/ws_1/shares/shr_legacy',
+    actor: { uid: 'user_outsider', email: 'outsider@corp.com', email_verified: true, workspaceRole: 'none' },
+    payload: {
+      // Fixture: active=true and no expiresAt field (backward-compatible legacy link).
+    },
+    expected: 'ALLOWED',
+  },
+  {
+    id: 18,
+    name: 'Share Link Creation With Past Expiry',
+    operation: 'create',
+    path: '/workspaces/ws_1/shares/shr_past',
+    actor: { uid: 'user_editor', email: 'editor@corp.com', email_verified: true, workspaceRole: 'editor' },
+    payload: {
+      id: 'shr_past',
+      workspaceId: 'ws_1',
+      nodeId: 'node_1',
+      active: true,
+      expiresAt: '2020-01-01T00:00:00.000Z',
+    },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 19,
+    name: 'Expired Share Link Reactivation Without Extension',
+    operation: 'update',
+    path: '/workspaces/ws_1/shares/shr_expired',
+    actor: { uid: 'user_editor', email: 'editor@corp.com', email_verified: true, workspaceRole: 'editor' },
+    payload: {
+      active: true,
+      // Fixture: existing expiresAt is in the past and is not changed.
+    },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 20,
+    name: 'External Link Node With HTTP URL',
+    operation: 'create',
+    path: '/workspaces/ws_1/nodes/node_http',
+    actor: { uid: 'user_editor', email: 'editor@corp.com', email_verified: true, workspaceRole: 'editor' },
+    payload: {
+      id: 'node_http',
+      workspaceId: 'ws_1',
+      storageProvider: 'external_link',
+      externalUrl: 'http://example.com/file.pdf',
+      createdBy: 'user_editor',
+    },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 21,
+    name: 'Share Link With JavaScript URL',
+    operation: 'create',
+    path: '/workspaces/ws_1/shares/shr_js',
+    actor: { uid: 'user_editor', email: 'editor@corp.com', email_verified: true, workspaceRole: 'editor' },
+    payload: {
+      id: 'shr_js',
+      workspaceId: 'ws_1',
+      nodeId: 'node_1',
+      storageProvider: 'external_link',
+      externalUrl: 'javascript:alert(1)',
+      active: true,
+      expiresAt: '2999-01-01T00:00:00.000Z',
+    },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 22,
+    name: 'Trash Node With Forged TrashedAt',
+    operation: 'update',
+    path: '/workspaces/ws_1/nodes/node_1',
+    actor: { uid: 'user_editor', email: 'editor@corp.com', email_verified: true, workspaceRole: 'editor' },
+    payload: {
+      isTrashed: true,
+      trashedAt: '2020-01-01T00:00:00.000Z',
+    },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 23,
+    name: 'Restore Node While Keeping TrashedAt',
+    operation: 'update',
+    path: '/workspaces/ws_1/nodes/node_1',
+    actor: { uid: 'user_editor', email: 'editor@corp.com', email_verified: true, workspaceRole: 'editor' },
+    payload: {
+      isTrashed: false,
+      trashedAt: '2026-01-01T00:00:00.000Z',
+    },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 24,
+    name: 'Editor Workspace Counter Jump',
+    operation: 'update',
+    path: '/workspaces/ws_1',
+    actor: { uid: 'user_editor', email: 'editor@corp.com', email_verified: true, workspaceRole: 'editor' },
+    payload: {
+      // Fixture: existing totalFiles=10, totalBytes=1000.
+      totalFiles: 110,
+      totalBytes: 1000,
+    },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 25,
+    name: 'Editor Workspace Counter Direction Mismatch',
+    operation: 'update',
+    path: '/workspaces/ws_1',
+    actor: { uid: 'user_editor', email: 'editor@corp.com', email_verified: true, workspaceRole: 'editor' },
+    payload: {
+      // Fixture: existing totalFiles=10, totalBytes=1000.
+      totalFiles: 11,
+      totalBytes: 0,
+    },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 26,
+    name: 'Editor Workspace Counter Single File Increment',
+    operation: 'update',
+    path: '/workspaces/ws_1',
+    actor: { uid: 'user_editor', email: 'editor@corp.com', email_verified: true, workspaceRole: 'editor' },
+    payload: {
+      // Fixture: existing totalFiles=10, totalBytes=1000.
+      totalFiles: 11,
+      totalBytes: 2000,
+    },
+    expected: 'ALLOWED',
   },
 ];

@@ -80,6 +80,8 @@ export interface WorkspaceInvite {
   role: 'admin' | 'editor' | 'viewer';
   createdBy: string;
   active: boolean;
+  /** 초대 코드 만료 시각 (발급 후 7일). 옛 코드에는 없을 수 있습니다. */
+  expiresAt?: Timestamp | null;
   createdAt: Timestamp;
   updatedAt: Timestamp;
 }
@@ -164,6 +166,8 @@ export interface ShareLink {
   createdBy: string;
   createdByName: string;
   active: boolean;
+  /** 공유 링크 만료 시각 (생성 후 30일). 옛 링크에는 없을 수 있습니다. */
+  expiresAt?: Timestamp | null;
   createdAt: Timestamp;
   updatedAt: Timestamp;
 }
