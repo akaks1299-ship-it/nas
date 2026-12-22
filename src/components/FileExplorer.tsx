@@ -2440,7 +2440,7 @@ export function FileExplorer({
                     </button>
                   </th>
                   <th className="py-2.5 px-3 hidden sm:table-cell w-24">저장 위치</th>
-                  <th className="py-2.5 px-3 hidden md:table-cell w-28">올린 사람</th>
+                  <th className="py-2.5 px-3 hidden md:table-cell w-28">호칭</th>
                   <th className="py-2.5 px-2 sm:px-3 text-right w-[4.5rem] sm:w-24 hidden sm:table-cell">
                     <button
                       type="button"

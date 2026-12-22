@@ -436,7 +436,7 @@ export function FileInspectorDrawer({
           <h3 className="font-semibold text-slate-700 mb-2.5">상세 정보</h3>
           <dl className="space-y-2">
             <div className="flex justify-between gap-4">
-              <dt className="text-slate-500">올린 사람</dt>
+              <dt className="text-slate-500">호칭</dt>
               <dd className="text-slate-900 font-medium text-right">{node.createdByName}</dd>
             </div>
             <div className="flex justify-between gap-4">
