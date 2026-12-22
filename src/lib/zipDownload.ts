@@ -48,7 +48,7 @@ export interface ZipDownloadOptions {
 }
 
 /** 브라우저 메모리에 ZIP 전체를 올리는 구조라 한 번에 담을 수 있는 원본 용량 상한 */
-export const ZIP_MAX_TOTAL_BYTES = 500 * 1024 * 1024;
+export const ZIP_MAX_TOTAL_BYTES = 2 * 1024 * 1024 * 1024;
 
 export interface ZipDownloadResult {
   fileName: string;
@@ -235,9 +235,9 @@ export async function downloadNodesAsZip(options: ZipDownloadOptions): Promise<Z
   }, 0);
   if (estimatedTotalBytes > ZIP_MAX_TOTAL_BYTES) {
     const estimatedMb = Math.ceil(estimatedTotalBytes / (1024 * 1024));
-    const limitMb = Math.floor(ZIP_MAX_TOTAL_BYTES / (1024 * 1024));
+    const limitGb = Math.floor(ZIP_MAX_TOTAL_BYTES / (1024 * 1024 * 1024));
     throw new Error(
-      `ZIP으로 담을 파일이 너무 큽니다 (약 ${estimatedMb}MB, 한 번에 최대 ${limitMb}MB). ` +
+      `ZIP으로 담을 파일이 너무 큽니다 (약 ${estimatedMb}MB, 한 번에 최대 ${limitGb}GB). ` +
         '폴더를 나눠서 받거나 파일을 하나씩 내려받아 주세요.'
     );
   }
