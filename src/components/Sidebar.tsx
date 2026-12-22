@@ -18,7 +18,6 @@ import { useState } from 'react';
 import type { NavSection, StorageEngine, UserMembershipRef, Workspace, WorkspaceRole } from '../types/nas';
 import type { OneDriveQuota } from '../lib/onedriveStorage';
 import { formatBytes, getRoleLabel } from '../lib/validation';
-import { APP_VERSION } from '../lib/version';
 import { InstallAppButton } from './InstallAppButton';
 
 interface SidebarProps {
@@ -370,14 +369,6 @@ export function Sidebar({
             <LogOut className="w-4 h-4" />
           </button>
         </div>
-      </div>
-
-      {/* App Version — 사이드바 맨 아래 은은한 한 줄 */}
-      <div
-        className="px-4 py-1.5 border-t border-slate-200 bg-white text-[11px] text-slate-400 text-right select-none shrink-0"
-        aria-label={`앱 버전 ${APP_VERSION}`}
-      >
-        버전 {APP_VERSION}
       </div>
     </aside>
   );

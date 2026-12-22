@@ -40,6 +40,7 @@ import { isImageThumbnailNode } from '../lib/thumbnailLoader';
 import { isVideoFile } from '../lib/videoPreview';
 import { buildFolderStats, folderSizeShort, folderSizeText, folderSizeTitle } from '../lib/folderSize';
 import { trashDaysLeftBadge, trashDaysLeftText } from '../lib/trashRetention';
+import { APP_VERSION } from '../lib/version';
 import {
   DAILY_WORK_FOLDER_DEFAULT,
   buildWorkFolderTitle,
@@ -150,12 +151,18 @@ type TouchDragGesture = {
   cancelHandler: ((ev: TouchEvent) => void) | null;
 };
 
-/** 터치 기기(안드로이드·iOS·터치 노트북)인지 감지 — 터치에서는 HTML5 draggable을 끕니다. */
+/** 순수 터치 기기(폰·태블릿)인지 감지 — 터치에서는 HTML5 draggable을 끕니다.
+ *  터치 노트북처럼 마우스·트랙패드(pointer: fine)를 함께 쓰는 기기는 마우스 드래그를
+ *  처음부터 허용합니다. (maxTouchPoints > 0 만으로 터치 UI로 잡으면 첫 마우스 드래그가 막힘)
+ *  화면을 손가락으로 만지는 순간에는 touch 이벤트 핸들러가 touchUi를 다시 켭니다. */
 const detectTouchInput = (): boolean => {
   if (typeof window === 'undefined') return false;
   try {
-    if (typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches) {
-      return true;
+    if (typeof window.matchMedia === 'function') {
+      const coarsePrimary = window.matchMedia('(pointer: coarse)').matches;
+      const anyFinePointer = window.matchMedia('(any-pointer: fine)').matches;
+      if (anyFinePointer) return false; // 마우스·트랙패드가 있으면 데스크톱 드래그 허용
+      return coarsePrimary;
     }
   } catch {
     /* ignore */
@@ -285,6 +292,22 @@ export function FileExplorer({
   const touchGestureRef = useRef<TouchDragGesture | null>(null);
   // 터치 입력에서는 HTML5 draggable을 끕니다(안드로이드 Chrome 기본 드래그·진동·pointercancel 차단).
   const [touchUi, setTouchUi] = useState<boolean>(() => detectTouchInput());
+
+  // 터치 노트북처럼 둘 다 되는 기기에서 마우스가 움직이거나 눌리는 순간 터치 UI를 끄고
+  // 행·카드의 HTML5 드래그를 바로 켭니다. (첫 드래그부터 동작하도록 pointermove도 감시)
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const enableMouseUi = (ev: PointerEvent) => {
+      if (ev.pointerType !== 'mouse') return;
+      setTouchUi((prev) => (prev ? false : prev));
+    };
+    window.addEventListener('pointerdown', enableMouseUi, true);
+    window.addEventListener('pointermove', enableMouseUi, true);
+    return () => {
+      window.removeEventListener('pointerdown', enableMouseUi, true);
+      window.removeEventListener('pointermove', enableMouseUi, true);
+    };
+  }, []);
   // Shift+클릭 범위 선택 기준이 되는 마지막으로 클릭·체크한 항목
   const lastAnchorIdRef = useRef<string | null>(null);
 
@@ -751,6 +774,26 @@ export function FileExplorer({
     } catch {
       /* ignore */
     }
+  };
+
+  /** 행·카드 안의 조작 요소(버튼·입력칸·링크·핸들)에서 시작한 드래그인지 — 이때는 이동 드래그로 보지 않습니다. */
+  const isInteractiveDragTarget = (target: EventTarget | null): boolean => {
+    if (!(target instanceof Element)) return false;
+    return Boolean(
+      target.closest(
+        'button, a, input, textarea, select, label, [role="button"], [contenteditable="true"], [data-drag-handle]'
+      )
+    );
+  };
+
+  /** 행·카드 본문 드래그: 조작 버튼·입력칸에서 시작하면 드래그를 취소하고, 본문이면 이동 드래그를 시작합니다. */
+  const handleBodyDragStart = (e: React.DragEvent, node: NasNode) => {
+    if (isInteractiveDragTarget(e.target)) {
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
+    handleNodeDragStart(e, node);
   };
 
   const handleNodeDragEnd = () => {
@@ -1872,6 +1915,15 @@ export function FileExplorer({
               </button>
             </React.Fragment>
           ))}
+          {/* 앱 버전: 화면 맨 위 제목(전체 파일·최근 파일 등) 옆에 바로 보이도록 둡니다. */}
+          <span
+            data-app-version=""
+            aria-label={`앱 버전 ${APP_VERSION}`}
+            title={`앱 버전 ${APP_VERSION}`}
+            className="ml-0.5 shrink-0 inline-flex items-center rounded-full border border-slate-200 bg-slate-50 px-1.5 py-px font-mono text-[10px] font-semibold leading-none text-slate-500 select-none"
+          >
+            {APP_VERSION}
+          </span>
         </div>
 
         {mode !== 'trash' && canEdit && (
@@ -2335,6 +2387,13 @@ export function FileExplorer({
                       <tr
                         key={node.id}
                         data-node-id={node.id}
+                        draggable={mode === 'drive' && canEdit && !touchUi}
+                        onDragStart={
+                          mode === 'drive' && canEdit
+                            ? (e) => handleBodyDragStart(e, node)
+                            : undefined
+                        }
+                        onDragEnd={mode === 'drive' && canEdit ? handleNodeDragEnd : undefined}
                         {...(mode === 'drive' && node.type === 'folder'
                           ? { 'data-drop-target-key': node.id, 'data-drop-folder-id': node.id }
                           : {})}
@@ -2387,7 +2446,10 @@ export function FileExplorer({
                                 type="button"
                                 data-drag-handle={node.id}
                                 draggable={!touchUi}
-                                onDragStart={(e) => handleNodeDragStart(e, node)}
+                                onDragStart={(e) => {
+                                  e.stopPropagation(); // 부모 행의 본문 드래그 핸들러와 중복 실행 방지
+                                  handleNodeDragStart(e, node);
+                                }}
                                 onDragEnd={handleNodeDragEnd}
                                 aria-label={`${node.name} 끌어서 이동`}
                                 title="잡아서 폴더로 끌어 이동"
@@ -2633,6 +2695,13 @@ export function FileExplorer({
                 <div
                   key={node.id}
                   data-node-id={node.id}
+                  draggable={mode === 'drive' && canEdit && !touchUi}
+                  onDragStart={
+                    mode === 'drive' && canEdit
+                      ? (e) => handleBodyDragStart(e, node)
+                      : undefined
+                  }
+                  onDragEnd={mode === 'drive' && canEdit ? handleNodeDragEnd : undefined}
                   {...(mode === 'drive' && node.type === 'folder'
                     ? { 'data-drop-target-key': node.id, 'data-drop-folder-id': node.id }
                     : {})}
@@ -2682,7 +2751,10 @@ export function FileExplorer({
                         type="button"
                         data-drag-handle={node.id}
                         draggable={!touchUi}
-                        onDragStart={(e) => handleNodeDragStart(e, node)}
+                        onDragStart={(e) => {
+                          e.stopPropagation(); // 부모 카드의 본문 드래그 핸들러와 중복 실행 방지
+                          handleNodeDragStart(e, node);
+                        }}
                         onDragEnd={handleNodeDragEnd}
                         aria-label={`${node.name} 끌어서 이동`}
                         title="잡아서 폴더로 끌어 이동"
