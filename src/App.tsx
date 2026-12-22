@@ -1586,7 +1586,8 @@ function NasWorkspaceApp() {
         />
       )}
 
-      {/* 업로드 전용 진행 화면 (업로드가 시작되면 전체 화면으로 표시) */}
+      {/* 업로드/다운로드 진행 바 (상단 고정, 비차단 — 진행 중에도 화면 조작 가능) */}
+      <div className="fixed top-0 inset-x-0 z-[70] flex flex-col gap-2 pointer-events-none px-2 pt-2 sm:px-4 sm:pt-3">
       {uploadTasks.length > 0 && (
         <UploadProgressOverlay
           tasks={uploadTasks}
@@ -1603,6 +1604,15 @@ function NasWorkspaceApp() {
         />
       )}
 
+      {downloadJob && (
+        <DownloadProgressOverlay
+          job={downloadJob}
+          onClose={() => setDownloadJob(null)}
+          onCancel={handleCancelDownload}
+        />
+      )}
+      </div>
+
       {/* 파일 2개 이상 선택 시 다운로드 방식 선택 창 (하나씩 바로 받기 / ZIP으로 묶어 받기) */}
       {multiDownloadChoice && (
         <MultiDownloadChoiceModal
@@ -1618,15 +1628,6 @@ function NasWorkspaceApp() {
             void runZipDownload(targets, `경남회관-NAS-선택파일-${todayStamp()}.zip`);
           }}
           onClose={() => setMultiDownloadChoice(null)}
-        />
-      )}
-
-      {/* 다운로드 진행 화면 (단일 파일 · 여러 파일 순차 · 폴더/선택 항목 ZIP) */}
-      {downloadJob && (
-        <DownloadProgressOverlay
-          job={downloadJob}
-          onClose={() => setDownloadJob(null)}
-          onCancel={handleCancelDownload}
         />
       )}
 

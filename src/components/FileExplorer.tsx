@@ -2420,7 +2420,7 @@ export function FileExplorer({
           </div>
           </div>
         ) : viewMode === 'list' ? (
-          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+          <div className="@container bg-white border border-slate-200 rounded-xl overflow-hidden">
             {/* 뒤로 가기 줄은 표 밖에 둡니다. (tbody 첫 행이 colSpan=6 이면 table-fixed가
                 숨긴 열까지 6칸으로 나눠 모바일에서 이름 칸이 50px대로 찌그러들었습니다.) */}
             {isInSubfolder && (
@@ -2448,7 +2448,7 @@ export function FileExplorer({
             <table className="w-full table-fixed text-left border-collapse">
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-medium text-slate-500">
-                  <th className="py-2.5 pl-4 pr-2 min-w-0">
+                  <th className="py-2.5 pl-4 pr-2 min-w-0 overflow-hidden whitespace-nowrap">
                     <button
                       type="button"
                       onClick={() => toggleSort('name')}
@@ -2458,9 +2458,9 @@ export function FileExplorer({
                       <ArrowUpDown className="w-3 h-3" />
                     </button>
                   </th>
-                  <th className="py-2.5 px-3 hidden xl:table-cell w-20">저장 위치</th>
-                  <th className="py-2.5 px-3 hidden lg:table-cell w-24">호칭</th>
-                  <th className="py-2.5 px-2 sm:px-3 text-right w-[4.5rem] sm:w-20 hidden sm:table-cell">
+                  <th className="py-2.5 px-3 hidden @min-[980px]:table-cell w-20 whitespace-nowrap">저장 위치</th>
+                  <th className="py-2.5 px-3 hidden @min-[760px]:table-cell w-24 whitespace-nowrap">호칭</th>
+                  <th className="py-2.5 px-3 text-right w-20 hidden @min-[520px]:table-cell whitespace-nowrap">
                     <button
                       type="button"
                       onClick={() => toggleSort('size')}
@@ -2470,7 +2470,7 @@ export function FileExplorer({
                       <ArrowUpDown className="w-3 h-3" />
                     </button>
                   </th>
-                  <th className="py-2.5 px-3 text-right hidden xl:table-cell w-28">
+                  <th className="py-2.5 px-3 text-right hidden @min-[980px]:table-cell w-28 whitespace-nowrap">
                     <button
                       type="button"
                       onClick={() => toggleSort('updatedAt')}
@@ -2482,7 +2482,7 @@ export function FileExplorer({
                   </th>
                   <th
                     className={`py-2.5 pl-1 pr-2 sm:pr-3 text-right ${
-                      mode === 'trash' ? 'w-[5.25rem] sm:w-40' : 'w-[9.75rem] sm:w-40'
+                      mode === 'trash' ? 'w-[5.25rem] sm:w-36' : 'w-[9.75rem] sm:w-36'
                     }`}
                   >
                     작업
@@ -2612,7 +2612,7 @@ export function FileExplorer({
                                 {node.name}
                               </p>
                               <p
-                                className="sm:hidden text-[11px] font-mono tabular-nums text-slate-500 truncate"
+                                className="@min-[520px]:hidden text-[11px] font-mono tabular-nums text-slate-500 truncate"
                                 title={`${node.type === 'folder' ? folderSizeTitle(stats) : sizeLabel}${
                                   shortDate ? ` · ${shortDate}` : ''
                                 }`}
@@ -2636,13 +2636,13 @@ export function FileExplorer({
                             </div>
                           </div>
                         </td>
-                        <td className="py-2.5 px-3 text-xs text-slate-500 hidden xl:table-cell whitespace-nowrap overflow-hidden text-ellipsis">
+                        <td className="py-2.5 px-3 text-xs text-slate-500 hidden @min-[980px]:table-cell whitespace-nowrap overflow-hidden text-ellipsis">
                           {providerLabel(node)}
                         </td>
-                        <td className="py-2.5 px-3 text-xs text-slate-600 hidden lg:table-cell whitespace-nowrap overflow-hidden text-ellipsis">
+                        <td className="py-2.5 px-3 text-xs text-slate-600 hidden @min-[760px]:table-cell whitespace-nowrap overflow-hidden text-ellipsis">
                           {displayNameWithNickname(nicknameByUid, node.createdBy, node.createdByName)}
                         </td>
-                        <td className="py-2.5 px-2 sm:px-3 text-[11px] sm:text-xs font-mono tabular-nums text-slate-600 text-right whitespace-nowrap hidden sm:table-cell">
+                        <td className="py-2.5 px-3 text-xs font-mono tabular-nums text-slate-600 text-right whitespace-nowrap hidden @min-[520px]:table-cell">
                           {node.type === 'folder' ? (
                             <span
                               title={folderSizeTitle(folderStats.get(node.id))}
@@ -2656,7 +2656,7 @@ export function FileExplorer({
                             formatBytes(node.size)
                           )}
                         </td>
-                        <td className="py-2.5 px-3 text-xs font-mono tabular-nums text-slate-500 text-right hidden xl:table-cell whitespace-nowrap overflow-hidden">
+                        <td className="py-2.5 px-3 text-xs font-mono tabular-nums text-slate-500 text-right hidden @min-[980px]:table-cell whitespace-nowrap overflow-hidden">
                           {formatTimestamp(node.updatedAt)}
                         </td>
                         <td

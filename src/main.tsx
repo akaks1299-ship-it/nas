@@ -2,6 +2,7 @@ import {createRoot} from 'react-dom/client';
 // 설치 안내(beforeinstallprompt)는 앱이 그려지기 전에 발생할 수 있어 가장 먼저 불러온다.
 import './lib/pwaInstall';
 import App from './App.tsx';
+import { APP_VERSION } from './lib/version';
 import './index.css';
 
 createRoot(document.getElementById('root')!).render(<App />);
@@ -15,6 +16,13 @@ if ('serviceWorker' in navigator) {
 
   const showUpdateNotice = () => {
     if (!hadController || updateNoticeShown || !document.body) return;
+    // 같은 버전에서 이미 알렸으면 다시 띄우지 않는다 (새로고침·재방문 반복 표시 방지).
+    try {
+      if (localStorage.getItem('nas-update-notice-version') === APP_VERSION) return;
+      localStorage.setItem('nas-update-notice-version', APP_VERSION);
+    } catch {
+      // localStorage를 못 쓰면 아래 자동 사라짐만으로 충분하다.
+    }
     updateNoticeShown = true;
 
     const notice = document.createElement('div');
@@ -54,6 +62,8 @@ if ('serviceWorker' in navigator) {
 
     notice.append(message, reloadButton, closeButton);
     document.body.appendChild(notice);
+    // 닫기를 누르지 않아도 잠깐 뒤 자동으로 사라진다.
+    window.setTimeout(() => notice.remove(), 5000);
   };
 
   navigator.serviceWorker.addEventListener('controllerchange', showUpdateNotice);

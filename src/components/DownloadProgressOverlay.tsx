@@ -1,5 +1,5 @@
-import { useEffect } from 'react';
-import { AlertTriangle, CheckCircle2, Download, FileArchive, Loader2, XCircle } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { AlertTriangle, CheckCircle2, ChevronDown, ChevronUp, Loader2, X, XCircle } from 'lucide-react';
 import type { ZipPhase } from '../lib/zipDownload';
 
 export interface DownloadJobState {
@@ -66,10 +66,15 @@ function formatBytesShort(bytes: number): string {
 }
 
 /**
- * 단일 파일 · 여러 파일 순차 · 폴더/선택 항목 ZIP 다운로드 진행 화면(전체 오버레이).
- * 업로드 진행 화면과 같은 모양으로 맞춰, 진행 중에는 닫기 버튼 대신 「다운로드 취소」 버튼을 노출합니다.
+ * 다운로드 진행 표시 — 상단 고정 바(비차단).
+ * 진행 중에도 다른 파일을 눌러 확인하는 등 화면 조작이 가능합니다.
+ * 완료하면 잠깐 보였다가 자동으로 사라지고, 실패가 있으면 조금 더 오래 보여 줍니다.
  */
 export function DownloadProgressOverlay({ job, onClose, onCancel }: DownloadProgressOverlayProps) {
+  const [expanded, setExpanded] = useState(false);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
   const running = job.phase !== 'done' && !job.error;
   const failed = Boolean(job.error);
   const hasIssues = job.failures.length > 0;
@@ -77,14 +82,15 @@ export function DownloadProgressOverlay({ job, onClose, onCancel }: DownloadProg
   const isSingle = mode === 'single';
   const isMulti = mode === 'multi';
 
-  // 진행 중에는 Esc 키로도 닫히지 않습니다.
+  // 완료/실패 후 자동 닫힘 (실패 상세는 펼치기로 확인할 시간을 더 줍니다).
   useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !running) onClose();
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [running, onClose]);
+    if (running) return;
+    const timer = window.setTimeout(
+      () => onCloseRef.current(),
+      failed || hasIssues ? 10000 : 3500
+    );
+    return () => window.clearTimeout(timer);
+  }, [running, failed, hasIssues]);
 
   const loadedBytes = Math.max(0, job.loadedBytes || 0);
   const totalBytes = Math.max(0, job.totalBytes || 0);
@@ -112,7 +118,7 @@ export function DownloadProgressOverlay({ job, onClose, onCancel }: DownloadProg
   const bannerTitle = failed
     ? '다운로드하지 못했습니다'
     : running
-      ? `${phaseLabel}...`
+      ? `${phaseLabel} ${percent}%`
       : isSingle
         ? '파일 저장 완료'
         : isMulti
@@ -121,209 +127,116 @@ export function DownloadProgressOverlay({ job, onClose, onCancel }: DownloadProg
             ? 'ZIP 저장 완료 (일부 파일 제외)'
             : 'ZIP 저장 완료';
 
-  const DoneIcon = isSingle || isMulti ? Download : FileArchive;
+  const detailLine = running
+    ? job.currentName
+      ? `${isSingle ? '받는 파일' : isMulti ? '지금 받는 파일' : '지금 담는 중'} · ${job.currentName}`
+      : job.title
+    : failed
+      ? job.error
+      : `${job.title}${
+          !isSingle && !isMulti && typeof job.zipBytes === 'number' && job.zipBytes > 0
+            ? ` · ZIP ${formatBytesShort(job.zipBytes)}`
+            : totalBytes > 0
+              ? ` · ${formatBytesShort(totalBytes)}`
+              : ''
+        } · 브라우저 다운로드 목록 확인`;
+
+  const hasDetails = failed || hasIssues;
 
   return (
-    <div
-      className="fixed inset-0 z-[60] bg-slate-900/60 flex items-stretch sm:items-center justify-center sm:p-4"
-      role="dialog"
-      aria-modal="true"
-      aria-label={isSingle ? '파일 다운로드 진행 상황' : isMulti ? '여러 파일 다운로드 진행 상황' : 'ZIP 다운로드 진행 상황'}
-    >
-      <div className="w-full sm:max-w-xl h-full sm:h-auto sm:max-h-[88vh] bg-white sm:rounded-2xl shadow-2xl flex flex-col overflow-hidden">
-        {/* 상태 배너 */}
-        <div
-          className={`px-5 py-4 flex items-center gap-3 shrink-0 text-white ${
-            failed ? 'bg-red-700' : running ? 'bg-blue-600' : hasIssues ? 'bg-slate-800' : 'bg-emerald-600'
-          }`}
-        >
-          <span className="inline-flex items-center justify-center w-10 h-10 rounded-full bg-white/15 shrink-0">
-            {running ? (
-              <Loader2 className="w-5 h-5 animate-spin" />
-            ) : failed ? (
-              <AlertTriangle className="w-5 h-5" />
-            ) : hasIssues ? (
-              <AlertTriangle className="w-5 h-5" />
-            ) : (
-              <CheckCircle2 className="w-5 h-5" />
-            )}
-          </span>
-          <div className="min-w-0 flex-1">
-            <p className="text-sm sm:text-base font-bold truncate">{bannerTitle}</p>
-            <p className="text-[11px] sm:text-xs text-white/80 truncate" title={job.title}>
-              {job.title}
-            </p>
-          </div>
-        </div>
-
-        {/* 진행률 요약 */}
-        <div className="px-5 py-4 border-b border-slate-200 shrink-0">
-          <div className="flex items-end justify-between gap-3">
-            <div className="min-w-0">
-              <p className="text-[11px] sm:text-xs font-medium text-slate-500">전체 진행률</p>
-              <p className="text-2xl sm:text-3xl font-extrabold tabular-nums text-slate-900 leading-tight">
-                {percent}%
-              </p>
-            </div>
-            <div className="text-right shrink-0">
-              {isSingle ? (
-                <>
-                  <p className="text-[11px] sm:text-xs font-medium text-slate-500 tabular-nums">
-                    {totalBytes > 0
-                      ? `${formatBytesShort(loadedBytes)} / ${formatBytesShort(totalBytes)}`
-                      : loadedBytes > 0
-                        ? `${formatBytesShort(loadedBytes)} 다운로드됨`
-                        : '크기 확인 중'}
-                  </p>
-                  <p className="text-[11px] sm:text-xs text-slate-500 mt-1">
-                    {running ? phaseLabel : failed ? '중단됨' : '브라우저 다운로드 목록 확인'}
-                  </p>
-                </>
-              ) : (
-                <>
-                  <p className="text-[11px] sm:text-xs font-medium text-slate-500 tabular-nums">
-                    {job.fetchedFiles} / {job.totalFiles}개
-                  </p>
-                  <p className="text-[11px] sm:text-xs text-slate-500 mt-1">
-                    {running ? phaseLabel : failed ? '중단됨' : '브라우저 다운로드 목록 확인'}
-                  </p>
-                </>
-              )}
-            </div>
-          </div>
-          <div className="mt-3 h-2.5 w-full rounded-full bg-slate-100 overflow-hidden">
-            <div
-              className={`h-full rounded-full transition-all duration-300 ${
-                failed ? 'bg-red-600' : running ? 'bg-blue-600' : hasIssues ? 'bg-slate-800' : 'bg-emerald-600'
-              }`}
-              style={{ width: `${percent}%` }}
-              role="progressbar"
-              aria-valuenow={percent}
-              aria-valuemin={0}
-              aria-valuemax={100}
-            />
-          </div>
-          {running && job.currentName && (
-            <div className="mt-2">
-              <p className="text-[11px] sm:text-xs text-slate-500 truncate" title={job.currentName}>
-                {isSingle ? '받는 파일' : isMulti ? '지금 받는 파일' : '지금 담는 중'} · {job.currentName}
-              </p>
-              {isMulti && totalBytes > 0 && (
-                <p className="text-[11px] sm:text-xs text-slate-400 tabular-nums mt-0.5">
-                  이 파일 {formatBytesShort(loadedBytes)} / {formatBytesShort(totalBytes)}
-                </p>
-              )}
-            </div>
-          )}
-        </div>
-
-        {/* 결과 요약 / 실패 파일 목록 */}
-        <div className="flex-1 min-h-0 overflow-y-auto px-5 py-4 text-xs text-slate-700 space-y-3">
-          {job.error && (
-            <p className="p-3 rounded-lg bg-red-50 border border-red-200 text-red-700 leading-relaxed break-words">
-              {job.error}
-            </p>
-          )}
-
-          {!running && !failed && isSingle && (
-            <div className="flex items-center gap-2.5 p-3 rounded-lg bg-slate-50 border border-slate-200">
-              <Download className="w-4 h-4 text-slate-500 shrink-0" />
-              <p className="min-w-0 flex-1">
-                <span className="font-semibold text-slate-900 break-all">{job.title}</span>
-                {' · '}
-                <span className="font-semibold text-slate-900">
-                  {formatBytesShort(totalBytes > 0 ? totalBytes : loadedBytes)}
-                </span>
-                <span className="block text-[11px] text-slate-500 mt-0.5">
-                  브라우저 다운로드 목록에서 저장된 파일을 확인해 보세요.
-                </span>
-              </p>
-            </div>
-          )}
-
-          {!running && !failed && isMulti && (
-            <div className="flex items-center gap-2.5 p-3 rounded-lg bg-slate-50 border border-slate-200">
-              <DoneIcon className="w-4 h-4 text-slate-500 shrink-0" />
-              <p className="min-w-0 flex-1">
-                <span className="font-semibold text-slate-900">
-                  {job.fileCount ?? job.totalFiles}개 파일 저장 완료
-                </span>
-                <span className="block text-[11px] text-slate-500 mt-0.5">
-                  브라우저 다운로드 목록에서 저장된 파일을 확인해 보세요.
-                </span>
-              </p>
-            </div>
-          )}
-
-          {!running && !failed && !isSingle && !isMulti && (
-            <div className="flex items-center gap-2.5 p-3 rounded-lg bg-slate-50 border border-slate-200">
-              <FileArchive className="w-4 h-4 text-slate-500 shrink-0" />
-              <p className="min-w-0 flex-1">
-                파일 <span className="font-semibold text-slate-900">{job.fileCount ?? 0}개</span>
-                {typeof job.zipBytes === 'number' && job.zipBytes > 0 ? (
-                  <>
-                    {' '}
-                    · ZIP <span className="font-semibold text-slate-900">{formatBytesShort(job.zipBytes)}</span>
-                  </>
-                ) : null}
-                <span className="block text-[11px] text-slate-500 mt-0.5">
-                  저장된 ZIP 파일을 열어 폴더 구조를 확인해 보세요.
-                </span>
-              </p>
-            </div>
-          )}
-
-          {hasIssues && (
-            <div className="p-3 rounded-lg bg-amber-50 border border-amber-200">
-              <p className="font-semibold text-amber-900 mb-1">
-                담지 못한 파일 {job.failures.length}개
-              </p>
-              <div className="max-h-32 overflow-y-auto space-y-0.5">
-                {job.failures.map((failure, idx) => (
-                  <p key={`${failure}-${idx}`} className="text-[11px] text-amber-800 break-all">
-                    {failure}
-                  </p>
-                ))}
-              </div>
-            </div>
-          )}
-        </div>
-
-        {/* 하단: 진행 중에는 취소 버튼, 완료 후 확인 */}
-        <div className="px-5 py-3 sm:py-4 border-t border-slate-200 bg-slate-50 shrink-0">
+    <div className="w-full">
+      <div
+        className="pointer-events-auto mx-auto w-full max-w-3xl rounded-xl bg-slate-900/95 text-white shadow-2xl backdrop-blur overflow-hidden"
+        role="status"
+        aria-label={isSingle ? '파일 다운로드 진행 상황' : isMulti ? '여러 파일 다운로드 진행 상황' : 'ZIP 다운로드 진행 상황'}
+      >
+        <div className="flex items-center gap-2.5 px-3.5 py-2.5">
           {running ? (
-            <div className="flex flex-col sm:flex-row sm:items-center gap-3">
-              <p className="text-[11px] sm:text-xs text-slate-500 flex items-start gap-1.5 flex-1 leading-relaxed">
-                <Download className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-                <span>
-                  {isSingle
-                    ? '다운로드 중에 취소를 누르면 받고 있던 파일 요청이 즉시 중단됩니다.'
-                    : isMulti
-                      ? '파일을 하나씩 순서대로 저장합니다. 취소를 누르면 지금 받는 파일과 남은 파일을 중단합니다.'
-                      : 'ZIP을 다 만든 뒤 자동으로 내려받기가 시작됩니다. 취소를 누르면 ZIP 만들기를 중단합니다.'}
+            <Loader2 className="w-4 h-4 shrink-0 animate-spin text-blue-300" />
+          ) : failed || hasIssues ? (
+            <AlertTriangle className="w-4 h-4 shrink-0 text-amber-300" />
+          ) : (
+            <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-300" />
+          )}
+          <div className="min-w-0 flex-1">
+            <p className="text-xs sm:text-sm font-semibold truncate">
+              {bannerTitle}
+              {!isSingle && (
+                <span className="ml-2 font-normal text-slate-400 tabular-nums">
+                  {job.fetchedFiles}/{job.totalFiles}개
                 </span>
+              )}
+              {isSingle && totalBytes > 0 && (
+                <span className="ml-2 font-normal text-slate-400 tabular-nums">
+                  {formatBytesShort(loadedBytes)} / {formatBytesShort(totalBytes)}
+                </span>
+              )}
+            </p>
+            {detailLine && (
+              <p className="text-[11px] text-slate-400 truncate" title={detailLine}>
+                {detailLine}
               </p>
-              <button
-                type="button"
-                onClick={onCancel}
-                disabled={!onCancel}
-                className="w-full sm:w-auto shrink-0 inline-flex items-center justify-center gap-1.5 px-4 py-3 text-sm font-bold text-white bg-red-600 hover:bg-red-700 active:bg-red-800 rounded-lg transition-colors disabled:opacity-50"
-              >
-                <XCircle className="w-4 h-4" />
-                다운로드 취소
-              </button>
-            </div>
+            )}
+          </div>
+          {hasDetails && (
+            <button
+              type="button"
+              onClick={() => setExpanded((prev) => !prev)}
+              aria-expanded={expanded}
+              aria-label={expanded ? '다운로드 상세 접기' : '다운로드 상세 펼치기'}
+              className="shrink-0 inline-flex p-1.5 rounded-md text-slate-300 hover:bg-white/10 hover:text-white transition-colors"
+            >
+              {expanded ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+            </button>
+          )}
+          {running ? (
+            <button
+              type="button"
+              onClick={onCancel}
+              disabled={!onCancel}
+              className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold text-white bg-red-600 hover:bg-red-500 rounded-lg transition-colors disabled:opacity-50"
+            >
+              <XCircle className="w-3.5 h-3.5" />
+              취소
+            </button>
           ) : (
             <button
               type="button"
               onClick={onClose}
-              autoFocus
-              className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2.5 text-sm font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors"
+              aria-label="다운로드 표시 닫기"
+              className="shrink-0 inline-flex p-1.5 rounded-md text-slate-300 hover:bg-white/10 hover:text-white transition-colors"
             >
-              확인 (닫기)
+              <X className="w-4 h-4" />
             </button>
           )}
         </div>
+        <div className="h-1 w-full bg-white/10">
+          <div
+            className={`h-full transition-all duration-300 ${
+              failed ? 'bg-red-400' : running ? 'bg-blue-400' : hasIssues ? 'bg-amber-400' : 'bg-emerald-400'
+            }`}
+            style={{ width: `${percent}%` }}
+            role="progressbar"
+            aria-valuenow={percent}
+            aria-valuemin={0}
+            aria-valuemax={100}
+          />
+        </div>
+        {expanded && hasDetails && (
+          <div className="max-h-48 overflow-y-auto px-3.5 py-2.5 space-y-1.5">
+            {job.error && <p className="text-xs text-red-300 leading-relaxed break-words">{job.error}</p>}
+            {hasIssues && (
+              <>
+                <p className="text-xs font-semibold text-amber-200">담지 못한 파일 {job.failures.length}개</p>
+                {job.failures.map((failure, idx) => (
+                  <p key={`${failure}-${idx}`} className="text-[11px] text-slate-300 break-all">
+                    {failure}
+                  </p>
+                ))}
+              </>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );
