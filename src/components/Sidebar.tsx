@@ -107,7 +107,7 @@ export function Sidebar({
       <div className="h-14 px-4 border-b border-slate-200 flex items-center justify-between gap-2 shrink-0">
         <button
           type="button"
-          onClick={onTitleClick}
+          onDoubleClick={onTitleClick}
           className="flex items-center gap-2 min-w-0 cursor-pointer text-left"
         >
           <img

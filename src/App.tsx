@@ -1292,7 +1292,7 @@ function NasWorkspaceApp() {
           </button>
           <button
             type="button"
-            onClick={() => setQuickMemoOpen(true)}
+            onDoubleClick={() => setQuickMemoOpen(true)}
             className="min-w-0 flex-1 flex items-center justify-center gap-1.5 text-sm font-bold text-slate-900 cursor-pointer"
           >
             <img
