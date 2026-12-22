@@ -984,11 +984,13 @@ async function authorizeWorkspace(request, workerEnv, cors, caller, minRole) {
     return { response: json({ ok: false, error: '워크스페이스 정보가 없습니다. 다시 로그인한 뒤 시도해 주세요.', code: 'workspace_required' }, 403, cors) };
   }
   const projectId = workerEnv.FIREBASE_PROJECT_ID || '';
+  // 앱은 named database를 사용한다 (firebase-applet-config.json의 firestoreDatabaseId).
+  const databaseId = workerEnv.FIRESTORE_DATABASE_ID || 'ai-studio-dc1b655c-e98f-4166-ab79-b16c40ed8095';
   const docPath = `workspaces/${encodeURIComponent(workspaceId)}/members/${encodeURIComponent(caller.uid)}`;
   let res;
   try {
     res = await fetch(
-      `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/(default)/documents/${docPath}`,
+      `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(databaseId)}/documents/${docPath}`,
       { headers: { Authorization: `Bearer ${caller.token}` } }
     );
   } catch {
