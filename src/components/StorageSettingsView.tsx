@@ -194,7 +194,7 @@ export function StorageSettingsView({
         Boolean(githubConfig)
       );
       setR2TestResult({ ok: true, message: `Cloudflare R2 연동 완료 · 버킷 ${check.bucket}` });
-      onToast('Cloudflare R2 무료 저장소가 연결되었습니다. 9GB 안전 상한이 함께 적용됩니다.');
+      onToast('Cloudflare R2 저장소가 연결되었습니다.');
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'R2 설정 저장 실패', 'error');
     } finally {
@@ -243,9 +243,7 @@ export function StorageSettingsView({
     }
     setOdTestResult({
       ok: true,
-      message: `Microsoft OneDrive 연결 확인 · ${status.ownerName || status.ownerEmail || 'Microsoft 계정'} · 실제 남은 용량 ${formatBytes(
-        status.quota?.remaining || 0
-      )} / ${formatBytes(status.quota?.total || 0)} · 저장 폴더 ${status.rootFolder || odRootFolder}`,
+      message: `Microsoft OneDrive 연결 확인 · ${status.ownerName || status.ownerEmail || 'Microsoft 계정'} · 저장 폴더 ${status.rootFolder || odRootFolder}`,
     });
   };
 
@@ -268,9 +266,9 @@ export function StorageSettingsView({
       );
       setOdTestResult({
         ok: true,
-        message: `Microsoft OneDrive 연동 완료 · 저장 폴더 ${check.rootFolder} · NAS 저장 상한 100GB`,
+        message: `Microsoft OneDrive 연동 완료 · 저장 폴더 ${check.rootFolder}`,
       });
-      onToast('Microsoft OneDrive 저장소가 연결되었습니다. NAS 저장 상한 100GB가 적용됩니다.');
+      onToast('Microsoft OneDrive 저장소가 연결되었습니다.');
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'OneDrive 설정 저장 실패', 'error');
     } finally {
@@ -414,8 +412,8 @@ export function StorageSettingsView({
       <div className="px-6 py-5 bg-white border-b border-slate-200">
         <h1 className="text-lg font-semibold text-slate-900">저장소 연동 (Microsoft OneDrive · Cloudflare R2 · GitHub · Firebase)</h1>
         <p className="text-xs text-slate-500 mt-1">
-          Firebase는 메타데이터·권한·검색을 담당하고, 실제 파일은 Microsoft OneDrive(1TB · NAS 저장 상한 100GB),
-          Cloudflare R2 무료 저장소(10GB), 무료 GitHub 비공개 리포지토리 중 연결한 곳에 저장합니다.
+          Firebase는 메타데이터·권한·검색을 담당하고, 실제 파일은 Microsoft OneDrive, Cloudflare R2,
+          GitHub 중 연결한 곳에 저장합니다.
         </p>
       </div>
 
@@ -449,7 +447,7 @@ export function StorageSettingsView({
             </p>
             <p className="text-xs text-slate-500 mt-1">
               {oneDriveActive
-                ? `저장 폴더 ${githubConfig?.repo || DEFAULT_ONEDRIVE_ROOT_FOLDER} · NAS 저장 상한 100GB`
+                ? `저장 폴더 ${githubConfig?.repo || DEFAULT_ONEDRIVE_ROOT_FOLDER} · 총 용량 100GB`
                 : r2Active
                   ? `버킷 ${githubConfig?.repo || DEFAULT_R2_BUCKET} · 파일당 최대 5GB`
                   : workspace.githubConnected
@@ -472,7 +470,7 @@ export function StorageSettingsView({
           <div className="p-5">
             {oneDriveActive ? (
               <>
-                <p className="text-xs text-slate-500 mb-1">OneDrive NAS 저장 상한</p>
+                <p className="text-xs text-slate-500 mb-1">총 용량 100GB</p>
                 <p className="text-xl font-bold font-mono tabular-nums text-slate-900">
                   {formatBytes(odUsage.usedBytes)} / 100 GB
                 </p>
@@ -485,13 +483,12 @@ export function StorageSettingsView({
                   />
                 </div>
                 <p className="text-xs text-slate-500 mt-1.5">
-                  남은 여유 {formatBytes(odUsage.remainingBytes)} · 100GB에서 업로드 차단
-                  {odDriveQuota ? ` · OneDrive 실제 남은 ${formatBytes(odDriveQuota.remaining)}` : ''}
+                  남은 여유 {formatBytes(odUsage.remainingBytes)}
                 </p>
               </>
             ) : (
               <>
-                <p className="text-xs text-slate-500 mb-1">R2 사용량 · 무료 안전 상한</p>
+                <p className="text-xs text-slate-500 mb-1">총 용량 9GB</p>
                 <p className="text-xl font-bold font-mono tabular-nums text-slate-900">
                   {formatBytes(r2Usage.usedBytes)} / 9 GB
                 </p>
@@ -504,7 +501,7 @@ export function StorageSettingsView({
                   />
                 </div>
                 <p className="text-xs text-slate-500 mt-1.5">
-                  무료 {formatBytes(R2_FREE_LIMIT_BYTES)} 한도 · {formatBytes(R2_SAFE_LIMIT_BYTES)}에서 업로드 차단
+                  남은 여유 {formatBytes(r2Usage.remainingBytes)}
                 </p>
               </>
             )}
@@ -540,7 +537,7 @@ export function StorageSettingsView({
           <div className="flex flex-wrap items-start justify-between gap-3 mb-5">
             <div>
               <h2 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
-                Cloudflare R2 무료 저장소 (10GB)
+                Cloudflare R2
                 {r2Active ? (
                   <span className="px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded">
                     연결됨
@@ -578,7 +575,7 @@ export function StorageSettingsView({
               <p className="text-[11px] text-slate-500 mt-0.5">R2 파일 {r2FileCount}개</p>
             </div>
             <div className="p-4 rounded-lg bg-slate-50 border border-slate-200">
-              <p className="text-[11px] text-slate-500 mb-1">무료 안전 상한 (과금 방지)</p>
+              <p className="text-[11px] text-slate-500 mb-1">총 용량</p>
               <p className="text-lg font-bold font-mono tabular-nums text-slate-900">9 GB</p>
               <p className="text-[11px] text-slate-500 mt-0.5">
                 남은 여유 {formatBytes(r2Usage.remainingBytes)}
@@ -603,8 +600,7 @@ export function StorageSettingsView({
               />
             </div>
             <p className="text-[11px] text-slate-500 mt-1.5">
-              {formatBytes(r2Usage.usedBytes)} / 9 GB 사용 중 · 이 상한을 넘는 업로드는 자동으로 차단됩니다.
-              (Cloudflare R2 무료 한도는 10GB이며, 9GB에서 멈춰 과금을 예방합니다)
+              {formatBytes(r2Usage.usedBytes)} / 9 GB 사용 중
             </p>
           </div>
 
@@ -709,13 +705,13 @@ export function StorageSettingsView({
           )}
         </div>
 
-        {/* Microsoft OneDrive (1TB · NAS 저장 상한 100GB) */}
+        {/* Microsoft OneDrive */}
         <div className="bg-white border border-slate-200 rounded-xl p-6">
           <div className="flex flex-wrap items-start justify-between gap-3 mb-5">
             <div>
               <h2 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
                 <Cloud className="w-4 h-4 text-indigo-600" />
-                Microsoft OneDrive (1TB · NAS 저장 상한 100GB)
+                Microsoft OneDrive
                 {oneDriveActive ? (
                   <span className="px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded">
                     연결됨
@@ -727,9 +723,8 @@ export function StorageSettingsView({
                 )}
               </h2>
               <p className="text-xs text-slate-500 mt-1">
-                Microsoft 계정의 OneDrive에 파일을 저장합니다. Worker가 로그인 토큰을 검증한 뒤 Graph 업로드
-                세션·다운로드 URL만 발급하고, Microsoft OAuth 토큰은 Worker에만 있습니다. NAS 저장 상한을{' '}
-                <strong className="text-slate-700">100GB</strong>로 제한해 초과분 업로드를 차단합니다.
+                Microsoft 계정의 OneDrive에 파일을 저장합니다. 총 용량{' '}
+                <strong className="text-slate-700">100GB</strong>
               </p>
             </div>
             {oneDriveActive && isAdmin && (
@@ -751,9 +746,7 @@ export function StorageSettingsView({
                 <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
                 <span>
                   Microsoft OneDrive 연결됨 · {odStatus.ownerName || odStatus.ownerEmail || 'Microsoft 계정'}
-                  {odStatus.ownerEmail && odStatus.ownerName ? ` (${odStatus.ownerEmail})` : ''} · 실제 드라이브{' '}
-                  {formatBytes(odStatus.quota?.used || 0)} / {formatBytes(odStatus.quota?.total || 0)} 사용 · 남은{' '}
-                  {formatBytes(odStatus.quota?.remaining || 0)}
+                  {odStatus.ownerEmail && odStatus.ownerName ? ` (${odStatus.ownerEmail})` : ''}
                 </span>
               </div>
             ) : odStatus && odStatus.configured ? (
@@ -773,33 +766,20 @@ export function StorageSettingsView({
             ) : null}
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-5">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-5">
             <div className="p-4 rounded-lg bg-slate-50 border border-slate-200">
-              <p className="text-[11px] text-slate-500 mb-1">NAS OneDrive 사용량</p>
+              <p className="text-[11px] text-slate-500 mb-1">사용량</p>
               <p className="text-lg font-bold font-mono tabular-nums text-slate-900">
                 {formatBytes(odUsage.usedBytes)} / 100 GB
               </p>
               <p className="text-[11px] text-slate-500 mt-0.5">OneDrive 파일 {odFileCount}개 (휴지통 제외)</p>
             </div>
             <div className="p-4 rounded-lg bg-slate-50 border border-slate-200">
-              <p className="text-[11px] text-slate-500 mb-1">NAS 저장 상한 · 남은 여유</p>
+              <p className="text-[11px] text-slate-500 mb-1">남은 여유</p>
               <p className="text-lg font-bold font-mono tabular-nums text-slate-900">
                 남은 여유 {formatBytes(odUsage.remainingBytes)}
               </p>
-              <p className="text-[11px] text-slate-500 mt-0.5">100 GB에서 업로드 차단 (R2 9GB 상한과 동일 방식)</p>
-            </div>
-            <div className="p-4 rounded-lg bg-slate-50 border border-slate-200">
-              <p className="text-[11px] text-slate-500 mb-1">실제 OneDrive 전체 남은 용량 (참고)</p>
-              <p className="text-lg font-bold font-mono tabular-nums text-slate-900">
-                {odDriveQuota ? formatBytes(odDriveQuota.remaining) : '—'}
-              </p>
-              <p className="text-[11px] text-slate-500 mt-0.5">
-                {odDriveQuota
-                  ? `${formatBytes(odDriveQuota.used)} / ${formatBytes(odDriveQuota.total)} 사용`
-                  : odStatus?.connected
-                    ? '용량을 불러오지 못했습니다'
-                    : 'OneDrive 연결 승인 후 표시'}
-              </p>
+              <p className="text-[11px] text-slate-500 mt-0.5">총 용량 100GB</p>
             </div>
           </div>
 
@@ -813,8 +793,7 @@ export function StorageSettingsView({
               />
             </div>
             <p className="text-[11px] text-slate-500 mt-1.5">
-              {formatBytes(odUsage.usedBytes)} / 100 GB 사용 중 · 남은 여유 {formatBytes(odUsage.remainingBytes)} · 이
-              상한을 넘는 업로드는 자동으로 차단됩니다.
+              {formatBytes(odUsage.usedBytes)} / 100 GB 사용 중 · 남은 여유 {formatBytes(odUsage.remainingBytes)}
             </p>
           </div>
 
@@ -826,7 +805,7 @@ export function StorageSettingsView({
                 <p className="mt-1">
                   {oneDriveActive
                     ? `현재 Microsoft OneDrive(${githubConfig?.repo || DEFAULT_ONEDRIVE_ROOT_FOLDER})에 연결되어 파일 업로드/다운로드가 활성화되어 있습니다.`
-                    : '소유자 또는 관리자가 OneDrive를 연결하면 1TB 저장소를 NAS 저장 상한 100GB로 나누어 쓸 수 있습니다.'}
+                    : '소유자 또는 관리자가 OneDrive를 연결하면 총 용량 100GB를 쓸 수 있습니다.'}
                 </p>
               </div>
             </div>

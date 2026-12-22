@@ -302,21 +302,15 @@ export function Sidebar({
           )}
           <p className="text-[11px] text-slate-500 truncate">
             {storageEngine === 'onedrive'
-              ? `OneDrive 저장 상한 100GB · 남은 여유 ${formatBytes(
+              ? `남은 여유 ${formatBytes(
                   storageUsage?.remainingBytes ?? Math.max(0, 100 * 1024 * 1024 * 1024 - (storageUsage?.usedBytes ?? 0))
                 )}`
               : storageEngine === 'r2'
-                ? `R2 무료 상한 9GB · ${activeWorkspace.githubRepoLabel || 'teamvault-nas'}`
+                ? `Cloudflare R2 · ${activeWorkspace.githubRepoLabel || 'teamvault-nas'}`
                 : activeWorkspace.githubConnected
                   ? `GitHub · ${activeWorkspace.githubRepoLabel}`
                   : 'Firebase 빠른 저장소 · 파일당 500KB'}
           </p>
-          {storageEngine === 'onedrive' && storageUsage?.oneDriveDriveQuota && (
-            <p className="text-[11px] text-slate-400 truncate mt-0.5">
-              OneDrive 전체 남은 용량 {formatBytes(storageUsage.oneDriveDriveQuota.remaining)} /{' '}
-              {formatBytes(storageUsage.oneDriveDriveQuota.total)}
-            </p>
-          )}
           {!activeWorkspace.githubConnected && (
             <button
               type="button"

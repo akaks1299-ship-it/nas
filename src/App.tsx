@@ -680,13 +680,12 @@ function NasWorkspaceApp() {
             const usedGb = (usedBytes / (1024 * 1024 * 1024)).toFixed(2);
             const incomingMb = (incomingBytes / (1024 * 1024)).toFixed(1);
             throw new Error(
-              `OneDrive 저장 상한 100GB를 넘어 업로드를 차단했습니다. 현재 OneDrive 파일(휴지통 포함) ${usedGb}GB, 이번 파일 ${incomingMb}MB. ` +
-                `휴지통의 파일을 영구 삭제하면 그만큼 용량이 확보됩니다.`
+              `저장 용량이 부족합니다. 총 용량 100GB, 현재 ${usedGb}GB 사용 중입니다. 휴지통을 비우면 용량이 확보됩니다.`
             );
           }
         }
       } catch (quotaErr) {
-        const msg = quotaErr instanceof Error ? quotaErr.message : '저장 용량 상한 초과';
+        const msg = quotaErr instanceof Error ? quotaErr.message : '저장 용량 부족';
         showToast(msg, 'error');
         setUploadTasks((prev) =>
           prev.map((task) =>

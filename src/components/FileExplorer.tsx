@@ -1947,9 +1947,9 @@ export function FileExplorer({
           <p className="text-xs text-blue-700 mt-1">
             {preserveOriginal ? '원본 화질 모드 · ' : '사진 자동 압축 모드 · '}
             {storageEngine === 'onedrive'
-              ? 'Microsoft OneDrive(1TB)로 업로드됩니다 (NAS 저장 상한 100GB)'
+              ? 'Microsoft OneDrive로 업로드됩니다'
               : storageEngine === 'r2'
-                ? 'Cloudflare R2 무료 저장소로 업로드됩니다 (파일당 최대 5GB · 9GB 안전 상한)'
+                ? 'Cloudflare R2로 업로드됩니다'
                 : githubConnected
                   ? '연결된 GitHub 저장소에 파일당 최대 24MB까지 업로드됩니다'
                   : 'Firebase 빠른 저장소 모드 (파일당 최대 500KB)'}
@@ -2109,8 +2109,8 @@ export function FileExplorer({
       {mode === 'drive' && storageEngine === 'onedrive' && showStorageBanner && (
         <div className="px-6 py-2.5 bg-indigo-50 border-b border-indigo-200 flex flex-wrap items-center justify-between gap-2 text-xs">
           <p className="text-indigo-900">
-            <span className="font-semibold">Microsoft OneDrive</span>에 저장됩니다. NAS 저장 상한{' '}
-            <span className="font-semibold">100GB</span>를 넘는 업로드는 자동으로 차단됩니다.
+            <span className="font-semibold">Microsoft OneDrive</span>에 저장됩니다. 총 용량{' '}
+            <span className="font-semibold">100GB</span>
           </p>
           <button
             type="button"
@@ -2124,8 +2124,8 @@ export function FileExplorer({
       {mode === 'drive' && storageEngine === 'r2' && showStorageBanner && (
         <div className="px-6 py-2.5 bg-sky-50 border-b border-sky-200 flex flex-wrap items-center justify-between gap-2 text-xs">
           <p className="text-sky-900">
-            <span className="font-semibold">Cloudflare R2 무료 저장소</span>에 저장됩니다. 무료 한도 과금을 막기 위해{' '}
-            <span className="font-semibold">9GB</span>를 넘는 업로드는 자동으로 차단됩니다.
+            <span className="font-semibold">Cloudflare R2</span>에 저장됩니다. 총 용량{' '}
+            <span className="font-semibold">9GB</span>
           </p>
           <button
             type="button"
@@ -2140,7 +2140,7 @@ export function FileExplorer({
       {mode === 'drive' && !githubConnected && (
         <div className="px-6 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs">
           <p className="text-slate-600">
-            현재 <span className="font-medium text-slate-900">Firebase 빠른 저장 모드</span>(파일당 500KB 이하)로 동작 중입니다. 무료 GitHub 비공개 리포지토리, Cloudflare R2(10GB 무료), Microsoft OneDrive(1TB)를 연동하면 큰 파일도 저장할 수 있습니다.
+            현재 <span className="font-medium text-slate-900">Firebase 빠른 저장 모드</span>로 동작 중입니다. GitHub, Cloudflare R2, Microsoft OneDrive를 연동하면 큰 파일도 저장할 수 있습니다.
           </p>
           <button
             type="button"

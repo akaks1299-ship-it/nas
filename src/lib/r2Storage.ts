@@ -121,8 +121,7 @@ export function assertR2Quota(nodes: NasNode[], incomingBytes: number): void {
   const usedGb = (state.usedBytes / (1024 * 1024 * 1024)).toFixed(2);
   const incomingMb = (Math.max(0, incomingBytes) / (1024 * 1024)).toFixed(1);
   throw new Error(
-    `R2 무료 안전 상한 9GB를 넘어 업로드를 차단했습니다. 현재 R2 사용량 ${usedGb}GB, 이번 파일 ${incomingMb}MB. ` +
-      `무료 한도(10GB) 과금을 막기 위한 장치이며, 휴지통의 파일을 영구 삭제하면 용량이 다시 확보됩니다.`
+    `저장 용량이 부족합니다. 총 용량 9GB, 현재 ${usedGb}GB 사용 중입니다. 휴지통을 비우면 용량이 확보됩니다.`
   );
 }
 

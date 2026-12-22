@@ -137,8 +137,7 @@ function assertOneDriveQuotaIncludingTrash(nodes: NasNode[], incomingBytes: numb
   const usedGb = (used / (1024 * 1024 * 1024)).toFixed(2);
   const incomingMb = (Math.max(0, incomingBytes) / (1024 * 1024)).toFixed(1);
   throw new Error(
-    `OneDrive 저장 상한 100GB를 넘어 업로드를 차단했습니다. 현재 OneDrive 파일(휴지통 포함) ${usedGb}GB, 이번 파일 ${incomingMb}MB. ` +
-      `휴지통의 파일을 영구 삭제하면 그만큼 용량이 확보됩니다.`
+    `저장 용량이 부족합니다. 총 용량 100GB, 현재 ${usedGb}GB 사용 중입니다. 휴지통을 비우면 용량이 확보됩니다.`
   );
 }
 
@@ -551,7 +550,7 @@ export async function uploadNasFile(
       assertOneDriveQuotaIncludingTrash(existing, file.size);
     }
   } catch (err) {
-    if (err instanceof Error && err.message.includes('저장 상한')) throw err;
+    if (err instanceof Error && err.message.includes('저장 용량')) throw err;
     if (githubConfig && isOneDriveStorageConfig(githubConfig)) {
       throw new Error('용량을 확인하지 못해 업로드를 중단했습니다. 연결을 확인한 뒤 다시 시도해 주세요.');
     }
@@ -666,7 +665,7 @@ export async function uploadNasFile(
 
   if (githubConfig) {
     if (file.size > SCHEMA_LIMITS.GITHUB_MAX_RAW_BYTES) {
-      throw new Error('GitHub 무료 저장소 직접 업로드는 파일당 최대 24MB까지 지원합니다. 대용량 파일은 외부 링크 등록을 사용해 주세요.');
+      throw new Error('GitHub 업로드는 파일당 최대 24MB까지 지원합니다.');
     }
 
     onProgress?.(30);
@@ -1619,7 +1618,7 @@ export async function saveR2StorageConfig(
       updatedAt: serverTimestamp(),
     });
 
-    await logWorkspaceActivity(workspaceId, user, 'connect_github', `Cloudflare R2 · ${bucket}`, 'R2 무료 저장소 연동 (Worker Presigned URL)');
+    await logWorkspaceActivity(workspaceId, user, 'connect_github', `Cloudflare R2 · ${bucket}`, 'R2 저장소 연동');
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -1695,7 +1694,7 @@ export async function saveOneDriveStorageConfig(
       user,
       'connect_github',
       `Microsoft OneDrive · ${rootFolder}`,
-      'OneDrive 무료 저장소 연동 (100GB 저장 상한, Worker Graph 프록시)'
+      'OneDrive 저장소 연동'
     );
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);

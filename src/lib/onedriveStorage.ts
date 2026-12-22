@@ -184,8 +184,7 @@ export function assertOneDriveQuota(nodes: NasNode[], incomingBytes: number): vo
   const usedGb = (state.usedBytes / (1024 * 1024 * 1024)).toFixed(2);
   const incomingMb = (Math.max(0, incomingBytes) / (1024 * 1024)).toFixed(1);
   throw new Error(
-    `OneDrive 저장 상한 100GB를 넘어 업로드를 차단했습니다. 현재 OneDrive 파일 ${usedGb}GB, 이번 파일 ${incomingMb}MB. ` +
-      `휴지통의 파일을 영구 삭제하면 용량이 다시 확보됩니다.`
+    `저장 용량이 부족합니다. 총 용량 100GB, 현재 ${usedGb}GB 사용 중입니다. 휴지통을 비우면 용량이 확보됩니다.`
   );
 }
 
