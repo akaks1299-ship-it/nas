@@ -82,6 +82,7 @@ import { LoginView } from './components/LoginView';
 import { MoveNodesModal } from './components/MoveNodesModal';
 import { NicknameModal } from './components/NicknameModal';
 import { OnboardingModal } from './components/OnboardingModal';
+import { QuickMemo } from './components/QuickMemo';
 import { SharedLinkModal, ShareLinksView } from './components/ShareLinksView';
 import { Sidebar } from './components/Sidebar';
 import { StorageSettingsView } from './components/StorageSettingsView';
@@ -160,6 +161,8 @@ function NasWorkspaceApp() {
   const { toast, showToast, handleToastAction, dismissToast } = useToast();
   // 내 호칭 수정 모달 (사이드바 프로필 영역 · 팀원 관리에서 열기)
   const [nicknameEditOpen, setNicknameEditOpen] = useState(false);
+  // 퀵메모 (이스터에그 — 상단 제목 클릭으로 열기)
+  const [quickMemoOpen, setQuickMemoOpen] = useState(false);
   // OneDrive 실제 드라이브 잔여 용량(참고 표시) — NAS 저장 상한(100GB)과 별개
   const [oneDriveQuota, setOneDriveQuota] = useState<OneDriveQuota | null>(null);
   // 오프라인 여부와 실시간 구독 오류 (배너 표시용)
@@ -1273,6 +1276,7 @@ function NasWorkspaceApp() {
         onEditNickname={workspace && myMember ? () => setNicknameEditOpen(true) : undefined}
         mobileOpen={mobileMenuOpen}
         onCloseMobile={() => setMobileMenuOpen(false)}
+        onTitleClick={() => setQuickMemoOpen(true)}
       />
 
       <div className="flex-1 flex flex-col min-w-0 h-screen overflow-hidden">
@@ -1286,7 +1290,11 @@ function NasWorkspaceApp() {
           >
             <Menu className="w-5 h-5" />
           </button>
-          <span className="min-w-0 flex-1 flex items-center justify-center gap-1.5 text-sm font-bold text-slate-900">
+          <button
+            type="button"
+            onClick={() => setQuickMemoOpen(true)}
+            className="min-w-0 flex-1 flex items-center justify-center gap-1.5 text-sm font-bold text-slate-900 cursor-pointer"
+          >
             <img
               src={NAS_LOGO_URL}
               alt=""
@@ -1294,7 +1302,7 @@ function NasWorkspaceApp() {
               className="w-6 h-6 rounded-md shrink-0"
             />
             <span className="min-w-0 truncate">경남회관 NAS</span>
-          </span>
+          </button>
           <a
             href={GUNCHIM_URL}
             title="검침앱(GUNCHIM)으로 이동"
@@ -1536,6 +1544,9 @@ function NasWorkspaceApp() {
           }}
         />
       )}
+
+      {/* 퀵메모 (이스터에그) */}
+      {quickMemoOpen && <QuickMemo onClose={() => setQuickMemoOpen(false)} />}
 
       {/* Incoming Share Link Modal */}
       {incomingShare && (

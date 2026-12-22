@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import {
   ArrowLeft,
   ArrowUpDown,
@@ -151,6 +152,24 @@ type TouchDragGesture = {
   cancelHandler: ((ev: TouchEvent) => void) | null;
 };
 
+/** 이름에 박힌 날짜를 정렬용 숫자로 바꿉니다. (일일작업 최신 날짜순 정렬용)
+ *  「2026년 12월 22일」·「2026년 12월」·「12월」·「22일 제목」·「2026-12-22」 형태를 인식하고,
+ *  날짜가 없으면 null을 반환합니다. */
+const parseNameDateKey = (name: string): number | null => {
+  const trimmed = name.trim();
+  let m = trimmed.match(/^(\d{4})년\s*(\d{1,2})월\s*(\d{1,2})일/);
+  if (m) return Number(m[1]) * 10000 + Number(m[2]) * 100 + Number(m[3]);
+  m = trimmed.match(/^(\d{4})년\s*(\d{1,2})월/);
+  if (m) return Number(m[1]) * 10000 + Number(m[2]) * 100;
+  m = trimmed.match(/^(\d{4})[-._](\d{1,2})(?:[-._](\d{1,2}))?/);
+  if (m) return Number(m[1]) * 10000 + Number(m[2]) * 100 + Number(m[3] ?? 0);
+  m = trimmed.match(/^(\d{1,2})월/);
+  if (m) return Number(m[1]) * 100;
+  m = trimmed.match(/^(\d{1,2})일(?=$|[\s_\-])/);
+  if (m) return Number(m[1]);
+  return null;
+};
+
 /** 순수 터치 기기(폰·태블릿)인지 감지 — 터치에서는 HTML5 draggable을 끕니다.
  *  터치 노트북처럼 마우스·트랙패드(pointer: fine)를 함께 쓰는 기기는 마우스 드래그를
  *  처음부터 허용합니다. (maxTouchPoints > 0 만으로 터치 UI로 잡으면 첫 마우스 드래그가 막힘)
@@ -230,6 +249,12 @@ export function FileExplorer({
   // 휴지통은 수정 날짜 내림차순(최근 항목이 맨 위)을 기본 정렬로 씁니다. 일반 화면은 기존처럼 이름 오름차순입니다.
   const [sortField, setSortField] = useState<SortField>(mode === 'trash' ? 'updatedAt' : 'name');
   const [sortDir, setSortDir] = useState<SortDirection>(mode === 'trash' ? 'desc' : 'asc');
+  // 사용자가 현재 폴더에서 정렬을 직접 바꿨는지 — 바꿨으면 그 선택을 존중하고,
+  // 안 바꿨으면 일일작업 하위에서는 최신 날짜순을 기본값으로 씁니다. 폴더를 옮기면 초기화합니다.
+  const [sortTouched, setSortTouched] = useState(false);
+  useEffect(() => {
+    setSortTouched(false);
+  }, [currentFolderId, mode]);
   const prevModeRef = useRef(mode);
   const [isDraggingOver, setIsDraggingOver] = useState(false);
   // 기본값 OFF = 사진 자동 압축 업로드, 사용자가 직접 체크해야만 원본 화질로 업로드합니다.
@@ -295,17 +320,35 @@ export function FileExplorer({
 
   // 터치 노트북처럼 둘 다 되는 기기에서 마우스가 움직이거나 눌리는 순간 터치 UI를 끄고
   // 행·카드의 HTML5 드래그를 바로 켭니다. (첫 드래그부터 동작하도록 pointermove도 감시)
+  const lastMouseAtRef = useRef(0);
+  const touchUiRef = useRef(touchUi);
+  touchUiRef.current = touchUi;
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    const enableMouseUi = (ev: PointerEvent) => {
-      if (ev.pointerType !== 'mouse') return;
-      setTouchUi((prev) => (prev ? false : prev));
+    // 덱스·터치 노트북처럼 터치 기기로 감지된 환경에서는 draggable이 꺼져 있어
+    // 마우스를 눌러도 드래그가 시작되지 않습니다. 마우스 입력이 감지되면
+    // flushSync로 그 자리에서 draggable을 켜야 같은 제스처에서 드래그가 시작됩니다.
+    // (일반 setState는 리렌더가 늦어 첫 드래그가 버려집니다.)
+    const enableMouseUi = () => {
+      lastMouseAtRef.current = Date.now();
+      if (touchUiRef.current) {
+        touchUiRef.current = false;
+        flushSync(() => setTouchUi(false));
+      }
     };
-    window.addEventListener('pointerdown', enableMouseUi, true);
-    window.addEventListener('pointermove', enableMouseUi, true);
+    const onPointer = (ev: PointerEvent) => {
+      if (ev.pointerType === 'mouse' || ev.pointerType === 'pen') enableMouseUi();
+    };
+    window.addEventListener('pointerdown', onPointer, true);
+    window.addEventListener('pointermove', onPointer, true);
+    // 포인터 이벤트를 제대로 주지 않는 덱스 브라우저 대비 마우스 이벤트도 감시합니다.
+    window.addEventListener('mousedown', enableMouseUi, true);
+    window.addEventListener('mousemove', enableMouseUi, true);
     return () => {
-      window.removeEventListener('pointerdown', enableMouseUi, true);
-      window.removeEventListener('pointermove', enableMouseUi, true);
+      window.removeEventListener('pointerdown', onPointer, true);
+      window.removeEventListener('pointermove', onPointer, true);
+      window.removeEventListener('mousedown', enableMouseUi, true);
+      window.removeEventListener('mousemove', enableMouseUi, true);
     };
   }, []);
   // Shift+클릭 범위 선택 기준이 되는 마지막으로 클릭·체크한 항목
@@ -446,6 +489,12 @@ export function FileExplorer({
     return folderNameById.get(node.parentId) ?? null;
   };
 
+  // 일일작업 폴더이거나 그 하위(연도·월 폴더, 날짜 폴더)인지 — 기본 정렬을 최신 날짜순으로 바꿉니다.
+  const isDailyWorkSubtree =
+    mode === 'drive' &&
+    breadcrumbs.length > 0 &&
+    ['일일작업', '1일작업'].includes(breadcrumbs[0].name.replace(/\s+/g, ''));
+
   // 하위 폴더 안일 때 파일 목록의 맨 첫 칸(카드/행)에 큼직한 「← 뒤로 가기」를 표시합니다.
   const isInSubfolder = mode === 'drive' && currentFolderId !== 'root';
   const parentFolderId =
@@ -519,11 +568,25 @@ export function FileExplorer({
       list = list.filter((n) => getFileCategory(n.type, n.mimeType, n.name) === category);
     }
 
+    // 일일작업 하위에서는 사용자가 정렬을 직접 바꾸지 않는 한 최신 날짜가 위로 오게 합니다.
+    const dailyLatestFirst = isDailyWorkSubtree && !sortTouched && !q && category === 'all';
     return [...list].sort((a, b) => {
       // Keep folders first in drive view unless sorting by size
       // (이름 정렬에서는 모든 보기에서 폴더를 먼저, 그 다음 파일을 자연순(1, 2, 10 · 한글/영문)으로 정렬합니다)
       if (a.type !== b.type && (mode === 'drive' || sortField === 'name')) {
         return a.type === 'folder' ? -1 : 1;
+      }
+      if (dailyLatestFirst) {
+        const ka = parseNameDateKey(a.name);
+        const kb = parseNameDateKey(b.name);
+        if (ka !== null && kb !== null && ka !== kb) return kb - ka;
+        if (ka !== null && kb === null) return -1;
+        if (ka === null && kb !== null) return 1;
+        // 날짜가 같거나 없는 항목(날짜 폴더 안의 파일 등)은 최근 수정순으로 보여줍니다.
+        const ta = a.updatedAt?.toMillis?.() ?? 0;
+        const tb = b.updatedAt?.toMillis?.() ?? 0;
+        if (ta !== tb) return tb - ta;
+        return b.name.localeCompare(a.name, 'ko', { numeric: true, sensitivity: 'base' });
       }
       let cmp = 0;
       if (sortField === 'name') {
@@ -539,7 +602,7 @@ export function FileExplorer({
       }
       return sortDir === 'asc' ? cmp : -cmp;
     });
-  }, [nodes, mode, currentFolderId, searchQuery, category, sortField, sortDir, folderStats]);
+  }, [nodes, mode, currentFolderId, searchQuery, category, sortField, sortDir, folderStats, isDailyWorkSubtree, sortTouched]);
 
   /** 필터 탭 전환: 「이미지·동영상」 탭은 그리드 보기로, 「전체·문서」 탭은 기본 목록 보기로 바꿉니다.
    *  같은 탭 안에서 수동으로 고른 보기 전환(목록↔그리드)은 탭을 바꿀 때까지 그대로 둡니다. */
@@ -566,6 +629,7 @@ export function FileExplorer({
   }, [mode]);
 
   const toggleSort = (field: SortField) => {
+    setSortTouched(true);
     if (sortField === field) {
       setSortDir((prev) => (prev === 'asc' ? 'desc' : 'asc'));
     } else {
@@ -1114,7 +1178,8 @@ export function FileExplorer({
     ) {
       return;
     }
-    if (!touchUi) setTouchUi(true);
+    // 덱스에서 마우스 입력 직후 따라오는 터치 이벤트가 draggable을 다시 끄지 않게 합니다.
+    if (!touchUi && Date.now() - lastMouseAtRef.current > 2000) setTouchUi(true);
     clearLongPress();
     longPressTriggeredRef.current = false;
     const t = e.touches[0];
@@ -1167,7 +1232,8 @@ export function FileExplorer({
     e.stopPropagation();
     if (e.touches.length !== 1) return;
     if (!(mode === 'drive' && canEdit)) return;
-    if (!touchUi) setTouchUi(true);
+    // 덱스에서 마우스 입력 직후 따라오는 터치 이벤트가 draggable을 다시 끄지 않게 합니다.
+    if (!touchUi && Date.now() - lastMouseAtRef.current > 2000) setTouchUi(true);
     clearLongPress();
     longPressTriggeredRef.current = false;
     const t = e.touches[0];
@@ -2243,6 +2309,57 @@ export function FileExplorer({
             ))}
           </div>
         ) : visibleNodes.length === 0 ? (
+          <div className="space-y-4">
+            {/* 빈 폴더에서도 뒤로 가기는 목록 맨 첫 칸에 같은 모양으로 표시합니다. */}
+            {isInSubfolder &&
+              (viewMode === 'list' ? (
+                <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={goToParentFolder}
+                    data-drop-target-key="back"
+                    data-drop-folder-id={parentFolderId}
+                    onDragOver={(e) => handleDragOverTarget(e, 'back', parentFolderId)}
+                    onDragLeave={(e) => handleDragLeaveTarget(e, 'back')}
+                    onDrop={(e) => void handleDropOnTarget(e, parentFolderId)}
+                    className={`w-full flex items-center gap-2.5 px-4 py-3 bg-slate-50/70 hover:bg-blue-50/60 text-left transition-colors ${
+                      dragOverKey === 'back' ? 'ring-2 ring-inset ring-blue-500 bg-blue-50' : ''
+                    }`}
+                  >
+                    <span className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-blue-100 text-blue-700 shrink-0">
+                      <ArrowLeft className="w-5 h-5" />
+                    </span>
+                    <span className="text-sm font-semibold text-slate-800">뒤로 가기</span>
+                    <span className="text-xs font-medium text-slate-500 truncate">
+                      {parentFolderName}(으)로
+                    </span>
+                  </button>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+                  <button
+                    type="button"
+                    onClick={goToParentFolder}
+                    data-drop-target-key="back"
+                    data-drop-folder-id={parentFolderId}
+                    onDragOver={(e) => handleDragOverTarget(e, 'back', parentFolderId)}
+                    onDragLeave={(e) => handleDragLeaveTarget(e, 'back')}
+                    onDrop={(e) => void handleDropOnTarget(e, parentFolderId)}
+                    aria-label={`상위 폴더(${parentFolderName})로 이동`}
+                    className={`p-4 bg-white rounded-xl border-2 border-slate-300 hover:border-blue-400 hover:bg-blue-50/40 transition-colors cursor-pointer flex flex-col items-center justify-center gap-3 min-h-[196px] text-center ${
+                      dragOverKey === 'back' ? 'ring-2 ring-blue-500 bg-blue-50 border-blue-500' : ''
+                    }`}
+                  >
+                    <span className="inline-flex items-center justify-center w-16 h-16 rounded-full bg-blue-100 text-blue-700">
+                      <ArrowLeft className="w-8 h-8" />
+                    </span>
+                    <span className="text-base font-bold text-slate-900">뒤로 가기</span>
+                    <span className="text-xs font-medium text-slate-500">
+                      {parentFolderName}(으)로
+                    </span>
+                  </button>
+                </div>
+              ))}
           <div className="bg-white border border-slate-200 rounded-xl py-16 px-6 text-center">
             <Folder className="w-10 h-10 text-slate-300 mx-auto mb-3" />
             <h3 className="text-sm font-semibold text-slate-900">
@@ -2261,21 +2378,6 @@ export function FileExplorer({
                 ? '파일을 이 화면으로 드래그하거나 상단 업로드 버튼을 눌러 팀원들과 문서를 공유하세요.'
                 : '다른 폴더나 필터를 선택해 보세요.'}
             </p>
-            {isInSubfolder && (
-              <div className="mt-6 flex justify-center">
-                <button
-                  type="button"
-                  onClick={goToParentFolder}
-                  className="inline-flex items-center gap-2.5 px-6 py-3 text-sm font-semibold text-slate-700 bg-white border-2 border-slate-300 hover:bg-slate-50 hover:border-slate-400 hover:text-slate-900 rounded-xl transition-colors"
-                >
-                  <ArrowLeft className="w-5 h-5" />
-                  <span>뒤로 가기</span>
-                  <span className="text-xs font-medium text-slate-500">
-                    {parentFolderName}(으)로
-                  </span>
-                </button>
-              </div>
-            )}
             {mode === 'drive' && canEdit && !searchQuery && (
               <div className="mt-5 flex items-center justify-center gap-2">
                 <button
@@ -2296,6 +2398,7 @@ export function FileExplorer({
                 </button>
               </div>
             )}
+          </div>
           </div>
         ) : viewMode === 'list' ? (
           <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">

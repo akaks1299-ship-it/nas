@@ -50,6 +50,8 @@ interface SidebarProps {
   onEditNickname?: () => void;
   mobileOpen: boolean;
   onCloseMobile: () => void;
+  /** 제목 클릭 (퀵메모 이스터에그) */
+  onTitleClick?: () => void;
 }
 
 // 검침앱(GUNCHIM)으로 이동하는 링크 (같은 탭 이동)
@@ -74,6 +76,7 @@ export function Sidebar({
   onEditNickname,
   mobileOpen,
   onCloseMobile,
+  onTitleClick,
 }: SidebarProps) {
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const engineLabel =
@@ -102,7 +105,11 @@ export function Sidebar({
     <aside className="w-[280px] h-full bg-white border-r border-slate-200 flex flex-col select-none">
       {/* Brand Header */}
       <div className="h-14 px-4 border-b border-slate-200 flex items-center justify-between gap-2 shrink-0">
-        <span className="flex items-center gap-2 min-w-0">
+        <button
+          type="button"
+          onClick={onTitleClick}
+          className="flex items-center gap-2 min-w-0 cursor-pointer text-left"
+        >
           <img
             src={NAS_LOGO_URL}
             alt=""
@@ -112,7 +119,7 @@ export function Sidebar({
           <span className="text-base font-bold tracking-tight text-slate-900 truncate">
             경남회관 NAS
           </span>
-        </span>
+        </button>
         <div className="flex items-center gap-1 shrink-0">
           <a
             href={GUNCHIM_URL}
