@@ -346,20 +346,77 @@ export async function fetchOneDriveAuthUrl(
   }
 }
 
+/** 업로드 진행 콜백: percent와 선택적 상태 문구(예: "재시도 중 2/5") */
+export type OneDriveUploadProgress = (percent: number, statusText?: string) => void;
+
+/** 업로드 세션이 만료/무효(404·410)라 새 세션을 발급받아야 할 때 던지는 오류 */
+class UploadSessionExpiredError extends Error {
+  constructor(detail: string) {
+    super(detail);
+    this.name = 'UploadSessionExpiredError';
+  }
+}
+
+const CHUNK_MAX_ATTEMPTS = 5;
+const SESSION_MAX_ATTEMPTS = 3;
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => window.setTimeout(resolve, ms));
+}
+
+/** 지수 백오프 + 지터 (1s, 2s, 4s, 8s …) */
+function backoffMs(attempt: number): number {
+  return Math.min(15000, 1000 * 2 ** (attempt - 1)) + Math.random() * 500;
+}
+
+function uploadHost(uploadUrl: string): string {
+  try {
+    return new URL(uploadUrl).host;
+  } catch {
+    return '업로드 호스트';
+  }
+}
+
+/**
+ * 실패한 청크를 다시 보내기 전에 세션 상태를 조회해 서버가 받은 위치를 확인합니다.
+ * Graph 업로드 세션은 GET으로 nextExpectedRanges를 돌려줍니다. 조회가 안 되면
+ * null을 반환하고, 호출 쪽은 같은 청크를 그대로 다시 보냅니다(같은 범위 재전송은 안전).
+ */
+async function queryNextOffset(uploadUrl: string, size: number): Promise<number | 'done' | null> {
+  try {
+    const res = await fetch(uploadUrl, { method: 'GET' });
+    if (res.status === 404 || res.status === 410) return null;
+    const data = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+    if (!data) return null;
+    if (typeof data.id === 'string' && data.id) return 'done';
+    const ranges = Array.isArray(data.nextExpectedRanges) ? data.nextExpectedRanges : null;
+    if (ranges && typeof ranges[0] === 'string') {
+      const next = parseInt(ranges[0].split('-')[0], 10);
+      if (Number.isFinite(next) && next >= 0 && next <= size) return next;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 async function uploadOneDriveChunks(
   uploadUrl: string,
   file: File,
-  onProgress?: (percent: number) => void
+  onProgress?: OneDriveUploadProgress
 ): Promise<Record<string, unknown>> {
   const size = file.size;
   const chunkSize = ONEDRIVE_CHUNK_BYTES;
   let offset = 0;
   let lastJson: Record<string, unknown> = {};
+  let attempt = 0; // 현재 청크의 연속 실패 횟수 (성공하면 0으로 초기화)
+  let lastFailure = '';
 
   while (offset < size) {
     const end = Math.min(offset + chunkSize, size) - 1;
     const chunk = file.slice(offset, end + 1);
-    let res: Response;
+    let res: Response | null = null;
+    let networkError: unknown = null;
     try {
       res = await fetch(uploadUrl, {
         method: 'PUT',
@@ -367,63 +424,110 @@ async function uploadOneDriveChunks(
           'Content-Range': `bytes ${offset}-${end}/${size}`,
         },
         body: chunk,
+        // 응답 없이 매달린 연결을 끊어 재시도로 넘깁니다. 10MiB 청크 기준 넉넉한 값.
+        signal: AbortSignal.timeout(180000),
       });
     } catch (err) {
-      throw new Error(
-        `OneDrive 청크 업로드 실패 (브라우저에서 업로드 세션 호스트에 연결하지 못했습니다: ${
-          err instanceof Error ? err.message : 'network error'
-        })`
-      );
+      networkError = err;
     }
 
-    const text = await res.text().catch(() => '');
-    let parsed: Record<string, unknown> = {};
-    if (text) {
-      try {
-        parsed = JSON.parse(text) as Record<string, unknown>;
-      } catch {
-        parsed = {};
-      }
-    }
-    lastJson = parsed;
-
-    if (res.status === 200 || res.status === 201) {
-      if (parsed && typeof parsed.id === 'string') {
-        // 최종 응답 = 업로드된 DriveItem
-        return parsed;
-      }
-      // 일부 응답은 200 + nextExpectedRanges로 다음 청크를 안내합니다.
-      const ranges = Array.isArray(parsed.nextExpectedRanges) ? parsed.nextExpectedRanges : null;
-      if (ranges && ranges.length > 0 && typeof ranges[0] === 'string') {
-        const nextOffset = parseInt(String(ranges[0]).split('-')[0], 10);
-        if (Number.isFinite(nextOffset) && nextOffset > offset) {
-          offset = nextOffset;
-          onProgress?.(Math.min(99, Math.round((offset / size) * 100)));
-          continue;
+    if (res) {
+      const text = await res.text().catch(() => '');
+      let parsed: Record<string, unknown> = {};
+      if (text) {
+        try {
+          parsed = JSON.parse(text) as Record<string, unknown>;
+        } catch {
+          parsed = {};
         }
       }
-      offset = end + 1;
-      onProgress?.(Math.min(99, Math.round((offset / size) * 100)));
-      continue;
+      lastJson = parsed;
+
+      if (res.status === 200 || res.status === 201) {
+        if (parsed && typeof parsed.id === 'string') {
+          return parsed;
+        }
+        const ranges = Array.isArray(parsed.nextExpectedRanges) ? parsed.nextExpectedRanges : null;
+        if (ranges && ranges.length > 0 && typeof ranges[0] === 'string') {
+          const nextOffset = parseInt(String(ranges[0]).split('-')[0], 10);
+          if (Number.isFinite(nextOffset) && nextOffset > offset) {
+            offset = nextOffset;
+            attempt = 0;
+            onProgress?.(Math.min(99, Math.round((offset / size) * 100)));
+            continue;
+          }
+        }
+        offset = end + 1;
+        attempt = 0;
+        onProgress?.(Math.min(99, Math.round((offset / size) * 100)));
+        continue;
+      }
+
+      if (res.status === 202) {
+        offset = end + 1;
+        attempt = 0;
+        onProgress?.(Math.min(99, Math.round((offset / size) * 100)));
+        continue;
+      }
+
+      const detail =
+        (parsed && (parsed.error as { message?: string } | undefined)?.message) ||
+        text.slice(0, 180) ||
+        `HTTP ${res.status}`;
+
+      if (res.status === 404 || res.status === 410) {
+        throw new UploadSessionExpiredError(
+          `업로드 세션 만료 (HTTP ${res.status}, ${uploadHost(uploadUrl)}): ${detail}`
+        );
+      }
+
+      const retryable = res.status === 408 || res.status === 429 || res.status >= 500;
+      if (!retryable) {
+        try {
+          await fetch(uploadUrl, { method: 'DELETE' });
+        } catch {
+          // ignore
+        }
+        throw new Error(
+          `OneDrive 업로드 실패 (HTTP ${res.status}, ${uploadHost(uploadUrl)}, ${offset}바이트 지점) ${detail}`
+        );
+      }
+      lastFailure = `HTTP ${res.status} ${detail}`;
+    } else {
+      // Failed to fetch 등 네트워크 오류: 연결 끊김, 브라우저 차단, DNS 등.
+      // 특정 파일만 반복 실패해도 새 세션(다른 호스트일 수 있음)으로 다시 시도하면
+      // 풀리는 경우가 있어 청크 재시도 후 세션 재발급까지 이어갑니다.
+      lastFailure =
+        networkError instanceof Error
+          ? `${networkError.name}: ${networkError.message}`
+          : 'network error';
     }
 
-    if (res.status === 202) {
-      offset = end + 1;
-      onProgress?.(Math.min(99, Math.round((offset / size) * 100)));
-      continue;
+    attempt += 1;
+    if (attempt >= CHUNK_MAX_ATTEMPTS) {
+      // 청크 재시도를 다 썼으면 세션 자체가 문제일 수 있어 새 세션으로 넘깁니다.
+      throw new UploadSessionExpiredError(
+        `청크 전송 ${CHUNK_MAX_ATTEMPTS}회 실패 (${uploadHost(uploadUrl)}, ${offset}바이트 지점, 마지막 오류: ${lastFailure})`
+      );
     }
-
-    // 실패: 업로드 세션을 정리(취소)해 봅니다.
-    try {
-      await fetch(uploadUrl, { method: 'DELETE' });
-    } catch {
-      // ignore
+    onProgress?.(
+      Math.min(99, Math.round((offset / size) * 100)),
+      `재시도 중 ${attempt}/${CHUNK_MAX_ATTEMPTS - 1}`
+    );
+    await sleep(backoffMs(attempt));
+    // 서버가 일부를 받았을 수 있으니 받은 위치부터 이어서 보냅니다.
+    const next = await queryNextOffset(uploadUrl, size);
+    if (next === 'done') {
+      // 이미 완료된 경우 세션 조회로는 항목 ID를 못 얻을 수 있어 새 세션으로 확인합니다.
+      throw new UploadSessionExpiredError('업로드 완료 여부 확인 필요');
     }
-    const detail =
-      (parsed && (parsed.error as { message?: string } | undefined)?.message) ||
-      text.slice(0, 180) ||
-      `HTTP ${res.status}`;
-    throw new Error(`OneDrive 업로드 실패 (HTTP ${res.status}) ${detail}`);
+    if (typeof next === 'number' && next !== offset) {
+      offset = next;
+      onProgress?.(
+        Math.min(99, Math.round((offset / size) * 100)),
+        `재시도 중 ${attempt}/${CHUNK_MAX_ATTEMPTS - 1}`
+      );
+    }
   }
 
   return lastJson;
@@ -434,48 +538,64 @@ export async function uploadFileToOneDrive(
   workspaceId: string,
   file: File,
   nodeId: string,
-  onProgress?: (percent: number) => void
+  onProgress?: OneDriveUploadProgress
 ): Promise<OneDriveUploadResult> {
   setOneDriveWorkspaceId(workspaceId);
   const view = readOneDriveConfig(config);
   const fileName = `${nodeId}_${sanitizeOneDriveFileName(file.name)}`.slice(0, 180);
   const folderPath = buildOneDriveFolderPath(view.basePath, workspaceId);
 
-  const { res, data } = await workerJson(view.workerUrl, '/onedrive/upload-session', {
-    method: 'POST',
-    body: { path: folderPath, fileName, fileSize: file.size },
-  });
-  if (!res.ok || !data || data.ok !== true) {
-    const detail = data && typeof data.error === 'string' ? data.error : `HTTP ${res.status}`;
-    throw new Error(`OneDrive 업로드 세션 발급 실패: ${detail}`);
-  }
+  let lastError: Error | null = null;
+  for (let sessionAttempt = 1; sessionAttempt <= SESSION_MAX_ATTEMPTS; sessionAttempt++) {
+    const { res, data } = await workerJson(view.workerUrl, '/onedrive/upload-session', {
+      method: 'POST',
+      body: { path: folderPath, fileName, fileSize: file.size },
+    });
+    if (!res.ok || !data || data.ok !== true) {
+      const detail = data && typeof data.error === 'string' ? data.error : `HTTP ${res.status}`;
+      throw new Error(`OneDrive 업로드 세션 발급 실패: ${detail}`);
+    }
 
-  if (data.done === true) {
-    const item = (data.item || {}) as Record<string, unknown>;
-    const itemId = String(item.id || '');
-    if (!itemId) throw new Error('OneDrive 빈 파일 업로드 응답에 항목 ID가 없습니다.');
-    return {
-      itemId,
-      path: oneDrivePathForNode(itemId),
-      rootFolder: view.rootFolder,
-      etag: String(item.eTag || item.cTag || ''),
-    };
-  }
+    if (data.done === true) {
+      const item = (data.item || {}) as Record<string, unknown>;
+      const itemId = String(item.id || '');
+      if (!itemId) throw new Error('OneDrive 빈 파일 업로드 응답에 항목 ID가 없습니다.');
+      return {
+        itemId,
+        path: oneDrivePathForNode(itemId),
+        rootFolder: view.rootFolder,
+        etag: String(item.eTag || item.cTag || ''),
+      };
+    }
 
-  const uploadUrl = String(data.uploadUrl || '');
-  if (!uploadUrl) throw new Error('OneDrive 업로드 세션 URL이 비어 있습니다.');
+    const uploadUrl = String(data.uploadUrl || '');
+    if (!uploadUrl) throw new Error('OneDrive 업로드 세션 URL이 비어 있습니다.');
 
-  const item = await uploadOneDriveChunks(uploadUrl, file, onProgress);
-  const itemId = typeof item.id === 'string' ? item.id : '';
-  if (!itemId) {
-    throw new Error('OneDrive 업로드가 완료되지 않았습니다. (항목 ID 없음)');
+    try {
+      const item = await uploadOneDriveChunks(uploadUrl, file, onProgress);
+      const itemId = typeof item.id === 'string' ? item.id : '';
+      if (!itemId) {
+        throw new Error('OneDrive 업로드가 완료되지 않았습니다. (항목 ID 없음)');
+      }
+      return {
+        itemId,
+        path: oneDrivePathForNode(itemId),
+        rootFolder: view.rootFolder,
+        etag: String(item.eTag || item.cTag || ''),
+      };
+    } catch (err) {
+      if (!(err instanceof UploadSessionExpiredError)) throw err;
+      lastError = err;
+      if (sessionAttempt < SESSION_MAX_ATTEMPTS) {
+        onProgress?.(5, `새 세션으로 재시도 중 ${sessionAttempt}/${SESSION_MAX_ATTEMPTS - 1}`);
+        await sleep(backoffMs(sessionAttempt));
+      }
+    }
   }
-  return {
-    itemId,
-    path: oneDrivePathForNode(itemId),
-    rootFolder: view.rootFolder,
-    etag: String(item.eTag || item.cTag || ''),
-  };
+  throw new Error(
+    `OneDrive 업로드 실패: ${SESSION_MAX_ATTEMPTS}번 시도했지만 완료하지 못했습니다. ` +
+      `(${lastError ? lastError.message : '원인 미상'}) 네트워크를 확인하고 다시 올려 주세요.`
+  );
 }
 
 export async function fetchOneDriveDirectDownloadUrl(

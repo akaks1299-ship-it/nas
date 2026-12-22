@@ -141,7 +141,7 @@ export function UploadProgressOverlay({ tasks, storageLabel, onClose }: UploadPr
                     {(task.status === 'uploading' || task.status === 'compressing') && (
                       <Loader2 className="w-3 h-3 animate-spin" />
                     )}
-                    {STATUS_LABEL[task.status]}
+                    {task.status === 'uploading' && task.statusText ? task.statusText : STATUS_LABEL[task.status]}
                     {(task.status === 'uploading' || task.status === 'compressing') && task.progress > 0
                       ? ` ${Math.round(task.progress)}%`
                       : ''}

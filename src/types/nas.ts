@@ -199,6 +199,8 @@ export interface UploadTask {
   /** 예: "1920×1280" */
   finalDimensions?: string;
   status: 'pending' | 'compressing' | 'uploading' | 'done' | 'error';
+  /** 재시도 중 같은 보조 상태 문구 */
+  statusText?: string;
   progress: number;
   provider: StorageEngine;
   errorMessage?: string;

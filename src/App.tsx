@@ -707,14 +707,17 @@ function NasWorkspaceApp() {
       const taskId = newTasks[i].id;
       updateTask(taskId, { status: 'uploading', progress: 2 });
       try {
-        await uploadNasFile(activeWorkspaceId, targetFolder, file, user, githubConfig, (percent) => {
-          updateTask(taskId, { progress: Math.max(2, Math.min(99, Math.round(percent))) });
+        await uploadNasFile(activeWorkspaceId, targetFolder, file, user, githubConfig, (percent, statusText) => {
+          updateTask(taskId, {
+            progress: Math.max(2, Math.min(99, Math.round(percent))),
+            statusText,
+          });
         });
-        updateTask(taskId, { status: 'done', progress: 100 });
+        updateTask(taskId, { status: 'done', progress: 100, statusText: undefined });
         uploadedCount += 1;
       } catch (err) {
         const msg = err instanceof Error ? err.message : '업로드 실패';
-        updateTask(taskId, { status: 'error', progress: 100, errorMessage: msg });
+        updateTask(taskId, { status: 'error', progress: 100, errorMessage: msg, statusText: undefined });
         failedCount += 1;
       }
     }

@@ -536,7 +536,7 @@ export async function uploadNasFile(
   file: File,
   user: User,
   githubConfig: GitHubStorageConfig | null,
-  onProgress?: (percent: number) => void
+  onProgress?: (percent: number, statusText?: string) => void
 ): Promise<string> {
   const nodeId = generateSafeId('fil');
   const rawName = truncate(file.name, SCHEMA_LIMITS.NODE_NAME_MAX) || 'untitled';
