@@ -10,7 +10,7 @@
  */
 
 const CACHE_PREFIX = 'gyeongnam-nas-';
-const CACHE_VERSION = 'v37';
+const CACHE_VERSION = 'v38';
 const CACHE_NAME = `${CACHE_PREFIX}${CACHE_VERSION}`;
 const BASE_PATH = '/nas/';
 
@@ -233,4 +233,61 @@ self.addEventListener('fetch', (event) => {
 
   // 그 밖의 동일 오리진 GET 은 네트워크 우선
   event.respondWith(networkFirst(request));
+});
+
+/* ------------------------- 업로드 푸시 알림 ------------------------- */
+// Worker(POST /push/notify)가 Web Push로 보낸 알림을 표시합니다.
+// payload: { title, body, url }
+
+self.addEventListener('push', (event) => {
+  let payload = {};
+  try {
+    payload = event.data ? event.data.json() : {};
+  } catch (error) {
+    payload = { body: event.data ? event.data.text() : '' };
+  }
+  const title = payload.title || '경남회관 NAS';
+  const options = {
+    body: payload.body || '새 파일이 올라왔습니다.',
+    icon: `${BASE_PATH}icon-192.png`,
+    badge: `${BASE_PATH}icon-192.png`,
+    tag: 'nas-upload',
+    data: { url: payload.url || BASE_PATH },
+  };
+  event.waitUntil(self.registration.showNotification(title, options));
+});
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const targetUrl = new URL(
+    (event.notification.data && event.notification.data.url) || BASE_PATH,
+    self.location.origin
+  ).href;
+  event.waitUntil(
+    (async () => {
+      const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+      for (const client of clients) {
+        if (client.url.startsWith(`${self.location.origin}${BASE_PATH}`) && 'focus' in client) {
+          await client.focus();
+          return;
+        }
+      }
+      await self.clients.openWindow(targetUrl);
+    })()
+  );
+});
+
+// 구독이 교체되면 같은 키로 다시 구독해 둡니다. Firestore 문서 갱신은
+// 다음에 앱을 열 때 클라이언트(syncPushSubscription)가 맞춥니다.
+self.addEventListener('pushsubscriptionchange', (event) => {
+  const applicationServerKey =
+    event.oldSubscription && event.oldSubscription.options
+      ? event.oldSubscription.options.applicationServerKey
+      : null;
+  if (!applicationServerKey) return;
+  event.waitUntil(
+    self.registration.pushManager
+      .subscribe({ userVisibleOnly: true, applicationServerKey })
+      .catch(() => undefined)
+  );
 });

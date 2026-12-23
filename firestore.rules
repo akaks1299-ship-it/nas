@@ -360,6 +360,28 @@ service cloud.firestore {
         (!('expiresAt' in data) || data.expiresAt == null || data.expiresAt is timestamp);
     }
 
+    // 업로드 푸시 알림 구독 (기기별 문서: {uid}_{기기해시})
+    // endpoint/p256dh/auth는 Web Push 구독 정보로, 멤버가 읽을 수 있어야
+    // 업로드한 사람의 토큰으로 Worker가 발송 대상을 조회할 수 있다.
+    function isValidPushSubscription(data, wsId) {
+      return data.keys().hasAll([
+          'uid', 'workspaceId', 'endpoint', 'p256dh', 'auth',
+          'userAgent', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'workspaceId', 'endpoint', 'p256dh', 'auth',
+          'userAgent', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.uid) &&
+        isValidId(data.workspaceId) && data.workspaceId == wsId &&
+        isHttpsUrl(data.endpoint) &&
+        data.p256dh is string && data.p256dh.size() >= 1 && data.p256dh.size() <= 200 &&
+        data.auth is string && data.auth.size() >= 1 && data.auth.size() <= 100 &&
+        data.userAgent is string && data.userAgent.size() <= 300 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     // =========================================================================
     // 1. Admins Collection
     // =========================================================================
@@ -734,6 +756,39 @@ service cloud.firestore {
           isAppAdmin() ||
           isWorkspaceAdmin(workspaceId) ||
           (isWorkspaceEditor(workspaceId) && existing().createdBy == request.auth.uid)
+        );
+      }
+
+      // 3h. Upload Push Subscriptions (기기별 Web Push 구독)
+      // 읽기: 멤버만 (Worker가 업로드한 사람 토큰으로 발송 대상을 조회한다)
+      // 쓰기: 본인 구독만 생성/수정. 삭제는 본인 또는 editor 이상 —
+      // 만료된 구독(푸시 서비스 404/410)은 발송한 editor의 토큰으로
+      // Worker가 정리해야 하므로 editor 삭제만 예외로 허용한다.
+      match /pushSubscriptions/{subId} {
+        allow get: if isSignedIn() && isValidId(workspaceId) && isValidId(subId) &&
+          (isWorkspaceMember(workspaceId) || isAppAdmin());
+        allow list: if isSignedIn() && isValidId(workspaceId) &&
+          (isWorkspaceMember(workspaceId) || isAppAdmin()) &&
+          existing().workspaceId == workspaceId;
+        allow create: if isVerified() && isValidId(workspaceId) && isValidId(subId) &&
+          isValidPushSubscription(incoming(), workspaceId) &&
+          incoming().uid == request.auth.uid &&
+          subId.matches('^' + request.auth.uid + '_[a-zA-Z0-9]+$') &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          (isWorkspaceMember(workspaceId) || isAppAdmin());
+        allow update: if isVerified() && isValidId(workspaceId) && isValidId(subId) &&
+          isValidPushSubscription(incoming(), workspaceId) &&
+          incoming().uid == existing().uid &&
+          incoming().uid == request.auth.uid &&
+          incoming().workspaceId == existing().workspaceId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (isWorkspaceMember(workspaceId) || isAppAdmin());
+        allow delete: if isVerified() && isValidId(workspaceId) && isValidId(subId) && (
+          isAppAdmin() ||
+          (isWorkspaceMember(workspaceId) && existing().uid == request.auth.uid) ||
+          isWorkspaceEditor(workspaceId)
         );
       }
     }

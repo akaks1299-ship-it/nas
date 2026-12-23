@@ -94,6 +94,7 @@ import { isTrashExpired } from './lib/trashRetention';
 import { downloadNodesAsZip, pickOutermost, safeZipSegment, todayStamp } from './lib/zipDownload';
 import { createAbortError, isAbortError } from './lib/downloadTransfer';
 import { restoreTrashedNodes, undoResultToast } from './lib/trashUndo';
+import { notifyUploadPush } from './lib/pushNotifications';
 
 /** 취소 가능한 짧은 대기 (여러 파일을 순서대로 저장할 때 파일 사이 간격용) */
 function waitWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
@@ -705,6 +706,7 @@ function NasWorkspaceApp() {
     // 3) 순차 업로드 + 진행률 갱신 (전용 업로드 화면이 uploadTasks를 실시간으로 그립니다)
     let uploadedCount = 0;
     let failedCount = 0;
+    let firstUploadedName = '';
     for (let i = 0; i < preparedFiles.length; i++) {
       const file = preparedFiles[i];
       const taskId = newTasks[i].id;
@@ -718,6 +720,7 @@ function NasWorkspaceApp() {
         });
         updateTask(taskId, { status: 'done', progress: 100, statusText: undefined });
         uploadedCount += 1;
+        if (!firstUploadedName) firstUploadedName = file.name;
       } catch (err) {
         const msg = err instanceof Error ? err.message : '업로드 실패';
         updateTask(taskId, { status: 'error', progress: 100, errorMessage: msg, statusText: undefined });
@@ -725,7 +728,20 @@ function NasWorkspaceApp() {
       }
     }
 
-    // 4) 작업 사진 올리기: 최종 저장 경로를 토스트로 알리고, 올린 폴더로 이동해 바로 보여 줍니다.
+    // 4) 다른 멤버 기기로 업로드 푸시 알림 (실패해도 업로드 결과에는 영향 없음,
+    //    폴더 업로드처럼 연속 호출되면 하나로 묶여 한 번만 갑니다)
+    if (uploadedCount > 0) {
+      notifyUploadPush({
+        workspaceId: activeWorkspaceId,
+        user,
+        uploaderName: myNickname || user.displayName || '팀원',
+        uploadedCount,
+        firstFileName: firstUploadedName,
+        storageConfig: githubConfig,
+      });
+    }
+
+    // 5) 작업 사진 올리기: 최종 저장 경로를 토스트로 알리고, 올린 폴더로 이동해 바로 보여 줍니다.
     if (options?.workPhotoPathLabel) {
       const pathLabel = options.workPhotoPathLabel;
       if (failedCount === 0) {

@@ -19,6 +19,7 @@ import type { NavSection, StorageEngine, UserMembershipRef, Workspace, Workspace
 import type { OneDriveQuota } from '../lib/onedriveStorage';
 import { formatBytes, getRoleLabel } from '../lib/validation';
 import { InstallAppButton } from './InstallAppButton';
+import { PushNotificationToggle } from './PushNotificationToggle';
 
 interface SidebarProps {
   user: User;
@@ -269,6 +270,11 @@ export function Sidebar({
           })}
         </div>
       </nav>
+
+      {/* 업로드 푸시 알림 토글 (이 기기 기준) */}
+      {activeWorkspace && (
+        <PushNotificationToggle workspaceId={activeWorkspace.id} uid={user.uid} />
+      )}
 
       {/* Real Storage Summary */}
       {activeWorkspace && (

@@ -21,6 +21,8 @@
  *   MS_TENANT             : (선택) 기본 consumers (개인 계정)
  *   ONEDRIVE_ROOT_FOLDER  : (선택) 기본 TeamVault-NAS
  *   ONEDRIVE_KV           : (바인딩) 토큰 회전 저장용 KV 네임스페이스
+ *   VAPID_PRIVATE_KEY     : 업로드 푸시 알림 VAPID 개인키 (secret, base64url raw 또는 JWK JSON)
+ *   VAPID_SUBJECT         : (선택) VAPID sub 클레임, 기본 https://akaks1299-ship-it.github.io/nas/
  *
  * 엔드포인트
  *   GET  /health                     : 인증 없이 동작 확인
@@ -37,6 +39,7 @@
  *   POST /onedrive/download-url      : { itemId } → @microsoft.graph.downloadUrl
  *   GET  /onedrive/content?itemId=   : (CORS 대비 프록시) 파일 본문 스트리밍
  *   POST /onedrive/delete            : { itemId } → OneDrive 항목 삭제
+ *   POST /push/notify                : { uploaderName, count, fileName } → 본인 제외 멤버 기기로 업로드 푸시 알림 (editor 이상)
  */
 
 const JWKS_URL =
@@ -1137,6 +1140,330 @@ async function handleOneDriveApi(request, env, url, path, caller, cors) {
   return json({ ok: false, error: 'not_found' }, 404, cors);
 }
 
+/* ---------------------- 업로드 푸시 알림 (Web Push) ---------------------- */
+/*
+ * RFC 8291(aes128gcm) 암호화와 RFC 8292(VAPID) JWT를 WebCrypto로 직접 구현합니다.
+ * 구독 정보는 Firestore workspaces/{wsId}/pushSubscriptions 문서에 있고,
+ * 업로드한 사람의 토큰으로 조회합니다(규칙상 멤버 읽기 허용).
+ * 만료된 구독(푸시 서비스 404/410)은 같은 토큰으로 문서를 삭제합니다
+ * (규칙상 editor 이상 삭제 허용).
+ */
+
+// src/lib/pushNotifications.ts의 VAPID_PUBLIC_KEY와 같은 값이어야 합니다.
+const VAPID_PUBLIC_KEY =
+  'BA9PFePzpml2GlDBo7lQFlC_l4N4rP90-Int8ov7Ct75QgQ6anww1b6ecu48tIspbCEAKX16ubaWyLcImtHxy1U';
+const VAPID_DEFAULT_SUBJECT = 'https://akaks1299-ship-it.github.io/nas/';
+
+function bytesToB64url(bytes) {
+  let binary = '';
+  for (const b of bytes) binary += String.fromCharCode(b);
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function concatBytes(...parts) {
+  const total = parts.reduce((sum, part) => sum + part.length, 0);
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const part of parts) {
+    out.set(part, offset);
+    offset += part.length;
+  }
+  return out;
+}
+
+async function hkdfExpand(prk, info, length) {
+  const blocks = [];
+  let previous = new Uint8Array(0);
+  let produced = 0;
+  for (let counter = 1; produced < length; counter += 1) {
+    previous = await hmac(prk, concatBytes(previous, info, new Uint8Array([counter])));
+    blocks.push(previous);
+    produced += previous.length;
+  }
+  return concatBytes(...blocks).slice(0, length);
+}
+
+/**
+ * RFC 8291 aes128gcm으로 payload를 암호화합니다.
+ * 반환값이 그대로 푸시 서비스로 보낼 본문입니다.
+ *   salt(16) || rs(4, big-endian) || idlen(1) || 발신 공개키(65) || 암호문
+ */
+async function encryptWebPushPayload({ p256dh, auth, payload }) {
+  const uaPublic = b64urlToBytes(String(p256dh || ''));
+  const authSecret = b64urlToBytes(String(auth || ''));
+  if (uaPublic.length !== 65 || uaPublic[0] !== 0x04) {
+    throw new Error('구독 공개키(p256dh)가 올바르지 않습니다.');
+  }
+  if (authSecret.length < 16) {
+    throw new Error('구독 인증 비밀(auth)이 올바르지 않습니다.');
+  }
+  const payloadBytes = typeof payload === 'string' ? enc.encode(payload) : payload;
+  const recordSize = 4096;
+  // 마지막 레코드 구분자(0x02) + GCM 태그(16)까지 한 레코드에 들어가야 합니다.
+  if (payloadBytes.length + 1 + 16 > recordSize) {
+    throw new Error('알림 내용이 너무 큽니다.');
+  }
+
+  // 1) 임시 ECDH 키 쌍으로 수신 기기와 공유 비밀을 만듭니다.
+  const ephemeral = await crypto.subtle.generateKey(
+    { name: 'ECDH', namedCurve: 'P-256' },
+    true,
+    ['deriveBits']
+  );
+  const asPublic = new Uint8Array(await crypto.subtle.exportKey('raw', ephemeral.publicKey));
+  const uaKey = await crypto.subtle.importKey(
+    'raw',
+    uaPublic,
+    { name: 'ECDH', namedCurve: 'P-256' },
+    false,
+    []
+  );
+  const ecdhSecret = new Uint8Array(
+    await crypto.subtle.deriveBits({ name: 'ECDH', public: uaKey }, ephemeral.privateKey, 256)
+  );
+
+  // 2) RFC 8291 §3.3: auth 비밀과 두 공개키로 IKM을 유도합니다.
+  const prkKey = await hmac(authSecret, ecdhSecret);
+  const keyInfo = concatBytes(enc.encode('WebPush: info\0'), uaPublic, asPublic);
+  const ikm = await hkdfExpand(prkKey, keyInfo, 32);
+
+  // 3) RFC 8188 aes128gcm: salt로 CEK와 nonce를 유도해 AES-128-GCM 암호화.
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const prk = await hmac(salt, ikm);
+  const cek = await hkdfExpand(prk, enc.encode('Content-Encoding: aes128gcm\0'), 16);
+  const nonce = await hkdfExpand(prk, enc.encode('Content-Encoding: nonce\0'), 12);
+  const aesKey = await crypto.subtle.importKey('raw', cek, { name: 'AES-GCM' }, false, [
+    'encrypt',
+  ]);
+  const ciphertext = new Uint8Array(
+    await crypto.subtle.encrypt(
+      { name: 'AES-GCM', iv: nonce },
+      aesKey,
+      concatBytes(payloadBytes, new Uint8Array([0x02]))
+    )
+  );
+
+  const header = new Uint8Array(16 + 4 + 1);
+  header.set(salt, 0);
+  new DataView(header.buffer).setUint32(16, recordSize, false);
+  header[20] = asPublic.length;
+  return concatBytes(header, asPublic, ciphertext);
+}
+
+/** VAPID_PRIVATE_KEY(base64url raw d 값 또는 JWK JSON)를 서명 키로 불러옵니다. */
+async function importVapidPrivateKey(rawValue) {
+  const raw = String(rawValue || '').trim();
+  if (!raw) throw new Error('Worker에 VAPID_PRIVATE_KEY가 설정되지 않았습니다.');
+  let jwk;
+  if (raw.startsWith('{')) {
+    jwk = JSON.parse(raw);
+  } else {
+    const publicBytes = b64urlToBytes(VAPID_PUBLIC_KEY);
+    jwk = {
+      kty: 'EC',
+      crv: 'P-256',
+      x: bytesToB64url(publicBytes.slice(1, 33)),
+      y: bytesToB64url(publicBytes.slice(33, 65)),
+      d: raw,
+    };
+  }
+  return crypto.subtle.importKey(
+    'jwk',
+    { kty: 'EC', crv: 'P-256', x: jwk.x, y: jwk.y, d: jwk.d, ext: true },
+    { name: 'ECDSA', namedCurve: 'P-256' },
+    false,
+    ['sign']
+  );
+}
+
+/** RFC 8292 VAPID JWT(ES256)를 만들어 Authorization 헤더 값을 반환합니다. */
+async function buildVapidAuthorization(endpoint, privateKeyRaw, subject) {
+  const audience = new URL(endpoint).origin;
+  const header = bytesToB64url(enc.encode(JSON.stringify({ typ: 'JWT', alg: 'ES256' })));
+  const claims = bytesToB64url(
+    enc.encode(
+      JSON.stringify({
+        aud: audience,
+        exp: Math.floor(Date.now() / 1000) + 12 * 60 * 60,
+        sub: subject || VAPID_DEFAULT_SUBJECT,
+      })
+    )
+  );
+  const signingInput = `${header}.${claims}`;
+  const key = await importVapidPrivateKey(privateKeyRaw);
+  // WebCrypto ECDSA 서명은 raw r||s 형식이라 JWS에 그대로 쓸 수 있습니다.
+  const signature = new Uint8Array(
+    await crypto.subtle.sign(
+      { name: 'ECDSA', hash: 'SHA-256' },
+      key,
+      enc.encode(signingInput)
+    )
+  );
+  return `vapid t=${signingInput}.${bytesToB64url(signature)}, k=${VAPID_PUBLIC_KEY}`;
+}
+
+function firestoreDocumentsBase(workerEnv) {
+  const projectId = workerEnv.FIREBASE_PROJECT_ID || '';
+  const databaseId =
+    workerEnv.FIRESTORE_DATABASE_ID || 'ai-studio-dc1b655c-e98f-4166-ab79-b16c40ed8095';
+  return `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(databaseId)}/documents`;
+}
+
+/** 워크스페이스의 푸시 구독 문서를 전부 읽습니다(호출자 토큰 사용). */
+async function listPushSubscriptions(workerEnv, caller, workspaceId) {
+  const base = firestoreDocumentsBase(workerEnv);
+  const collectionUrl =
+    `${base}/workspaces/${encodeURIComponent(workspaceId)}/pushSubscriptions`;
+  const subscriptions = [];
+  let pageToken = '';
+  for (let page = 0; page < 10; page += 1) {
+    const params = new URLSearchParams({ pageSize: '300' });
+    if (pageToken) params.set('pageToken', pageToken);
+    const res = await fetch(`${collectionUrl}?${params.toString()}`, {
+      headers: { Authorization: `Bearer ${caller.token}` },
+    });
+    if (!res.ok) {
+      throw new Error(`알림 구독 목록 조회 실패 (HTTP ${res.status})`);
+    }
+    const data = await res.json().catch(() => ({}));
+    for (const doc of Array.isArray(data.documents) ? data.documents : []) {
+      const fields = doc.fields || {};
+      subscriptions.push({
+        name: String(doc.name || ''),
+        uid: String(fields.uid?.stringValue || ''),
+        endpoint: String(fields.endpoint?.stringValue || ''),
+        p256dh: String(fields.p256dh?.stringValue || ''),
+        auth: String(fields.auth?.stringValue || ''),
+      });
+    }
+    pageToken = String(data.nextPageToken || '');
+    if (!pageToken) break;
+  }
+  return subscriptions;
+}
+
+/** 만료된 구독 문서를 삭제합니다(호출자 토큰, 규칙상 editor 이상 허용). */
+async function deletePushSubscriptionDoc(caller, documentName) {
+  try {
+    await fetch(`https://firestore.googleapis.com/v1/${documentName}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${caller.token}` },
+    });
+  } catch {
+    // 정리 실패는 다음 발송 때 다시 시도됩니다.
+  }
+}
+
+function sanitizeNotifyText(value, maxLength) {
+  return String(value || '')
+    .replace(/[\u0000-\u001f\u007f]/g, ' ')
+    .trim()
+    .slice(0, maxLength);
+}
+
+async function handlePushNotify(request, workerEnv, cors, caller, workspaceId) {
+  if (!workerEnv.VAPID_PRIVATE_KEY) {
+    return json(
+      { ok: false, error: 'Worker에 VAPID_PRIVATE_KEY가 설정되지 않았습니다.', code: 'push_not_configured' },
+      500,
+      cors
+    );
+  }
+  let body;
+  try {
+    body = await request.json();
+  } catch {
+    return json({ ok: false, error: 'JSON 본문이 필요합니다.' }, 400, cors);
+  }
+  const count = Math.floor(Number(body?.count));
+  if (!Number.isFinite(count) || count < 1 || count > 10000) {
+    return json({ ok: false, error: '올바른 파일 개수가 필요합니다.' }, 400, cors);
+  }
+  const uploaderName = sanitizeNotifyText(body?.uploaderName, 40) || '팀원';
+  const fileName = sanitizeNotifyText(body?.fileName, 120);
+  const payload = JSON.stringify({
+    title: '경남회관 NAS',
+    body:
+      count === 1 && fileName
+        ? `${uploaderName}님이 '${fileName}' 파일을 올렸습니다.`
+        : `${uploaderName}님이 파일 ${count}개를 올렸습니다.`,
+    url: '/nas/',
+  });
+
+  let subscriptions;
+  try {
+    subscriptions = await listPushSubscriptions(workerEnv, caller, workspaceId);
+  } catch (err) {
+    return json(
+      { ok: false, error: err instanceof Error ? err.message : '알림 구독 조회 실패' },
+      502,
+      cors
+    );
+  }
+
+  let sent = 0;
+  let failed = 0;
+  let removed = 0;
+  let skipped = 0;
+  const seenEndpoints = new Set();
+  const targets = [];
+  for (const sub of subscriptions) {
+    // 본인 기기와 중복 엔드포인트, 깨진 구독은 건너뜁니다.
+    if (!sub.endpoint || !sub.p256dh || !sub.auth || sub.uid === caller.uid) {
+      skipped += 1;
+      continue;
+    }
+    if (seenEndpoints.has(sub.endpoint)) {
+      skipped += 1;
+      continue;
+    }
+    seenEndpoints.add(sub.endpoint);
+    targets.push(sub);
+  }
+
+  await Promise.all(
+    targets.map(async (sub) => {
+      try {
+        const encrypted = await encryptWebPushPayload({
+          p256dh: sub.p256dh,
+          auth: sub.auth,
+          payload,
+        });
+        const authorization = await buildVapidAuthorization(
+          sub.endpoint,
+          workerEnv.VAPID_PRIVATE_KEY,
+          workerEnv.VAPID_SUBJECT
+        );
+        const res = await fetch(sub.endpoint, {
+          method: 'POST',
+          headers: {
+            Authorization: authorization,
+            'Content-Encoding': 'aes128gcm',
+            'Content-Type': 'application/octet-stream',
+            TTL: '86400',
+            Urgency: 'normal',
+            Topic: 'nas-upload',
+          },
+          body: encrypted,
+        });
+        if (res.status === 404 || res.status === 410) {
+          // 구독이 만료/해지된 기기 — 문서를 정리합니다.
+          removed += 1;
+          if (sub.name) await deletePushSubscriptionDoc(caller, sub.name);
+        } else if (res.ok) {
+          sent += 1;
+        } else {
+          failed += 1;
+        }
+      } catch {
+        failed += 1;
+      }
+    })
+  );
+
+  return json({ ok: true, sent, failed, removed, skipped }, 200, cors);
+}
+
 /* ------------------------------ router ----------------------------- */
 
 async function authenticate(request, workerEnv, cors) {
@@ -1261,6 +1588,27 @@ export default {
       }
     }
 
+    // 업로드 푸시 알림 (Firebase ID Token + 워크스페이스 editor 이상)
+    if (path === '/push/notify') {
+      if (request.method !== 'POST') {
+        return json({ ok: false, error: 'POST 요청만 지원합니다.' }, 405, cors);
+      }
+      const auth = await authenticate(request, workerEnv, cors);
+      if (auth.response) return auth.response;
+      const authz = await authorizeWorkspace(request, workerEnv, cors, auth.caller, 'editor');
+      if (authz.response) return authz.response;
+      try {
+        return await handlePushNotify(request, workerEnv, cors, auth.caller, authz.workspaceId);
+      } catch (err) {
+        const status = err && err.status ? err.status : 500;
+        return json(
+          { ok: false, error: err instanceof Error ? err.message : '알림 발송 실패' },
+          status,
+          cors
+        );
+      }
+    }
+
     // R2 저장소는 더 이상 사용하지 않으므로 presign은 원칙적으로 비활성화합니다.
     // 단, 옛 r2:// 파일의 영구 삭제(휴지통 비우기 등)를 위해 DELETE 목적만
     // Firebase 토큰 + 워크스페이스 멤버십(editor 이상) 확인 후 허용합니다.
@@ -1298,4 +1646,10 @@ export default {
   },
 };
 
-export { presignS3Url, verifyFirebaseIdToken };
+export {
+  presignS3Url,
+  verifyFirebaseIdToken,
+  encryptWebPushPayload,
+  buildVapidAuthorization,
+  VAPID_PUBLIC_KEY,
+};
