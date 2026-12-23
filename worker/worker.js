@@ -1568,11 +1568,16 @@ async function handlePushTest(workerEnv, cors, caller, workspaceId) {
  * 등록 정보는 ONEDRIVE_KV에 'gunchim-alarm:<해시>' 키로 저장합니다.
  * 키 해시는 syncCode+구독 엔드포인트로 만들어, 같은 구독+syncCode 조합만
  * 자기 등록을 덮어쓰거나 지울 수 있습니다.
+ * 크론이 매분 KV list를 호출하면 무료 한도(하루 1000회)를 넘으므로,
+ * 등록 키 목록은 인덱스 키 하나('gunchim-alarm-index', {키: 다음 발송 시각})에
+ * 유지하고 크론은 인덱스만 읽습니다. 인덱스가 없을 때만(배포 직후 1회)
+ * 기존 등록 키를 list로 읽어 인덱스를 만들어, 이미 등록된 알람도 그대로 동작합니다.
  * 크론 설정: 대시보드 Workers > teamvault-nas-r2 > Settings > Triggers >
  * Cron Triggers에 '* * * * *' (매분) 추가 필요.
  */
 
 const GUNCHIM_ALARM_PREFIX = 'gunchim-alarm:';
+const GUNCHIM_ALARM_INDEX_KEY = 'gunchim-alarm-index';
 const GUNCHIM_SYNC_CODE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{2,63}$/;
 
 /** 구독 1건에 Web Push 발송. 푸시 서비스 HTTP 상태를 반환합니다. */
@@ -1622,6 +1627,71 @@ async function gunchimAlarmKey(syncCode, endpoint) {
   return GUNCHIM_ALARM_PREFIX + (await sha256Hex(`${syncCode}\n${endpoint}`));
 }
 
+/** 인덱스 원본(JSON)을 {등록 키: 다음 발송 시각} 객체로 검증해 반환. 깨졌으면 null. */
+function parseGunchimAlarmIndex(raw) {
+  if (!raw) return null;
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+  const index = {};
+  for (const [key, nextAt] of Object.entries(parsed)) {
+    if (key.startsWith(GUNCHIM_ALARM_PREFIX) && Number.isFinite(Number(nextAt))) {
+      index[key] = Number(nextAt);
+    }
+  }
+  return index;
+}
+
+async function saveGunchimAlarmIndex(workerEnv, index) {
+  // 인덱스는 "마이그레이션 완료" 표시이기도 해서 만료 없이 유지합니다 (빈 객체여도).
+  return kvPut(workerEnv, GUNCHIM_ALARM_INDEX_KEY, JSON.stringify(index));
+}
+
+/**
+ * 알람 인덱스를 읽습니다. 인덱스가 없거나 깨졌으면 기존 등록 키를 list로
+ * 한 번만 읽어 인덱스를 만들어 저장합니다(배포 직후 마이그레이션).
+ * 마이그레이션에 실패하면 null을 반환해, 호출자가 인덱스를 덮어써
+ * 기존 등록을 고아로 만들지 않게 합니다.
+ */
+async function loadGunchimAlarmIndex(workerEnv) {
+  const existing = parseGunchimAlarmIndex(await kvGet(workerEnv, GUNCHIM_ALARM_INDEX_KEY));
+  if (existing) return existing;
+
+  const kv = onedriveKv(workerEnv);
+  if (!kv) return null;
+  const index = {};
+  try {
+    let cursor;
+    for (let page = 0; page < 10; page += 1) {
+      const listed = await kv.list({ prefix: GUNCHIM_ALARM_PREFIX, cursor });
+      for (const entry of listed.keys || []) {
+        let record = null;
+        try {
+          record = JSON.parse((await kv.get(entry.name)) || 'null');
+        } catch {
+          record = null;
+        }
+        const times = Array.isArray(record?.fireTimes)
+          ? record.fireTimes.map((item) => Number(item?.at)).filter(Number.isFinite)
+          : [];
+        if (record?.subscription && times.length > 0) {
+          index[entry.name] = Math.min(...times);
+        }
+      }
+      if (listed.list_complete || !listed.cursor) break;
+      cursor = listed.cursor;
+    }
+  } catch {
+    return null;
+  }
+  if (!(await saveGunchimAlarmIndex(workerEnv, index))) return null;
+  return index;
+}
+
 async function handleGunchimAlarm(request, workerEnv, cors) {
   if (!onedriveKv(workerEnv)) {
     return json({ ok: false, error: 'Worker에 ONEDRIVE_KV 바인딩이 없습니다.', code: 'kv_not_configured' }, 500, cors);
@@ -1643,7 +1713,12 @@ async function handleGunchimAlarm(request, workerEnv, cors) {
   const key = await gunchimAlarmKey(syncCode, sub.endpoint);
 
   if (request.method === 'DELETE') {
+    const index = await loadGunchimAlarmIndex(workerEnv);
     await kvDelete(workerEnv, key);
+    if (index && key in index) {
+      delete index[key];
+      await saveGunchimAlarmIndex(workerEnv, index);
+    }
     return json({ ok: true, removed: true }, 200, cors);
   }
 
@@ -1668,11 +1743,21 @@ async function handleGunchimAlarm(request, workerEnv, cors) {
     });
   }
   fireTimes.sort((a, b) => a.at - b.at);
+  // 인덱스를 먼저 확보(필요하면 기존 등록 마이그레이션)한 뒤 기록을 씁니다.
+  const index = await loadGunchimAlarmIndex(workerEnv);
+  if (!index) {
+    return json({ ok: false, error: '알람 등록 저장에 실패했습니다.', code: 'kv_write_failed' }, 502, cors);
+  }
   const record = { subscription: sub, fireTimes, updatedAt: now };
   // 마지막 발송 뒤 1시간이면 KV에서도 자동 삭제
   const ttlSeconds = Math.max(3600, Math.ceil((fireTimes[fireTimes.length - 1].at - now) / 1000) + 3600);
   const saved = await kvPut(workerEnv, key, JSON.stringify(record), { expirationTtl: ttlSeconds });
   if (!saved) {
+    return json({ ok: false, error: '알람 등록 저장에 실패했습니다.', code: 'kv_write_failed' }, 502, cors);
+  }
+  index[key] = fireTimes[0].at;
+  if (!(await saveGunchimAlarmIndex(workerEnv, index))) {
+    // 기록은 있지만 인덱스에 없으면 크론이 찾지 못하므로 실패로 알립니다(재시도 가능).
     return json({ ok: false, error: '알람 등록 저장에 실패했습니다.', code: 'kv_write_failed' }, 502, cors);
   }
   return json({ ok: true, registered: fireTimes.length }, 200, cors);
@@ -1689,17 +1774,17 @@ async function runGunchimAlarmCron(workerEnv) {
   const now = Date.now();
   const horizon = now + 65000;
 
-  const keys = [];
-  let cursor;
-  for (let page = 0; page < 10; page += 1) {
-    const listed = await kv.list({ prefix: GUNCHIM_ALARM_PREFIX, cursor });
-    for (const entry of listed.keys || []) keys.push(entry.name);
-    if (listed.list_complete || !listed.cursor) break;
-    cursor = listed.cursor;
-  }
+  // list 대신 인덱스 키 하나만 읽습니다 (인덱스가 없을 때만 1회 마이그레이션).
+  const index = await loadGunchimAlarmIndex(workerEnv);
+  if (!index) return;
+  const dueEntries = Object.entries(index).filter(([, nextAt]) => nextAt <= horizon);
+  if (dueEntries.length === 0) return;
+
+  // 처리 결과로 인덱스에 반영할 변경: 키 -> 새 다음 발송 시각, 또는 null(제거)
+  const indexChanges = new Map();
 
   await Promise.all(
-    keys.map(async (key) => {
+    dueEntries.map(async ([key]) => {
       let record;
       try {
         record = JSON.parse((await kv.get(key)) || 'null');
@@ -1708,11 +1793,17 @@ async function runGunchimAlarmCron(workerEnv) {
       }
       if (!record || !record.subscription || !Array.isArray(record.fireTimes)) {
         await kvDelete(workerEnv, key);
+        indexChanges.set(key, null);
         return;
       }
       const due = record.fireTimes.filter((item) => item.at <= horizon);
-      if (due.length === 0) return;
       const remaining = record.fireTimes.filter((item) => item.at > horizon);
+      if (due.length === 0) {
+        // 인덱스의 다음 시각이 실제 기록과 어긋난 경우 실제 값으로 맞춥니다.
+        if (remaining.length > 0) indexChanges.set(key, Math.min(...remaining.map((item) => item.at)));
+        else indexChanges.set(key, null);
+        return;
+      }
 
       let subscriptionGone = false;
       for (const item of due) {
@@ -1734,14 +1825,32 @@ async function runGunchimAlarmCron(workerEnv) {
 
       if (subscriptionGone || remaining.length === 0) {
         await kvDelete(workerEnv, key);
+        indexChanges.set(key, null);
       } else {
         record.fireTimes = remaining;
         record.updatedAt = Date.now();
         const ttlSeconds = Math.max(3600, Math.ceil((remaining[remaining.length - 1].at - Date.now()) / 1000) + 3600);
         await kvPut(workerEnv, key, JSON.stringify(record), { expirationTtl: ttlSeconds });
+        indexChanges.set(key, Math.min(...remaining.map((item) => item.at)));
       }
     })
   );
+
+  if (indexChanges.size === 0) return;
+  // 발송 대기(최대 65초) 중 새로 등록/취소된 항목을 덮어쓰지 않도록
+  // 인덱스를 다시 읽어, 처리한 키가 그사이 바뀌지 않았을 때만 반영합니다.
+  const fresh = parseGunchimAlarmIndex(await kvGet(workerEnv, GUNCHIM_ALARM_INDEX_KEY)) || index;
+  let changed = false;
+  for (const [key, nextAt] of indexChanges) {
+    if (fresh[key] !== index[key]) continue; // 그사이 재등록/취소됨
+    if (nextAt === null) {
+      if (key in fresh) { delete fresh[key]; changed = true; }
+    } else if (fresh[key] !== nextAt) {
+      fresh[key] = nextAt;
+      changed = true;
+    }
+  }
+  if (changed) await saveGunchimAlarmIndex(workerEnv, fresh);
 }
 
 /* ------------------------------ router ----------------------------- */
