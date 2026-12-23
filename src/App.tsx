@@ -162,8 +162,25 @@ function NasWorkspaceApp() {
   const { toast, showToast, handleToastAction, dismissToast } = useToast();
   // 내 호칭 수정 모달 (사이드바 프로필 영역 · 팀원 관리에서 열기)
   const [nicknameEditOpen, setNicknameEditOpen] = useState(false);
-  // 퀵메모 (이스터에그 — 상단 제목 클릭으로 열기)
+  // 퀵메모 (이스터에그 — 버전 표시를 세 번 누르면 열기)
   const [quickMemoOpen, setQuickMemoOpen] = useState(false);
+  const versionClickRef = useRef<{ count: number; firstAt: number }>({ count: 0, firstAt: 0 });
+  const handleVersionClick = () => {
+    const now = Date.now();
+    const clicks = versionClickRef.current;
+    // 첫 클릭 후 1초 안에 세 번 눌러야 열린다.
+    if (now - clicks.firstAt > 1000) {
+      clicks.count = 1;
+      clicks.firstAt = now;
+      return;
+    }
+    clicks.count += 1;
+    if (clicks.count >= 3) {
+      clicks.count = 0;
+      clicks.firstAt = 0;
+      setQuickMemoOpen(true);
+    }
+  };
   // OneDrive 실제 드라이브 잔여 용량(참고 표시) — NAS 저장 상한(100GB)과 별개
   const [oneDriveQuota, setOneDriveQuota] = useState<OneDriveQuota | null>(null);
   // 오프라인 여부와 실시간 구독 오류 (배너 표시용)
@@ -1405,7 +1422,7 @@ function NasWorkspaceApp() {
                   currentRole={currentRole}
                   currentUserId={user.uid}
                   nicknameByUid={nicknameByUid}
-                  onVersionClick={() => setQuickMemoOpen(true)}
+                  onVersionClick={handleVersionClick}
                   githubConnected={workspace.githubConnected}
                   storageEngine={storageEngine}
                   storageUsage={storageUsage}
@@ -1606,7 +1623,14 @@ function NasWorkspaceApp() {
       )}
 
       {/* 퀵메모 (이스터에그) */}
-      {quickMemoOpen && <QuickMemo onClose={() => setQuickMemoOpen(false)} />}
+      {quickMemoOpen && workspace && (
+        <QuickMemo
+          workspaceId={workspace.id}
+          nickname={myNickname || user?.displayName || '팀원'}
+          canEdit={canEditWorkspace(currentRole)}
+          onClose={() => setQuickMemoOpen(false)}
+        />
+      )}
 
       {/* Incoming Share Link Modal */}
       {incomingShare && (

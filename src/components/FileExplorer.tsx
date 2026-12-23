@@ -80,7 +80,7 @@ interface FileExplorerProps {
   currentUserId: string;
   /** uid -> 멤버 호칭 (호칭 열·검색에서 구글 이름 대신 표시) */
   nicknameByUid?: Record<string, string>;
-  /** 버전 배지 클릭 (퀵메모 이스터에그) */
+  /** 버전 배지 클릭 (세 번 누르면 퀵메모 이스터에그) */
   onVersionClick?: () => void;
   githubConnected: boolean;
   storageEngine?: StorageEngine;

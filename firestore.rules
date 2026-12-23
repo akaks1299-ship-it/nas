@@ -390,6 +390,16 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    // 퀵메모 (워크스페이스 공유 메모 문서 하나: quickMemo/main)
+    // 멤버 전원이 읽고, editor 이상만 고칠 수 있다. 날짜 만료는 없다.
+    function isValidQuickMemo(data) {
+      return data.keys().hasAll(['text', 'updatedBy', 'updatedAt']) &&
+        data.keys().hasOnly(['text', 'updatedBy', 'updatedAt']) &&
+        data.text is string && data.text.size() <= 10000 &&
+        data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 50 &&
+        data.updatedAt is timestamp;
+    }
+
     // =========================================================================
     // 1. Admins Collection
     // =========================================================================
@@ -793,6 +803,25 @@ service cloud.firestore {
           (isWorkspaceMember(workspaceId) && existing().uid == request.auth.uid) ||
           isWorkspaceEditor(workspaceId)
         );
+      }
+
+      // 3i. Quick Memo (멤버 공유 메모)
+      // 읽기: 멤버 전원. 쓰기: editor 이상만 (열람자는 읽기 전용).
+      match /quickMemo/{memoId} {
+        allow get: if isSignedIn() && isValidId(workspaceId) && memoId == 'main' &&
+          (isWorkspaceMember(workspaceId) || isAppAdmin());
+        allow list: if isSignedIn() && isValidId(workspaceId) &&
+          (isWorkspaceMember(workspaceId) || isAppAdmin());
+        allow create: if isVerified() && isValidId(workspaceId) && memoId == 'main' &&
+          isValidQuickMemo(incoming()) &&
+          incoming().updatedAt == request.time &&
+          (isWorkspaceEditor(workspaceId) || isAppAdmin());
+        allow update: if isVerified() && isValidId(workspaceId) && memoId == 'main' &&
+          isValidQuickMemo(incoming()) &&
+          incoming().updatedAt == request.time &&
+          (isWorkspaceEditor(workspaceId) || isAppAdmin());
+        allow delete: if isVerified() && isValidId(workspaceId) && memoId == 'main' &&
+          (isWorkspaceEditor(workspaceId) || isAppAdmin());
       }
     }
 
