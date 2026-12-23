@@ -10,7 +10,7 @@
  */
 
 const CACHE_PREFIX = 'gyeongnam-nas-';
-const CACHE_VERSION = 'v42';
+const CACHE_VERSION = 'v43';
 const CACHE_NAME = `${CACHE_PREFIX}${CACHE_VERSION}`;
 const BASE_PATH = '/nas/';
 
@@ -250,7 +250,7 @@ self.addEventListener('push', (event) => {
   const options = {
     body: payload.body || '새 파일이 올라왔습니다.',
     icon: `${BASE_PATH}icon-192.png`,
-    badge: `${BASE_PATH}icon-192.png`,
+    badge: `${BASE_PATH}badge.svg`,
     tag: 'nas-upload',
     data: { url: payload.url || BASE_PATH },
   };
