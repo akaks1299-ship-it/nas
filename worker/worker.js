@@ -40,6 +40,7 @@
  *   GET  /onedrive/content?itemId=   : (CORS 대비 프록시) 파일 본문 스트리밍
  *   POST /onedrive/delete            : { itemId } → OneDrive 항목 삭제
  *   POST /push/notify                : { kind: 'workPhoto'|'file'|'folder', uploaderName, count, fileName } → 그 종류를 켜 둔 멤버 기기로 푸시 알림 (editor 이상)
+ *   POST /push/test                  : 호출자 본인의 구독 기기로만 테스트 푸시 (멤버) → { sent, failed, removed, subscriptions }
  *   POST /gunchim/alarm              : { subscription, fireTimes, syncCode } → 검침 알람 푸시 등록 (KV 저장)
  *   DELETE /gunchim/alarm            : { subscription, syncCode } → 검침 알람 푸시 등록 취소
  *   scheduled (크론 매분)             : 발송 시각 된 검침 알람 푸시 발송
@@ -1437,7 +1438,8 @@ async function handlePushNotify(request, workerEnv, cors, caller, workspaceId) {
       continue;
     }
     // 이 기기에서 해당 종류 알림을 꺼 뒀으면 보내지 않습니다.
-    if (!sub.preferences?.[kind]) {
+    const prefs = sub.preferences || { workPhoto: true, file: false, folder: false };
+    if (!prefs[kind]) {
       skipped += 1;
       continue;
     }
@@ -1469,6 +1471,79 @@ async function handlePushNotify(request, workerEnv, cors, caller, workspaceId) {
   );
 
   return json({ ok: true, sent, failed, removed, skipped }, 200, cors);
+}
+
+/**
+ * 테스트 푸시: 호출자 본인의 구독 기기로만 보냅니다(알림 진단용).
+ * 종류 선택(preferences)은 보지 않으므로, 이게 오면 구독·발송 경로는 정상이고
+ * 업로드 알림이 안 오는 건 종류 설정이나 올린 사람 쪽 문제로 좁혀집니다.
+ */
+async function handlePushTest(workerEnv, cors, caller, workspaceId) {
+  if (!workerEnv.VAPID_PRIVATE_KEY) {
+    return json(
+      { ok: false, error: 'Worker에 VAPID_PRIVATE_KEY가 설정되지 않았습니다.', code: 'push_not_configured' },
+      500,
+      cors
+    );
+  }
+  let subscriptions;
+  try {
+    subscriptions = await listPushSubscriptions(workerEnv, caller, workspaceId);
+  } catch (err) {
+    return json(
+      { ok: false, error: err instanceof Error ? err.message : '알림 구독 조회 실패' },
+      502,
+      cors
+    );
+  }
+
+  // 본인 구독만, 중복 엔드포인트와 깨진 구독은 제외합니다.
+  const seenEndpoints = new Set();
+  const targets = [];
+  for (const sub of subscriptions) {
+    if (sub.uid !== caller.uid || !sub.endpoint || !sub.p256dh || !sub.auth) continue;
+    if (seenEndpoints.has(sub.endpoint)) continue;
+    seenEndpoints.add(sub.endpoint);
+    targets.push(sub);
+  }
+
+  const payload = JSON.stringify({
+    title: '경남회관 NAS',
+    body: '테스트 알림입니다. 알림이 잘 오고 있어요.',
+    url: '/nas/',
+  });
+
+  let sent = 0;
+  let failed = 0;
+  let removed = 0;
+  await Promise.all(
+    targets.map(async (sub) => {
+      try {
+        const status = await sendWebPush(workerEnv, sub, payload, {
+          topic: 'nas-test',
+          urgency: 'high',
+          ttl: '300',
+        });
+        if (status === 404 || status === 410) {
+          // 구독이 만료/해지된 기기 — 문서를 정리합니다.
+          removed += 1;
+          if (sub.name) await deletePushSubscriptionDoc(caller, sub.name);
+        } else if (status >= 200 && status < 300) {
+          sent += 1;
+        } else {
+          failed += 1;
+        }
+      } catch {
+        failed += 1;
+      }
+    })
+  );
+
+  return json(
+    { ok: true, sent, failed, removed, subscriptions: targets.length },
+    200,
+    cors
+  );
 }
 
 /* ------------------- 검침 앱 계획 알람 푸시 (GUNCHIM) ------------------- */
@@ -1814,6 +1889,27 @@ export default {
         const status = err && err.status ? err.status : 500;
         return json(
           { ok: false, error: err instanceof Error ? err.message : '알림 발송 실패' },
+          status,
+          cors
+        );
+      }
+    }
+
+    // 테스트 푸시 (Firebase ID Token + 워크스페이스 멤버, 본인 기기로만 발송)
+    if (path === '/push/test') {
+      if (request.method !== 'POST') {
+        return json({ ok: false, error: 'POST 요청만 지원합니다.' }, 405, cors);
+      }
+      const auth = await authenticate(request, workerEnv, cors);
+      if (auth.response) return auth.response;
+      const authz = await authorizeWorkspace(request, workerEnv, cors, auth.caller, 'viewer');
+      if (authz.response) return authz.response;
+      try {
+        return await handlePushTest(workerEnv, cors, auth.caller, authz.workspaceId);
+      } catch (err) {
+        const status = err && err.status ? err.status : 500;
+        return json(
+          { ok: false, error: err instanceof Error ? err.message : '테스트 알림 발송 실패' },
           status,
           cors
         );

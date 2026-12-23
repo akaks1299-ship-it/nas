@@ -6,6 +6,7 @@ import {
   enablePushNotifications,
   getPushPreferences,
   getPushToggleState,
+  sendTestPushNotification,
   syncPushSubscription,
   updatePushPreferences,
   type PushPreferences,
@@ -37,11 +38,15 @@ export function PushNotificationToggle({ workspaceId, uid }: PushNotificationTog
   const [busy, setBusy] = useState(false);
   const [prefsBusy, setPrefsBusy] = useState(false);
   const [error, setError] = useState('');
+  const [testBusy, setTestBusy] = useState(false);
+  const [testMessage, setTestMessage] = useState('');
+  const [testFailed, setTestFailed] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
     setState('loading');
     setError('');
+    setTestMessage('');
     // 구독 엔드포인트가 교체됐으면 문서부터 맞추고 상태·선택값을 다시 읽습니다.
     void syncPushSubscription(workspaceId, uid).then(async () => {
       const [next, prefs] = await Promise.all([
@@ -95,6 +100,45 @@ export function PushNotificationToggle({ workspaceId, uid }: PushNotificationTog
       setError('알림 종류를 저장하지 못했습니다. 잠시 후 다시 시도해 주세요.');
     } finally {
       setPrefsBusy(false);
+    }
+  };
+
+  const handleTest = async () => {
+    if (testBusy) return;
+    setTestBusy(true);
+    setTestMessage('');
+    setTestFailed(false);
+    try {
+      const result = await sendTestPushNotification(workspaceId);
+      if (result.subscriptions === 0) {
+        setTestFailed(true);
+        setTestMessage('구독이 없습니다. 알림을 껐다가 다시 켜 보세요.');
+      } else if (result.sent > 0) {
+        const extras = [
+          result.failed > 0 ? `실패 ${result.failed}개` : '',
+          result.removed > 0 ? `만료 정리 ${result.removed}개` : '',
+        ]
+          .filter(Boolean)
+          .join(', ');
+        setTestMessage(
+          `보냄 ${result.sent}개${extras ? ` (${extras})` : ''} — 잠시 뒤 알림이 오는지 확인해 보세요.`
+        );
+      } else {
+        setTestFailed(true);
+        setTestMessage(
+          result.removed > 0
+            ? '구독이 만료되어 정리했습니다. 알림을 껐다가 다시 켜 보세요.'
+            : `보내지 못했습니다. (실패 ${result.failed}개) 잠시 후 다시 시도해 주세요.`
+        );
+      }
+    } catch (err) {
+      console.warn('테스트 알림 실패:', err);
+      setTestFailed(true);
+      setTestMessage(
+        err instanceof Error ? err.message : '테스트 알림을 보내지 못했습니다.'
+      );
+    } finally {
+      setTestBusy(false);
     }
   };
 
@@ -163,6 +207,30 @@ export function PushNotificationToggle({ workspaceId, uid }: PushNotificationTog
               {label}
             </label>
           ))}
+        </div>
+      )}
+      {isOn && (
+        <div className="mt-2.5">
+          <button
+            type="button"
+            disabled={testBusy}
+            onClick={() => void handleTest()}
+            className={`flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-medium text-slate-700 ${
+              testBusy ? 'opacity-50 cursor-not-allowed' : 'hover:bg-slate-50 cursor-pointer'
+            }`}
+          >
+            {testBusy && <Loader2 className="w-3 h-3 animate-spin text-slate-500" />}
+            테스트 알림 보내기
+          </button>
+          {testMessage && (
+            <p
+              className={`mt-1.5 text-[11px] leading-relaxed ${
+                testFailed ? 'text-red-600' : 'text-emerald-700'
+              }`}
+            >
+              {testMessage}
+            </p>
+          )}
         </div>
       )}
       {error && <p className="mt-1 text-[11px] text-red-600">{error}</p>}

@@ -1,6 +1,6 @@
 import type { User } from 'firebase/auth';
 import { deleteDoc, doc, getDoc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
-import { db } from './firebase';
+import { auth, db } from './firebase';
 import { resolveOneDriveWorkerUrl } from './onedriveStorage';
 import type { GitHubStorageConfig, UploadNotifyKind } from '../types/nas';
 
@@ -377,4 +377,63 @@ export function notifyUploadPush(params: {
     void sendUploadNotify(pending);
   }, NOTIFY_COALESCE_MS);
   pendingNotifies.set(pendingKey, pending);
+}
+
+/* ------------------------- 테스트 알림 (진단용) ------------------------- */
+
+export interface PushTestResult {
+  /** 푸시 서비스가 받아 준 기기 수 */
+  sent: number;
+  /** 발송에 실패한 기기 수 */
+  failed: number;
+  /** 구독이 만료돼 정리한 기기 수 */
+  removed: number;
+  /** 서버에 등록된 본인 구독 기기 수 (0이면 구독 자체가 없음) */
+  subscriptions: number;
+}
+
+/**
+ * 본인 구독 기기로만 테스트 푸시를 보냅니다(Worker POST /push/test).
+ * 알림이 안 올 때 구독·발송 경로가 살아 있는지 확인하는 진단용입니다.
+ * 실패하면 사유를 담은 Error를 던집니다.
+ */
+export async function sendTestPushNotification(
+  workspaceId: string,
+  storageConfig?: GitHubStorageConfig | null
+): Promise<PushTestResult> {
+  const user = auth.currentUser;
+  if (!user) throw new Error('로그인이 필요합니다. 다시 로그인한 뒤 시도해 주세요.');
+  const token = await user.getIdToken();
+  const workerUrl = resolveOneDriveWorkerUrl(storageConfig);
+  let res: Response;
+  try {
+    res = await fetch(`${workerUrl}/push/test`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+        'X-Workspace-Id': workspaceId,
+      },
+      body: JSON.stringify({}),
+    });
+  } catch {
+    throw new Error('알림 서버에 연결하지 못했습니다. 네트워크를 확인해 주세요.');
+  }
+  const data = (await res.json().catch(() => null)) as {
+    ok?: boolean;
+    error?: string;
+    sent?: number;
+    failed?: number;
+    removed?: number;
+    subscriptions?: number;
+  } | null;
+  if (!res.ok || !data || data.ok !== true) {
+    throw new Error(data?.error || `테스트 알림 요청에 실패했습니다. (HTTP ${res.status})`);
+  }
+  return {
+    sent: Number(data.sent) || 0,
+    failed: Number(data.failed) || 0,
+    removed: Number(data.removed) || 0,
+    subscriptions: Number(data.subscriptions) || 0,
+  };
 }
