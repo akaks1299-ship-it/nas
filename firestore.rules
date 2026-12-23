@@ -487,8 +487,7 @@ service cloud.firestore {
         allow get: if isSignedIn() && isValidId(workspaceId) && isValidId(memberId) &&
           (isWorkspaceMember(workspaceId) || isAppAdmin());
         allow list: if isSignedIn() && isValidId(workspaceId) &&
-          (isWorkspaceMember(workspaceId) || isAppAdmin()) &&
-          existing().workspaceId == workspaceId;
+          (isWorkspaceMember(workspaceId) || isAppAdmin());
         allow create: if isVerified() && isValidId(workspaceId) && isValidId(memberId) &&
           isValidWorkspaceMember(incoming(), workspaceId, memberId) &&
           incoming().joinedAt == request.time &&
@@ -570,8 +569,7 @@ service cloud.firestore {
         allow get: if isSignedIn() && isValidId(workspaceId) && isValidId(nodeId) &&
           (isWorkspaceMember(workspaceId) || isAppAdmin());
         allow list: if isSignedIn() && isValidId(workspaceId) &&
-          (isWorkspaceMember(workspaceId) || isAppAdmin()) &&
-          existing().workspaceId == workspaceId;
+          (isWorkspaceMember(workspaceId) || isAppAdmin());
         allow create: if isVerified() && isValidId(workspaceId) && isValidId(nodeId) &&
           isValidNasNode(incoming(), workspaceId, nodeId) &&
           incoming().createdBy == request.auth.uid &&
@@ -675,8 +673,7 @@ service cloud.firestore {
         allow get: if isSignedIn() && isValidId(workspaceId) && isValidId(activityId) &&
           (isWorkspaceMember(workspaceId) || isAppAdmin());
         allow list: if isSignedIn() && isValidId(workspaceId) &&
-          (isWorkspaceMember(workspaceId) || isAppAdmin()) &&
-          existing().workspaceId == workspaceId;
+          (isWorkspaceMember(workspaceId) || isAppAdmin());
         allow create: if isVerified() && isValidId(workspaceId) && isValidId(activityId) &&
           isValidActivityLog(incoming(), workspaceId) &&
           incoming().actorId == request.auth.uid &&
@@ -731,8 +728,7 @@ service cloud.firestore {
           isAppAdmin()
         );
         allow list: if isSignedIn() && isValidId(workspaceId) &&
-          (isWorkspaceMember(workspaceId) || isAppAdmin()) &&
-          existing().workspaceId == workspaceId;
+          (isWorkspaceMember(workspaceId) || isAppAdmin());
         allow create: if isVerified() && isValidId(workspaceId) && isValidId(shareId) &&
           isValidShareLink(incoming(), shareId) &&
           incoming().workspaceId == workspaceId &&
@@ -776,8 +772,7 @@ service cloud.firestore {
         allow get: if isSignedIn() && isValidId(workspaceId) && isValidId(subId) &&
           (isWorkspaceMember(workspaceId) || isAppAdmin());
         allow list: if isSignedIn() && isValidId(workspaceId) &&
-          (isWorkspaceMember(workspaceId) || isAppAdmin()) &&
-          existing().workspaceId == workspaceId;
+          (isWorkspaceMember(workspaceId) || isAppAdmin());
         allow create: if isVerified() && isValidId(workspaceId) && isValidId(subId) &&
           isValidPushSubscription(incoming(), workspaceId) &&
           incoming().uid == request.auth.uid &&
