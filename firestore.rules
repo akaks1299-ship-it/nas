@@ -1,3 +1,10 @@
+// ============================================================================
+// 경남회관 NAS + 밤(Bam-NAS) 공용 Firestore 규칙 (합본)
+// 두 앱이 같은 Firebase 프로젝트·데이터베이스를 쓰므로 규칙은 하나만 게시됩니다.
+// 어느 저장소에서 게시해도 동일하도록 양쪽 firestore.rules를 같게 유지하세요.
+// - 일반 워크스페이스: 경남회관 NAS 최신 규칙 (푸시 구독·퀵 메모·초대/공유 만료 포함)
+// - 밤 워크스페이스(bam_personal_chadobeom): ckehqja@gmail.com 단독 잠금 (3-B 블록)
+// ============================================================================
 rules_version = '2';
 
 service cloud.firestore {
@@ -18,6 +25,15 @@ service cloud.firestore {
 
     function isVerified() {
       return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    // =========================================================================
+    // 밤 (Bam-NAS) 개인 전용 잠금 — ckehqja@gmail.com 단독 허용 (클라이언트·Worker 와 동일 기준)
+    // =========================================================================
+    function isBamOwner() {
+      return request.auth != null &&
+        request.auth.token.email == 'ckehqja@gmail.com' &&
+        request.auth.token.email_verified == true;
     }
 
     function isValidId(id) {
@@ -435,22 +451,27 @@ service cloud.firestore {
       allow delete: if isAppAdmin() && isValidId(userId);
 
       match /memberships/{workspaceId} {
-        allow get: if isSignedIn() && isValidId(userId) && isValidId(workspaceId) && (isOwner(userId) || isAppAdmin());
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(workspaceId) &&
+          (workspaceId != 'bam_personal_chadobeom' || isBamOwner()) &&
+          (isOwner(userId) || (isAppAdmin() && workspaceId != 'bam_personal_chadobeom'));
         allow list: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAppAdmin());
-        allow create: if isVerified() && isValidId(userId) && isValidId(workspaceId) && isOwner(userId) &&
+        allow create: if isVerified() && isValidId(userId) && isValidId(workspaceId) && (workspaceId != 'bam_personal_chadobeom' || isBamOwner()) && isOwner(userId) &&
           isValidMembershipRef(incoming(), workspaceId) &&
           incoming().joinedAt == request.time &&
           existsAfter(memberPath(workspaceId, userId));
         allow update: if isVerified() && isValidId(userId) && isValidId(workspaceId) &&
+          (workspaceId != 'bam_personal_chadobeom' || isBamOwner()) &&
           isValidMembershipRef(incoming(), workspaceId) && (
-            isAppAdmin() || (
+            (isAppAdmin() && workspaceId != 'bam_personal_chadobeom') || (
               isOwner(userId) &&
               incoming().workspaceId == existing().workspaceId &&
               incoming().joinedAt == existing().joinedAt &&
               incoming().diff(existing()).affectedKeys().hasOnly(['workspaceName', 'role'])
             )
           );
-        allow delete: if isVerified() && isValidId(userId) && isValidId(workspaceId) && (isOwner(userId) || isAppAdmin());
+        allow delete: if isVerified() && isValidId(userId) && isValidId(workspaceId) &&
+          (workspaceId != 'bam_personal_chadobeom' || isBamOwner()) &&
+          (isOwner(userId) || (isAppAdmin() && workspaceId != 'bam_personal_chadobeom'));
       }
     }
 
@@ -459,9 +480,9 @@ service cloud.firestore {
     // =========================================================================
 
     match /workspaces/{workspaceId} {
-      allow get: if isSignedIn() && isValidId(workspaceId) && (isWorkspaceMember(workspaceId) || isAppAdmin());
-      allow list: if isSignedIn() && (existing().ownerId == request.auth.uid || isAppAdmin());
-      allow create: if isVerified() && isValidId(workspaceId) &&
+      allow get: if workspaceId != 'bam_personal_chadobeom' && isSignedIn() && isValidId(workspaceId) && (isWorkspaceMember(workspaceId) || isAppAdmin());
+      allow list: if workspaceId != 'bam_personal_chadobeom' && isSignedIn() && (existing().ownerId == request.auth.uid || isAppAdmin());
+      allow create: if workspaceId != 'bam_personal_chadobeom' && isVerified() && isValidId(workspaceId) &&
         isValidWorkspace(incoming(), workspaceId) &&
         incoming().ownerId == request.auth.uid &&
         incoming().totalFiles == 0 &&
@@ -469,7 +490,7 @@ service cloud.firestore {
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
         existsAfter(memberPath(workspaceId, request.auth.uid));
-      allow update: if isVerified() && isValidId(workspaceId) &&
+      allow update: if workspaceId != 'bam_personal_chadobeom' && isVerified() && isValidId(workspaceId) &&
         isValidWorkspace(incoming(), workspaceId) &&
         incoming().id == existing().id &&
         incoming().ownerId == existing().ownerId &&
@@ -490,15 +511,15 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly(['totalFiles', 'totalBytes', 'updatedAt']) &&
             isValidEditorCounterDelta())
         );
-      allow delete: if isVerified() && isValidId(workspaceId) && (isWorkspaceOwner(workspaceId) || isAppAdmin());
+      allow delete: if workspaceId != 'bam_personal_chadobeom' && isVerified() && isValidId(workspaceId) && (isWorkspaceOwner(workspaceId) || isAppAdmin());
 
       // 3a. Workspace Members (Master RBAC Source of Truth — No PII)
       match /members/{memberId} {
-        allow get: if isSignedIn() && isValidId(workspaceId) && isValidId(memberId) &&
+        allow get: if workspaceId != 'bam_personal_chadobeom' && isSignedIn() && isValidId(workspaceId) && isValidId(memberId) &&
           (isWorkspaceMember(workspaceId) || isAppAdmin());
-        allow list: if isSignedIn() && isValidId(workspaceId) &&
+        allow list: if workspaceId != 'bam_personal_chadobeom' && isSignedIn() && isValidId(workspaceId) &&
           (isWorkspaceMember(workspaceId) || isAppAdmin());
-        allow create: if isVerified() && isValidId(workspaceId) && isValidId(memberId) &&
+        allow create: if workspaceId != 'bam_personal_chadobeom' && isVerified() && isValidId(workspaceId) && isValidId(memberId) &&
           isValidWorkspaceMember(incoming(), workspaceId, memberId) &&
           incoming().joinedAt == request.time &&
           incoming().updatedAt == request.time && (
@@ -518,7 +539,7 @@ service cloud.firestore {
               hasFutureExpiry(get(/databases/$(database)/documents/workspaceInvites/$(incoming().inviteCodeUsed)).data) &&
               incoming().role == get(/databases/$(database)/documents/workspaceInvites/$(incoming().inviteCodeUsed)).data.role)
           );
-        allow update: if isVerified() && isValidId(workspaceId) && isValidId(memberId) &&
+        allow update: if workspaceId != 'bam_personal_chadobeom' && isVerified() && isValidId(workspaceId) && isValidId(memberId) &&
           isValidWorkspaceMember(incoming(), workspaceId, memberId) &&
           incoming().uid == existing().uid &&
           incoming().workspaceId == existing().workspaceId &&
@@ -540,7 +561,7 @@ service cloud.firestore {
               incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'department', 'inviteCodeUsed', 'updatedAt']))
           );
         // 정책: 관리자끼리 서로 삭제하는 것도 허용한다. 소유자만 보호 대상이다.
-        allow delete: if isVerified() && isValidId(workspaceId) && isValidId(memberId) && (
+        allow delete: if workspaceId != 'bam_personal_chadobeom' && isVerified() && isValidId(workspaceId) && isValidId(memberId) && (
           isAppAdmin() ||
           (isWorkspaceAdmin(workspaceId) && existing().role != 'owner') ||
           (memberId == request.auth.uid && isWorkspaceMember(workspaceId) && existing().role != 'owner')
@@ -549,16 +570,16 @@ service cloud.firestore {
 
       // 3b. GitHub Storage Configuration (Admin-Writable, Member-Readable for API operations)
       match /storageConfig/{configId} {
-        allow get: if isSignedIn() && isValidId(workspaceId) && configId == 'github' &&
+        allow get: if workspaceId != 'bam_personal_chadobeom' && isSignedIn() && isValidId(workspaceId) && configId == 'github' &&
           (isWorkspaceMember(workspaceId) || isAppAdmin());
-        allow list: if false;
-        allow create: if isVerified() && isValidId(workspaceId) && configId == 'github' &&
+        allow list: if workspaceId != 'bam_personal_chadobeom' && false;
+        allow create: if workspaceId != 'bam_personal_chadobeom' && isVerified() && isValidId(workspaceId) && configId == 'github' &&
           isValidGitHubStorageConfig(incoming()) &&
           incoming().updatedBy == request.auth.uid &&
           incoming().createdAt == request.time &&
           incoming().updatedAt == request.time &&
           (isWorkspaceAdmin(workspaceId) || isAppAdmin());
-        allow update: if isVerified() && isValidId(workspaceId) && configId == 'github' &&
+        allow update: if workspaceId != 'bam_personal_chadobeom' && isVerified() && isValidId(workspaceId) && configId == 'github' &&
           isValidGitHubStorageConfig(incoming()) &&
           incoming().updatedBy == request.auth.uid &&
           incoming().createdAt == existing().createdAt &&
@@ -570,17 +591,17 @@ service cloud.firestore {
                 'repoPrivate', 'repoSizeKb', 'updatedBy', 'updatedAt'
               ]))
           );
-        allow delete: if isVerified() && isValidId(workspaceId) && configId == 'github' &&
+        allow delete: if workspaceId != 'bam_personal_chadobeom' && isVerified() && isValidId(workspaceId) && configId == 'github' &&
           (isWorkspaceAdmin(workspaceId) || isAppAdmin());
       }
 
       // 3c. NAS Nodes (Folders & Files Metadata)
       match /nodes/{nodeId} {
-        allow get: if isSignedIn() && isValidId(workspaceId) && isValidId(nodeId) &&
+        allow get: if workspaceId != 'bam_personal_chadobeom' && isSignedIn() && isValidId(workspaceId) && isValidId(nodeId) &&
           (isWorkspaceMember(workspaceId) || isAppAdmin());
-        allow list: if isSignedIn() && isValidId(workspaceId) &&
+        allow list: if workspaceId != 'bam_personal_chadobeom' && isSignedIn() && isValidId(workspaceId) &&
           (isWorkspaceMember(workspaceId) || isAppAdmin());
-        allow create: if isVerified() && isValidId(workspaceId) && isValidId(nodeId) &&
+        allow create: if workspaceId != 'bam_personal_chadobeom' && isVerified() && isValidId(workspaceId) && isValidId(nodeId) &&
           isValidNasNode(incoming(), workspaceId, nodeId) &&
           incoming().createdBy == request.auth.uid &&
           incoming().updatedBy == request.auth.uid &&
@@ -588,7 +609,7 @@ service cloud.firestore {
           incoming().updatedAt == request.time &&
           (!('trashedAt' in incoming()) || incoming().trashedAt == null || incoming().trashedAt == request.time) &&
           (isWorkspaceEditor(workspaceId) || isAppAdmin());
-        allow update: if isVerified() && isValidId(workspaceId) && isValidId(nodeId) &&
+        allow update: if workspaceId != 'bam_personal_chadobeom' && isVerified() && isValidId(workspaceId) && isValidId(nodeId) &&
           isValidNasNode(incoming(), workspaceId, nodeId) &&
           incoming().id == existing().id &&
           incoming().workspaceId == existing().workspaceId &&
@@ -631,7 +652,7 @@ service cloud.firestore {
                 'storageProvider', 'githubPath', 'githubSha', 'githubRepo', 'updatedBy', 'updatedByName', 'updatedAt'
               ]))
           );
-        allow delete: if isVerified() && isValidId(workspaceId) && isValidId(nodeId) && (
+        allow delete: if workspaceId != 'bam_personal_chadobeom' && isVerified() && isValidId(workspaceId) && isValidId(nodeId) && (
           isAppAdmin() ||
           isWorkspaceAdmin(workspaceId) ||
           (isWorkspaceEditor(workspaceId) && existing().createdBy == request.auth.uid)
@@ -639,19 +660,19 @@ service cloud.firestore {
 
         // 3c-i. File Comments
         match /comments/{commentId} {
-          allow get: if isSignedIn() && isValidId(workspaceId) && isValidId(nodeId) && isValidId(commentId) &&
+          allow get: if workspaceId != 'bam_personal_chadobeom' && isSignedIn() && isValidId(workspaceId) && isValidId(nodeId) && isValidId(commentId) &&
             (isWorkspaceMember(workspaceId) || isAppAdmin());
-          allow list: if isSignedIn() && isValidId(workspaceId) && isValidId(nodeId) &&
+          allow list: if workspaceId != 'bam_personal_chadobeom' && isSignedIn() && isValidId(workspaceId) && isValidId(nodeId) &&
             (isWorkspaceMember(workspaceId) || isAppAdmin()) &&
             existing().workspaceId == workspaceId;
-          allow create: if isVerified() && isValidId(workspaceId) && isValidId(nodeId) && isValidId(commentId) &&
+          allow create: if workspaceId != 'bam_personal_chadobeom' && isVerified() && isValidId(workspaceId) && isValidId(nodeId) && isValidId(commentId) &&
             isValidFileComment(incoming(), workspaceId, nodeId) &&
             incoming().authorId == request.auth.uid &&
             incoming().createdAt == request.time &&
             exists(/databases/$(database)/documents/workspaces/$(workspaceId)/nodes/$(nodeId)) &&
             (isWorkspaceMember(workspaceId) || isAppAdmin());
-          allow update: if false;
-          allow delete: if isVerified() && isValidId(workspaceId) && isValidId(nodeId) && isValidId(commentId) && (
+          allow update: if workspaceId != 'bam_personal_chadobeom' && false;
+          allow delete: if workspaceId != 'bam_personal_chadobeom' && isVerified() && isValidId(workspaceId) && isValidId(nodeId) && isValidId(commentId) && (
             isAppAdmin() ||
             isWorkspaceAdmin(workspaceId) ||
             (isWorkspaceMember(workspaceId) && existing().authorId == request.auth.uid)
@@ -661,17 +682,17 @@ service cloud.firestore {
 
       // 3d. Write-Once Inline File Blobs (Small files before GitHub setup)
       match /blobs/{nodeId} {
-        allow get: if isSignedIn() && isValidId(workspaceId) && isValidId(nodeId) &&
+        allow get: if workspaceId != 'bam_personal_chadobeom' && isSignedIn() && isValidId(workspaceId) && isValidId(nodeId) &&
           (isWorkspaceMember(workspaceId) || isAppAdmin());
-        allow list: if false;
-        allow create: if isVerified() && isValidId(workspaceId) && isValidId(nodeId) &&
+        allow list: if workspaceId != 'bam_personal_chadobeom' && false;
+        allow create: if workspaceId != 'bam_personal_chadobeom' && isVerified() && isValidId(workspaceId) && isValidId(nodeId) &&
           isValidInlineFileBlob(incoming(), workspaceId, nodeId) &&
           incoming().createdBy == request.auth.uid &&
           incoming().createdAt == request.time &&
           existsAfter(/databases/$(database)/documents/workspaces/$(workspaceId)/nodes/$(nodeId)) &&
           (isWorkspaceEditor(workspaceId) || isAppAdmin());
-        allow update: if false;
-        allow delete: if isVerified() && isValidId(workspaceId) && isValidId(nodeId) && (
+        allow update: if workspaceId != 'bam_personal_chadobeom' && false;
+        allow delete: if workspaceId != 'bam_personal_chadobeom' && isVerified() && isValidId(workspaceId) && isValidId(nodeId) && (
           isAppAdmin() ||
           isWorkspaceAdmin(workspaceId) ||
           (isWorkspaceEditor(workspaceId) && existing().createdBy == request.auth.uid)
@@ -680,27 +701,27 @@ service cloud.firestore {
 
       // 3e. Append-Only Activity Audit Log
       match /activities/{activityId} {
-        allow get: if isSignedIn() && isValidId(workspaceId) && isValidId(activityId) &&
+        allow get: if workspaceId != 'bam_personal_chadobeom' && isSignedIn() && isValidId(workspaceId) && isValidId(activityId) &&
           (isWorkspaceMember(workspaceId) || isAppAdmin());
-        allow list: if isSignedIn() && isValidId(workspaceId) &&
+        allow list: if workspaceId != 'bam_personal_chadobeom' && isSignedIn() && isValidId(workspaceId) &&
           (isWorkspaceMember(workspaceId) || isAppAdmin());
-        allow create: if isVerified() && isValidId(workspaceId) && isValidId(activityId) &&
+        allow create: if workspaceId != 'bam_personal_chadobeom' && isVerified() && isValidId(workspaceId) && isValidId(activityId) &&
           isValidActivityLog(incoming(), workspaceId) &&
           incoming().actorId == request.auth.uid &&
           incoming().createdAt == request.time &&
           (isWorkspaceMember(workspaceId) || isAppAdmin());
-        allow update: if false;
-        allow delete: if false;
+        allow update: if workspaceId != 'bam_personal_chadobeom' && false;
+        allow delete: if workspaceId != 'bam_personal_chadobeom' && false;
       }
 
       // 3f. Workspace-Scoped Invite Codes List
       match /invites/{inviteCode} {
-        allow get: if isVerified() && isValidId(workspaceId) && isValidId(inviteCode) &&
+        allow get: if workspaceId != 'bam_personal_chadobeom' && isVerified() && isValidId(workspaceId) && isValidId(inviteCode) &&
           (isWorkspaceAdmin(workspaceId) || isAppAdmin());
-        allow list: if isVerified() && isValidId(workspaceId) &&
+        allow list: if workspaceId != 'bam_personal_chadobeom' && isVerified() && isValidId(workspaceId) &&
           (isWorkspaceAdmin(workspaceId) || isAppAdmin()) &&
           existing().workspaceId == workspaceId;
-        allow create: if isVerified() && isValidId(workspaceId) && isValidId(inviteCode) &&
+        allow create: if workspaceId != 'bam_personal_chadobeom' && isVerified() && isValidId(workspaceId) && isValidId(inviteCode) &&
           isValidWorkspaceInvite(incoming(), inviteCode) &&
           incoming().workspaceId == workspaceId &&
           incoming().createdBy == request.auth.uid &&
@@ -709,7 +730,7 @@ service cloud.firestore {
           hasFutureExpiry(incoming()) &&
           existsAfter(/databases/$(database)/documents/workspaceInvites/$(inviteCode)) &&
           (isWorkspaceAdmin(workspaceId) || isAppAdmin());
-        allow update: if isVerified() && isValidId(workspaceId) && isValidId(inviteCode) &&
+        allow update: if workspaceId != 'bam_personal_chadobeom' && isVerified() && isValidId(workspaceId) && isValidId(inviteCode) &&
           isValidWorkspaceInvite(incoming(), inviteCode) &&
           incoming().code == existing().code &&
           incoming().workspaceId == existing().workspaceId &&
@@ -724,22 +745,22 @@ service cloud.firestore {
               (!incoming().diff(existing()).affectedKeys().hasAny(['expiresAt']) ||
                 hasFutureExpiry(incoming())))
           );
-        allow delete: if isVerified() && isValidId(workspaceId) && isValidId(inviteCode) &&
+        allow delete: if workspaceId != 'bam_personal_chadobeom' && isVerified() && isValidId(workspaceId) && isValidId(inviteCode) &&
           (isWorkspaceAdmin(workspaceId) || isAppAdmin());
       }
 
       // 3g. Workspace-Scoped Share Links
       match /shares/{shareId} {
-        allow get: if isSignedIn() && isValidId(workspaceId) && isValidId(shareId) && (
+        allow get: if workspaceId != 'bam_personal_chadobeom' && isSignedIn() && isValidId(workspaceId) && isValidId(shareId) && (
           // 비멤버는 활성 상태이고 만료되지 않은 링크만 읽을 수 있다.
           // expiresAt이 없는 기존 링크는 호환을 위해 무기한으로 취급한다.
           isShareLinkCurrentlyActive(existing()) ||
           isWorkspaceMember(workspaceId) ||
           isAppAdmin()
         );
-        allow list: if isSignedIn() && isValidId(workspaceId) &&
+        allow list: if workspaceId != 'bam_personal_chadobeom' && isSignedIn() && isValidId(workspaceId) &&
           (isWorkspaceMember(workspaceId) || isAppAdmin());
-        allow create: if isVerified() && isValidId(workspaceId) && isValidId(shareId) &&
+        allow create: if workspaceId != 'bam_personal_chadobeom' && isVerified() && isValidId(workspaceId) && isValidId(shareId) &&
           isValidShareLink(incoming(), shareId) &&
           incoming().workspaceId == workspaceId &&
           incoming().createdBy == request.auth.uid &&
@@ -748,7 +769,7 @@ service cloud.firestore {
           hasFutureExpiry(incoming()) &&
           exists(/databases/$(database)/documents/workspaces/$(workspaceId)/nodes/$(incoming().nodeId)) &&
           (isWorkspaceEditor(workspaceId) || isAppAdmin());
-        allow update: if isVerified() && isValidId(workspaceId) && isValidId(shareId) &&
+        allow update: if workspaceId != 'bam_personal_chadobeom' && isVerified() && isValidId(workspaceId) && isValidId(shareId) &&
           isValidShareLink(incoming(), shareId) &&
           incoming().id == existing().id &&
           incoming().workspaceId == existing().workspaceId &&
@@ -766,7 +787,7 @@ service cloud.firestore {
                 hasFutureExpiry(incoming())) &&
               (incoming().active == false || isShareLinkCurrentlyActive(incoming())))
           );
-        allow delete: if isVerified() && isValidId(workspaceId) && isValidId(shareId) && (
+        allow delete: if workspaceId != 'bam_personal_chadobeom' && isVerified() && isValidId(workspaceId) && isValidId(shareId) && (
           isAppAdmin() ||
           isWorkspaceAdmin(workspaceId) ||
           (isWorkspaceEditor(workspaceId) && existing().createdBy == request.auth.uid)
@@ -779,18 +800,18 @@ service cloud.firestore {
       // 만료된 구독(푸시 서비스 404/410)은 발송한 editor의 토큰으로
       // Worker가 정리해야 하므로 editor 삭제만 예외로 허용한다.
       match /pushSubscriptions/{subId} {
-        allow get: if isSignedIn() && isValidId(workspaceId) && isValidId(subId) &&
+        allow get: if workspaceId != 'bam_personal_chadobeom' && isSignedIn() && isValidId(workspaceId) && isValidId(subId) &&
           (isWorkspaceMember(workspaceId) || isAppAdmin());
-        allow list: if isSignedIn() && isValidId(workspaceId) &&
+        allow list: if workspaceId != 'bam_personal_chadobeom' && isSignedIn() && isValidId(workspaceId) &&
           (isWorkspaceMember(workspaceId) || isAppAdmin());
-        allow create: if isVerified() && isValidId(workspaceId) && isValidId(subId) &&
+        allow create: if workspaceId != 'bam_personal_chadobeom' && isVerified() && isValidId(workspaceId) && isValidId(subId) &&
           isValidPushSubscription(incoming(), workspaceId) &&
           incoming().uid == request.auth.uid &&
           subId.matches('^' + request.auth.uid + '_[a-zA-Z0-9]+$') &&
           incoming().createdAt == request.time &&
           incoming().updatedAt == request.time &&
           (isWorkspaceMember(workspaceId) || isAppAdmin());
-        allow update: if isVerified() && isValidId(workspaceId) && isValidId(subId) &&
+        allow update: if workspaceId != 'bam_personal_chadobeom' && isVerified() && isValidId(workspaceId) && isValidId(subId) &&
           isValidPushSubscription(incoming(), workspaceId) &&
           incoming().uid == existing().uid &&
           incoming().uid == request.auth.uid &&
@@ -798,7 +819,7 @@ service cloud.firestore {
           incoming().createdAt == existing().createdAt &&
           incoming().updatedAt == request.time &&
           (isWorkspaceMember(workspaceId) || isAppAdmin());
-        allow delete: if isVerified() && isValidId(workspaceId) && isValidId(subId) && (
+        allow delete: if workspaceId != 'bam_personal_chadobeom' && isVerified() && isValidId(workspaceId) && isValidId(subId) && (
           isAppAdmin() ||
           (isWorkspaceMember(workspaceId) && existing().uid == request.auth.uid) ||
           isWorkspaceEditor(workspaceId)
@@ -808,20 +829,35 @@ service cloud.firestore {
       // 3i. Quick Memo (멤버 공유 메모)
       // 읽기: 멤버 전원. 쓰기: editor 이상만 (열람자는 읽기 전용).
       match /quickMemo/{memoId} {
-        allow get: if isSignedIn() && isValidId(workspaceId) && memoId == 'main' &&
+        allow get: if workspaceId != 'bam_personal_chadobeom' && isSignedIn() && isValidId(workspaceId) && memoId == 'main' &&
           (isWorkspaceMember(workspaceId) || isAppAdmin());
-        allow list: if isSignedIn() && isValidId(workspaceId) &&
+        allow list: if workspaceId != 'bam_personal_chadobeom' && isSignedIn() && isValidId(workspaceId) &&
           (isWorkspaceMember(workspaceId) || isAppAdmin());
-        allow create: if isVerified() && isValidId(workspaceId) && memoId == 'main' &&
+        allow create: if workspaceId != 'bam_personal_chadobeom' && isVerified() && isValidId(workspaceId) && memoId == 'main' &&
           isValidQuickMemo(incoming()) &&
           incoming().updatedAt == request.time &&
           (isWorkspaceEditor(workspaceId) || isAppAdmin());
-        allow update: if isVerified() && isValidId(workspaceId) && memoId == 'main' &&
+        allow update: if workspaceId != 'bam_personal_chadobeom' && isVerified() && isValidId(workspaceId) && memoId == 'main' &&
           isValidQuickMemo(incoming()) &&
           incoming().updatedAt == request.time &&
           (isWorkspaceEditor(workspaceId) || isAppAdmin());
-        allow delete: if isVerified() && isValidId(workspaceId) && memoId == 'main' &&
+        allow delete: if workspaceId != 'bam_personal_chadobeom' && isVerified() && isValidId(workspaceId) && memoId == 'main' &&
           (isWorkspaceEditor(workspaceId) || isAppAdmin());
+      }
+    }
+
+    // =========================================================================
+    // 3-B. 밤 (Bam-NAS) 개인 전용 워크스페이스 — ckehqja@gmail.com 단독 잠금
+    //      · 고정 워크스페이스 ID: bam_personal_chadobeom
+    //      · 위 일반 workspaces 규칙(관리자 akaks1299@gmail.com 포함)에서는 이 ID를 제외했고,
+    //        이 블록에서 이메일·이메일 인증을 서버에서 다시 확인합니다.
+    //      · 문서 경로 구조: workspaces/bam_personal_chadobeom/{members,nodes,activities,...}
+    // =========================================================================
+    match /workspaces/bam_personal_chadobeom {
+      allow get, list, create, update, delete: if isBamOwner();
+
+      match /{document=**} {
+        allow read, write: if isBamOwner();
       }
     }
 
@@ -833,6 +869,7 @@ service cloud.firestore {
       allow get: if isVerified() && isValidId(inviteCode);
       allow list: if false;
       allow create: if isVerified() && isValidId(inviteCode) &&
+        (incoming().workspaceId != 'bam_personal_chadobeom' || isBamOwner()) &&
         isValidWorkspaceInvite(incoming(), inviteCode) &&
         incoming().createdBy == request.auth.uid &&
         incoming().createdAt == request.time &&
@@ -842,6 +879,7 @@ service cloud.firestore {
         existsAfter(/databases/$(database)/documents/workspaces/$(incoming().workspaceId)/invites/$(inviteCode)) &&
         (isWorkspaceAdmin(incoming().workspaceId) || isAppAdmin());
       allow update: if isVerified() && isValidId(inviteCode) &&
+        (existing().workspaceId != 'bam_personal_chadobeom' || isBamOwner()) &&
         isValidWorkspaceInvite(incoming(), inviteCode) &&
         incoming().code == existing().code &&
         incoming().workspaceId == existing().workspaceId &&
@@ -855,6 +893,7 @@ service cloud.firestore {
               hasFutureExpiry(incoming())))
         );
       allow delete: if isVerified() && isValidId(inviteCode) &&
+        (existing().workspaceId != 'bam_personal_chadobeom' || isBamOwner()) &&
         (isWorkspaceAdmin(existing().workspaceId) || isAppAdmin());
     }
   }
