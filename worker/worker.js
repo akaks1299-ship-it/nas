@@ -1316,41 +1316,56 @@ function firestoreDocumentsBase(workerEnv) {
 /** 워크스페이스의 푸시 구독 문서를 전부 읽습니다(호출자 토큰 사용). */
 async function listPushSubscriptions(workerEnv, caller, workspaceId) {
   const base = firestoreDocumentsBase(workerEnv);
-  const collectionUrl =
-    `${base}/workspaces/${encodeURIComponent(workspaceId)}/pushSubscriptions`;
+  // listDocuments(GET)는 보안 규칙에서 PERMISSION_DENIED가 반환돼
+  // workspaceId 조건을 명시한 runQuery로 조회합니다.
+  const queryUrl =
+    `${base}/workspaces/${encodeURIComponent(workspaceId)}:runQuery`;
+  const res = await fetch(queryUrl, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${caller.token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      structuredQuery: {
+        from: [{ collectionId: 'pushSubscriptions' }],
+        where: {
+          fieldFilter: {
+            field: { fieldPath: 'workspaceId' },
+            op: 'EQUAL',
+            value: { stringValue: workspaceId },
+          },
+        },
+        limit: 300,
+      },
+    }),
+  });
+  if (!res.ok) {
+    const detail = await res.text().catch(() => '');
+    throw new Error(`알림 구독 목록 조회 실패 (HTTP ${res.status}) ${detail.slice(0, 300)}`);
+  }
+  const data = await res.json().catch(() => []);
   const subscriptions = [];
-  let pageToken = '';
-  for (let page = 0; page < 10; page += 1) {
-    const params = new URLSearchParams({ pageSize: '300' });
-    if (pageToken) params.set('pageToken', pageToken);
-    const res = await fetch(`${collectionUrl}?${params.toString()}`, {
-      headers: { Authorization: `Bearer ${caller.token}` },
+  for (const row of Array.isArray(data) ? data : []) {
+    const doc = row.document;
+    if (!doc) continue;
+    const fields = doc.fields || {};
+    const prefFields = fields.preferences?.mapValue?.fields || null;
+    subscriptions.push({
+      name: String(doc.name || ''),
+      uid: String(fields.uid?.stringValue || ''),
+      endpoint: String(fields.endpoint?.stringValue || ''),
+      p256dh: String(fields.p256dh?.stringValue || ''),
+      auth: String(fields.auth?.stringValue || ''),
+      // preferences가 없는 옛 구독은 작업 사진만 받는 것으로 처리합니다.
+      preferences: prefFields
+        ? {
+            workPhoto: prefFields.workPhoto?.booleanValue === true,
+            file: prefFields.file?.booleanValue === true,
+            folder: prefFields.folder?.booleanValue === true,
+          }
+        : { workPhoto: true, file: false, folder: false },
     });
-    if (!res.ok) {
-      throw new Error(`알림 구독 목록 조회 실패 (HTTP ${res.status})`);
-    }
-    const data = await res.json().catch(() => ({}));
-    for (const doc of Array.isArray(data.documents) ? data.documents : []) {
-      const fields = doc.fields || {};
-      const prefFields = fields.preferences?.mapValue?.fields || null;
-      subscriptions.push({
-        name: String(doc.name || ''),
-        uid: String(fields.uid?.stringValue || ''),
-        endpoint: String(fields.endpoint?.stringValue || ''),
-        p256dh: String(fields.p256dh?.stringValue || ''),
-        auth: String(fields.auth?.stringValue || ''),
-        // preferences가 없는 옛 구독은 작업 사진만 받는 것으로 처리합니다.
-        preferences: prefFields
-          ? {
-              workPhoto: prefFields.workPhoto?.booleanValue === true,
-              file: prefFields.file?.booleanValue === true,
-              folder: prefFields.folder?.booleanValue === true,
-            }
-          : { workPhoto: true, file: false, folder: false },
-      });
-    }
-    pageToken = String(data.nextPageToken || '');
-    if (!pageToken) break;
   }
   return subscriptions;
 }
