@@ -1,13 +1,13 @@
 import type { User } from 'firebase/auth';
-import { deleteDoc, doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
+import { deleteDoc, doc, getDoc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
 import { db } from './firebase';
 import { resolveOneDriveWorkerUrl } from './onedriveStorage';
-import type { GitHubStorageConfig } from '../types/nas';
+import type { GitHubStorageConfig, UploadNotifyKind } from '../types/nas';
 
 /**
  * 업로드 푸시 알림(Web Push) 클라이언트
  * ------------------------------------------------------------------
- * 누가 파일을 올리면 다른 멤버 기기로 알림이 갑니다.
+ * 누가 파일을 올리면, 그 종류(작업 사진/일반 파일/폴더)를 켜 둔 다른 멤버 기기로 알림이 갑니다.
  *   · 구독: 이 기기의 PushSubscription을 Firestore
  *     workspaces/{wsId}/pushSubscriptions/{uid}_{기기해시} 문서에 저장합니다.
  *   · 발송: 업로드한 사람의 앱이 Worker(POST /push/notify)를 호출하고,
@@ -23,6 +23,30 @@ export const VAPID_PUBLIC_KEY =
 // 이 기기에서 알림을 켠 워크스페이스 목록. 브라우저 구독은 기기당 하나라
 // 한 워크스페이스에서 꺼도 다른 워크스페이스 구독이 남아 있으면 해지하지 않습니다.
 const ENABLED_WORKSPACES_KEY = 'nas-push-enabled-workspaces';
+
+/** 기기별 알림 종류 선택값. 구독 문서의 preferences에 저장됩니다. */
+export interface PushPreferences {
+  workPhoto: boolean;
+  file: boolean;
+  folder: boolean;
+}
+
+/** 기본값: 작업 사진만 켜짐 */
+export const DEFAULT_PUSH_PREFERENCES: PushPreferences = {
+  workPhoto: true,
+  file: false,
+  folder: false,
+};
+
+export function normalizePushPreferences(raw: unknown): PushPreferences {
+  if (!raw || typeof raw !== 'object') return { ...DEFAULT_PUSH_PREFERENCES };
+  const prefs = raw as Partial<Record<UploadNotifyKind, unknown>>;
+  return {
+    workPhoto: prefs.workPhoto === true,
+    file: prefs.file === true,
+    folder: prefs.folder === true,
+  };
+}
 
 export type PushToggleState =
   | 'unsupported' // 이 브라우저는 Web Push 미지원
@@ -120,6 +144,7 @@ async function saveSubscription(
   const docId = await subscriptionDocId(uid, endpoint);
   const ref = doc(db, 'workspaces', workspaceId, 'pushSubscriptions', docId);
   // 규칙이 createdAt 보존을 요구하므로 기존 문서를 먼저 확인합니다.
+  // 알림 종류 선택값(preferences)은 기존 값이 있으면 그대로 유지합니다.
   const existing = await getDoc(ref).catch(() => null);
   await setDoc(ref, {
     uid,
@@ -128,6 +153,9 @@ async function saveSubscription(
     p256dh,
     auth: authKey,
     userAgent: (navigator.userAgent || '').slice(0, 300),
+    preferences: normalizePushPreferences(
+      existing?.exists() ? existing.data().preferences : undefined
+    ),
     createdAt: existing?.exists() ? existing.data().createdAt : serverTimestamp(),
     updatedAt: serverTimestamp(),
   });
@@ -204,6 +232,43 @@ export async function disablePushNotifications(
   return 'off';
 }
 
+async function currentSubscriptionDocRef(workspaceId: string, uid: string) {
+  const registration = await navigator.serviceWorker.getRegistration('/nas/');
+  const subscription = await registration?.pushManager.getSubscription();
+  if (!subscription) return null;
+  const docId = await subscriptionDocId(uid, subscription.endpoint);
+  return doc(db, 'workspaces', workspaceId, 'pushSubscriptions', docId);
+}
+
+/** 이 기기의 알림 종류 선택값을 읽습니다. 구독이 없거나 옛 문서면 기본값(작업 사진만). */
+export async function getPushPreferences(
+  workspaceId: string,
+  uid: string
+): Promise<PushPreferences> {
+  try {
+    const ref = await currentSubscriptionDocRef(workspaceId, uid);
+    if (!ref) return { ...DEFAULT_PUSH_PREFERENCES };
+    const snap = await getDoc(ref);
+    return normalizePushPreferences(snap.exists() ? snap.data().preferences : undefined);
+  } catch {
+    return { ...DEFAULT_PUSH_PREFERENCES };
+  }
+}
+
+/** 이 기기의 알림 종류 선택값을 구독 문서에 저장합니다. */
+export async function updatePushPreferences(
+  workspaceId: string,
+  uid: string,
+  preferences: PushPreferences
+): Promise<void> {
+  const ref = await currentSubscriptionDocRef(workspaceId, uid);
+  if (!ref) throw new Error('알림 구독을 찾을 수 없습니다.');
+  await updateDoc(ref, {
+    preferences: normalizePushPreferences(preferences),
+    updatedAt: serverTimestamp(),
+  });
+}
+
 /**
  * 구독 엔드포인트가 교체된 경우(pushsubscriptionchange 등) Firestore 문서를
  * 현재 구독으로 다시 맞춰 둡니다. 알림을 켠 적 있는 워크스페이스에서만 동작합니다.
@@ -234,11 +299,12 @@ interface PendingNotify {
   uploaderName: string;
   count: number;
   firstFileName: string;
+  kind: UploadNotifyKind;
   workerUrl: string;
   timer: number;
 }
 
-// 폴더 업로드처럼 여러 번 나뉘어 올라가도 알림은 한 번만 가게 잠시 모읍니다.
+// 짧은 시간에 여러 번 나뉘어 올라가도 알림은 한 번만 가게 잠시 모읍니다.
 const pendingNotifies = new Map<string, PendingNotify>();
 const NOTIFY_COALESCE_MS = 3000;
 
@@ -253,6 +319,7 @@ async function sendUploadNotify(pending: PendingNotify): Promise<void> {
         'X-Workspace-Id': pending.workspaceId,
       },
       body: JSON.stringify({
+        kind: pending.kind,
         uploaderName: pending.uploaderName,
         count: pending.count,
         fileName: pending.count === 1 ? pending.firstFileName : '',
@@ -265,8 +332,9 @@ async function sendUploadNotify(pending: PendingNotify): Promise<void> {
 }
 
 /**
- * 업로드 성공 후 호출합니다. 실패해도 업로드에 영향이 없습니다.
- * 짧은 시간 안의 연속 업로드(폴더 업로드 등)는 하나로 묶어 보냅니다.
+ * 업로드 성공 후 호출합니다. 종류(kind)를 함께 보내면 Worker가 그 종류를
+ * 켜 둔 기기에만 발송합니다. 실패해도 업로드에 영향이 없습니다.
+ * 짧은 시간 안의 같은 종류 연속 호출(폴더 업로드 등)은 하나로 묶어 보냅니다.
  */
 export function notifyUploadPush(params: {
   workspaceId: string;
@@ -274,12 +342,14 @@ export function notifyUploadPush(params: {
   uploaderName: string;
   uploadedCount: number;
   firstFileName?: string;
+  kind: UploadNotifyKind;
   storageConfig?: GitHubStorageConfig | null;
 }): void {
-  const { workspaceId, user, uploadedCount } = params;
+  const { workspaceId, user, uploadedCount, kind } = params;
   if (!workspaceId || uploadedCount <= 0) return;
   const workerUrl = resolveOneDriveWorkerUrl(params.storageConfig);
-  const existing = pendingNotifies.get(workspaceId);
+  const pendingKey = `${workspaceId}:${kind}`;
+  const existing = pendingNotifies.get(pendingKey);
   if (existing) {
     window.clearTimeout(existing.timer);
     existing.count += uploadedCount;
@@ -287,7 +357,7 @@ export function notifyUploadPush(params: {
     existing.uploaderName = params.uploaderName;
     existing.workerUrl = workerUrl;
     existing.timer = window.setTimeout(() => {
-      pendingNotifies.delete(workspaceId);
+      pendingNotifies.delete(pendingKey);
       void sendUploadNotify(existing);
     }, NOTIFY_COALESCE_MS);
     return;
@@ -298,12 +368,13 @@ export function notifyUploadPush(params: {
     uploaderName: params.uploaderName,
     count: uploadedCount,
     firstFileName: params.firstFileName || '',
+    kind,
     workerUrl,
     timer: 0,
   };
   pending.timer = window.setTimeout(() => {
-    pendingNotifies.delete(workspaceId);
+    pendingNotifies.delete(pendingKey);
     void sendUploadNotify(pending);
   }, NOTIFY_COALESCE_MS);
-  pendingNotifies.set(workspaceId, pending);
+  pendingNotifies.set(pendingKey, pending);
 }

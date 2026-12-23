@@ -370,7 +370,7 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'uid', 'workspaceId', 'endpoint', 'p256dh', 'auth',
-          'userAgent', 'createdAt', 'updatedAt'
+          'userAgent', 'preferences', 'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.uid) &&
         isValidId(data.workspaceId) && data.workspaceId == wsId &&
@@ -378,6 +378,14 @@ service cloud.firestore {
         data.p256dh is string && data.p256dh.size() >= 1 && data.p256dh.size() <= 200 &&
         data.auth is string && data.auth.size() >= 1 && data.auth.size() <= 100 &&
         data.userAgent is string && data.userAgent.size() <= 300 &&
+        // 알림 종류 선택값(기기별). 옛 문서에는 없을 수 있어 선택 필드다.
+        (!('preferences' in data) || (
+          data.preferences is map &&
+          data.preferences.keys().hasOnly(['workPhoto', 'file', 'folder']) &&
+          (!('workPhoto' in data.preferences) || data.preferences.workPhoto is bool) &&
+          (!('file' in data.preferences) || data.preferences.file is bool) &&
+          (!('folder' in data.preferences) || data.preferences.folder is bool)
+        )) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }

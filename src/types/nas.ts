@@ -172,6 +172,9 @@ export interface ShareLink {
   updatedAt: Timestamp;
 }
 
+/** 푸시 알림 종류: 작업 사진 / 일반 파일 / 폴더 업로드 */
+export type UploadNotifyKind = 'workPhoto' | 'file' | 'folder';
+
 export interface UploadOptions {
   /** true면 사진 자동 압축 없이 원본 화질 그대로 업로드합니다. (기본값 false = 자동 압축) */
   preserveOriginal?: boolean;
@@ -181,6 +184,8 @@ export interface UploadOptions {
   openTargetFolder?: boolean;
   /** 작업 사진 올리기: 완료 토스트에 표시할 최종 저장 경로 (예: "일일작업 / 2026년 12월 / 21일 변압기 점검") */
   workPhotoPathLabel?: string;
+  /** 업로드 완료 후 보낼 푸시 알림 종류. 받는 쪽 기기 설정에서 켜 둔 종류만 발송됩니다. */
+  notifyKind?: UploadNotifyKind;
 }
 
 export interface UploadTask {

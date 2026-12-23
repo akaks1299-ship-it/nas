@@ -39,7 +39,10 @@
  *   POST /onedrive/download-url      : { itemId } → @microsoft.graph.downloadUrl
  *   GET  /onedrive/content?itemId=   : (CORS 대비 프록시) 파일 본문 스트리밍
  *   POST /onedrive/delete            : { itemId } → OneDrive 항목 삭제
- *   POST /push/notify                : { uploaderName, count, fileName } → 본인 제외 멤버 기기로 업로드 푸시 알림 (editor 이상)
+ *   POST /push/notify                : { kind: 'workPhoto'|'file'|'folder', uploaderName, count, fileName } → 그 종류를 켜 둔 멤버 기기로 푸시 알림 (editor 이상)
+ *   POST /gunchim/alarm              : { subscription, fireTimes, syncCode } → 검침 알람 푸시 등록 (KV 저장)
+ *   DELETE /gunchim/alarm            : { subscription, syncCode } → 검침 알람 푸시 등록 취소
+ *   scheduled (크론 매분)             : 발송 시각 된 검침 알람 푸시 발송
  */
 
 const JWKS_URL =
@@ -1328,12 +1331,21 @@ async function listPushSubscriptions(workerEnv, caller, workspaceId) {
     const data = await res.json().catch(() => ({}));
     for (const doc of Array.isArray(data.documents) ? data.documents : []) {
       const fields = doc.fields || {};
+      const prefFields = fields.preferences?.mapValue?.fields || null;
       subscriptions.push({
         name: String(doc.name || ''),
         uid: String(fields.uid?.stringValue || ''),
         endpoint: String(fields.endpoint?.stringValue || ''),
         p256dh: String(fields.p256dh?.stringValue || ''),
         auth: String(fields.auth?.stringValue || ''),
+        // preferences가 없는 옛 구독은 작업 사진만 받는 것으로 처리합니다.
+        preferences: prefFields
+          ? {
+              workPhoto: prefFields.workPhoto?.booleanValue === true,
+              file: prefFields.file?.booleanValue === true,
+              folder: prefFields.folder?.booleanValue === true,
+            }
+          : { workPhoto: true, file: false, folder: false },
       });
     }
     pageToken = String(data.nextPageToken || '');
@@ -1381,12 +1393,23 @@ async function handlePushNotify(request, workerEnv, cors, caller, workspaceId) {
   }
   const uploaderName = sanitizeNotifyText(body?.uploaderName, 40) || '팀원';
   const fileName = sanitizeNotifyText(body?.fileName, 120);
+  // 옛 클라이언트의 'work-photo'도 작업 사진으로 받아 줍니다.
+  const kind =
+    body?.kind === 'work-photo' || body?.kind === 'workPhoto'
+      ? 'workPhoto'
+      : body?.kind === 'folder'
+        ? 'folder'
+        : 'file';
   const payload = JSON.stringify({
     title: '경남회관 NAS',
     body:
-      count === 1 && fileName
-        ? `${uploaderName}님이 '${fileName}' 파일을 올렸습니다.`
-        : `${uploaderName}님이 파일 ${count}개를 올렸습니다.`,
+      kind === 'workPhoto'
+        ? `${uploaderName}님이 작업 사진 ${count}장을 올렸습니다.`
+        : kind === 'folder'
+          ? `${uploaderName}님이 폴더를 올렸습니다. (파일 ${count}개)`
+          : count === 1 && fileName
+            ? `${uploaderName}님이 '${fileName}' 파일을 올렸습니다.`
+            : `${uploaderName}님이 파일 ${count}개를 올렸습니다.`,
     url: '/nas/',
   });
 
@@ -1413,6 +1436,11 @@ async function handlePushNotify(request, workerEnv, cors, caller, workspaceId) {
       skipped += 1;
       continue;
     }
+    // 이 기기에서 해당 종류 알림을 꺼 뒀으면 보내지 않습니다.
+    if (!sub.preferences?.[kind]) {
+      skipped += 1;
+      continue;
+    }
     if (seenEndpoints.has(sub.endpoint)) {
       skipped += 1;
       continue;
@@ -1424,33 +1452,12 @@ async function handlePushNotify(request, workerEnv, cors, caller, workspaceId) {
   await Promise.all(
     targets.map(async (sub) => {
       try {
-        const encrypted = await encryptWebPushPayload({
-          p256dh: sub.p256dh,
-          auth: sub.auth,
-          payload,
-        });
-        const authorization = await buildVapidAuthorization(
-          sub.endpoint,
-          workerEnv.VAPID_PRIVATE_KEY,
-          workerEnv.VAPID_SUBJECT
-        );
-        const res = await fetch(sub.endpoint, {
-          method: 'POST',
-          headers: {
-            Authorization: authorization,
-            'Content-Encoding': 'aes128gcm',
-            'Content-Type': 'application/octet-stream',
-            TTL: '86400',
-            Urgency: 'normal',
-            Topic: 'nas-upload',
-          },
-          body: encrypted,
-        });
-        if (res.status === 404 || res.status === 410) {
+        const status = await sendWebPush(workerEnv, sub, payload, { topic: 'nas-upload' });
+        if (status === 404 || status === 410) {
           // 구독이 만료/해지된 기기 — 문서를 정리합니다.
           removed += 1;
           if (sub.name) await deletePushSubscriptionDoc(caller, sub.name);
-        } else if (res.ok) {
+        } else if (status >= 200 && status < 300) {
           sent += 1;
         } else {
           failed += 1;
@@ -1462,6 +1469,189 @@ async function handlePushNotify(request, workerEnv, cors, caller, workspaceId) {
   );
 
   return json({ ok: true, sent, failed, removed, skipped }, 200, cors);
+}
+
+/* ------------------- 검침 앱 계획 알람 푸시 (GUNCHIM) ------------------- */
+/*
+ * 검침 앱에서 알람을 설정하면 발송 시각(5분 전·10초 전)을 이 Worker에 등록하고,
+ * 크론 트리거(매분)가 발송 시각이 된 항목을 Web Push로 보냅니다.
+ * 등록 정보는 ONEDRIVE_KV에 'gunchim-alarm:<해시>' 키로 저장합니다.
+ * 키 해시는 syncCode+구독 엔드포인트로 만들어, 같은 구독+syncCode 조합만
+ * 자기 등록을 덮어쓰거나 지울 수 있습니다.
+ * 크론 설정: 대시보드 Workers > teamvault-nas-r2 > Settings > Triggers >
+ * Cron Triggers에 '* * * * *' (매분) 추가 필요.
+ */
+
+const GUNCHIM_ALARM_PREFIX = 'gunchim-alarm:';
+const GUNCHIM_SYNC_CODE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{2,63}$/;
+
+/** 구독 1건에 Web Push 발송. 푸시 서비스 HTTP 상태를 반환합니다. */
+async function sendWebPush(workerEnv, sub, payload, { topic = 'nas-upload', urgency = 'normal', ttl = '86400' } = {}) {
+  const encrypted = await encryptWebPushPayload({
+    p256dh: sub.p256dh,
+    auth: sub.auth,
+    payload,
+  });
+  const authorization = await buildVapidAuthorization(
+    sub.endpoint,
+    workerEnv.VAPID_PRIVATE_KEY,
+    workerEnv.VAPID_SUBJECT
+  );
+  const res = await fetch(sub.endpoint, {
+    method: 'POST',
+    headers: {
+      Authorization: authorization,
+      'Content-Encoding': 'aes128gcm',
+      'Content-Type': 'application/octet-stream',
+      TTL: ttl,
+      Urgency: urgency,
+      Topic: topic,
+    },
+    body: encrypted,
+  });
+  return res.status;
+}
+
+function parseGunchimSubscription(value) {
+  const endpoint = String(value?.endpoint || '');
+  const p256dh = String(value?.keys?.p256dh || value?.p256dh || '');
+  const auth = String(value?.keys?.auth || value?.auth || '');
+  let url;
+  try {
+    url = new URL(endpoint);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== 'https:' || endpoint.length > 2048) return null;
+  if (!/^[A-Za-z0-9_-]{80,120}$/.test(p256dh)) return null;
+  if (!/^[A-Za-z0-9_-]{16,64}$/.test(auth)) return null;
+  return { endpoint, p256dh, auth };
+}
+
+async function gunchimAlarmKey(syncCode, endpoint) {
+  return GUNCHIM_ALARM_PREFIX + (await sha256Hex(`${syncCode}\n${endpoint}`));
+}
+
+async function handleGunchimAlarm(request, workerEnv, cors) {
+  if (!onedriveKv(workerEnv)) {
+    return json({ ok: false, error: 'Worker에 ONEDRIVE_KV 바인딩이 없습니다.', code: 'kv_not_configured' }, 500, cors);
+  }
+  let body;
+  try {
+    body = await request.json();
+  } catch {
+    return json({ ok: false, error: 'JSON 본문이 필요합니다.' }, 400, cors);
+  }
+  const syncCode = String(body?.syncCode || '').trim();
+  if (!GUNCHIM_SYNC_CODE_PATTERN.test(syncCode)) {
+    return json({ ok: false, error: '동기화 코드 형식이 올바르지 않습니다.', code: 'invalid_sync_code' }, 400, cors);
+  }
+  const sub = parseGunchimSubscription(body?.subscription);
+  if (!sub) {
+    return json({ ok: false, error: '푸시 구독 정보가 올바르지 않습니다.', code: 'invalid_subscription' }, 400, cors);
+  }
+  const key = await gunchimAlarmKey(syncCode, sub.endpoint);
+
+  if (request.method === 'DELETE') {
+    await kvDelete(workerEnv, key);
+    return json({ ok: true, removed: true }, 200, cors);
+  }
+
+  // POST: 발송 목록 등록 (같은 구독+syncCode의 기존 등록을 덮어씀)
+  const now = Date.now();
+  const rawTimes = Array.isArray(body?.fireTimes) ? body.fireTimes : [];
+  if (rawTimes.length < 1 || rawTimes.length > 4) {
+    return json({ ok: false, error: '발송 시각은 1~4개여야 합니다.', code: 'invalid_fire_times' }, 400, cors);
+  }
+  const fireTimes = [];
+  for (const item of rawTimes) {
+    const at = Math.floor(Number(item?.at));
+    // 너무 과거(1분 초과)거나 너무 먼 미래(7일 초과)인 시각은 거부
+    if (!Number.isFinite(at) || at < now - 60000 || at > now + 7 * 24 * 3600000) {
+      return json({ ok: false, error: '발송 시각이 올바르지 않습니다.', code: 'invalid_fire_times' }, 400, cors);
+    }
+    fireTimes.push({
+      at,
+      title: sanitizeNotifyText(item?.title, 60) || '⏰ 검침 알림',
+      body: sanitizeNotifyText(item?.body, 160),
+      tag: sanitizeNotifyText(item?.tag, 40) || 'plan-alarm',
+    });
+  }
+  fireTimes.sort((a, b) => a.at - b.at);
+  const record = { subscription: sub, fireTimes, updatedAt: now };
+  // 마지막 발송 뒤 1시간이면 KV에서도 자동 삭제
+  const ttlSeconds = Math.max(3600, Math.ceil((fireTimes[fireTimes.length - 1].at - now) / 1000) + 3600);
+  const saved = await kvPut(workerEnv, key, JSON.stringify(record), { expirationTtl: ttlSeconds });
+  if (!saved) {
+    return json({ ok: false, error: '알람 등록 저장에 실패했습니다.', code: 'kv_write_failed' }, 502, cors);
+  }
+  return json({ ok: true, registered: fireTimes.length }, 200, cors);
+}
+
+/**
+ * 크론(매분): 발송 시각이 됐거나 65초 안에 닥친 항목을 보냅니다.
+ * 10초 전 알람 정확도를 위해, 이번 분 안에 닥친 항목은 그 시각까지 기다렸다 보냅니다.
+ * 2분 넘게 지난 항목은 이미 의미가 없어 조용히 버립니다.
+ */
+async function runGunchimAlarmCron(workerEnv) {
+  const kv = onedriveKv(workerEnv);
+  if (!kv || !workerEnv.VAPID_PRIVATE_KEY) return;
+  const now = Date.now();
+  const horizon = now + 65000;
+
+  const keys = [];
+  let cursor;
+  for (let page = 0; page < 10; page += 1) {
+    const listed = await kv.list({ prefix: GUNCHIM_ALARM_PREFIX, cursor });
+    for (const entry of listed.keys || []) keys.push(entry.name);
+    if (listed.list_complete || !listed.cursor) break;
+    cursor = listed.cursor;
+  }
+
+  await Promise.all(
+    keys.map(async (key) => {
+      let record;
+      try {
+        record = JSON.parse((await kv.get(key)) || 'null');
+      } catch {
+        record = null;
+      }
+      if (!record || !record.subscription || !Array.isArray(record.fireTimes)) {
+        await kvDelete(workerEnv, key);
+        return;
+      }
+      const due = record.fireTimes.filter((item) => item.at <= horizon);
+      if (due.length === 0) return;
+      const remaining = record.fireTimes.filter((item) => item.at > horizon);
+
+      let subscriptionGone = false;
+      for (const item of due) {
+        if (item.at < now - 120000) continue; // 너무 늦은 알람은 버림
+        const waitMs = item.at - Date.now();
+        if (waitMs > 0) await new Promise((resolve) => setTimeout(resolve, waitMs));
+        try {
+          const status = await sendWebPush(
+            workerEnv,
+            record.subscription,
+            JSON.stringify({ title: item.title, body: item.body, tag: item.tag, url: '/GUNCHIM/' }),
+            { topic: 'gunchim-alarm', urgency: 'high', ttl: '300' }
+          );
+          if (status === 404 || status === 410) subscriptionGone = true;
+        } catch {
+          // 발송 실패는 다음 크론에서 재시도하지 않음 (시각이 지나면 의미 없음)
+        }
+      }
+
+      if (subscriptionGone || remaining.length === 0) {
+        await kvDelete(workerEnv, key);
+      } else {
+        record.fireTimes = remaining;
+        record.updatedAt = Date.now();
+        const ttlSeconds = Math.max(3600, Math.ceil((remaining[remaining.length - 1].at - Date.now()) / 1000) + 3600);
+        await kvPut(workerEnv, key, JSON.stringify(record), { expirationTtl: ttlSeconds });
+      }
+    })
+  );
 }
 
 /* ------------------------------ router ----------------------------- */
@@ -1533,13 +1723,18 @@ async function authorizeWorkspace(request, workerEnv, cors, caller, minRole) {
 }
 
 export default {
+  // 크론 트리거(매분 '* * * * *'): 검침 알람 발송 시각 확인
+  async scheduled(event, workerEnv, ctx) {
+    ctx.waitUntil(runGunchimAlarmCron(workerEnv));
+  },
+
   async fetch(request, workerEnv) {
     const url = new URL(request.url);
     const origin = resolveOrigin(request, workerEnv);
     const cors = {
       'Access-Control-Allow-Origin': origin || 'null',
       Vary: 'Origin',
-      'Access-Control-Allow-Methods': 'GET,POST,OPTIONS',
+      'Access-Control-Allow-Methods': 'GET,POST,DELETE,OPTIONS',
       'Access-Control-Allow-Headers': 'Authorization,Content-Type,X-Workspace-Id,X-Upload-Path,X-Upload-File-Name',
       'Access-Control-Expose-Headers': 'Content-Length, Content-Type',
       'Access-Control-Max-Age': '3600',
@@ -1583,6 +1778,22 @@ export default {
         return json(
           { ok: false, error: err instanceof Error ? err.message : 'OneDrive 요청 처리 실패' },
           status,
+          cors
+        );
+      }
+    }
+
+    // 검침 앱 계획 알람 푸시 등록/취소 (syncCode 형식 검증 + 구독 해시 키)
+    if (path === '/gunchim/alarm') {
+      if (request.method !== 'POST' && request.method !== 'DELETE') {
+        return json({ ok: false, error: 'POST 또는 DELETE 요청만 지원합니다.' }, 405, cors);
+      }
+      try {
+        return await handleGunchimAlarm(request, workerEnv, cors);
+      } catch (err) {
+        return json(
+          { ok: false, error: err instanceof Error ? err.message : '알람 등록 처리 실패' },
+          500,
           cors
         );
       }

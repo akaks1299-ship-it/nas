@@ -34,6 +34,7 @@ import type {
   SortDirection,
   SortField,
   StorageEngine,
+  UploadNotifyKind,
   UploadOptions,
   WorkspaceRole,
 } from '../types/nas';
@@ -304,6 +305,10 @@ export function FileExplorer({
 
   // 작업 사진(작업 사진 올리기 버튼은 1장 이상, 파일 업로드·드래그는 2장 이상)을 올리면 작업 제목을 필수로 받는 모달 스테이트
   const [pendingPhotoFiles, setPendingPhotoFiles] = useState<File[] | null>(null);
+  // 모달을 연 진입점 기준 푸시 알림 종류 — "작업 사진 올리기" 버튼이면 작업 사진,
+  // 파일 업로드·드래그로 이미지 2장 이상을 올려 모달이 뜬 경우면 일반 파일로 분류합니다.
+  const [pendingPhotoNotifyKind, setPendingPhotoNotifyKind] =
+    useState<UploadNotifyKind>('file');
   const [photoFolderName, setPhotoFolderName] = useState('');
   const [photoPreserveOriginal, setPhotoPreserveOriginal] = useState(false);
   // 모달을 연 날짜(오늘 날짜 접두사·월 폴더 미리보기 기준)
@@ -440,9 +445,10 @@ export function FileExplorer({
   }, [nodes, photoToday, photoFolderName]);
 
   /** 작업 사진 올리기 모달을 열고 오늘 날짜를 새로 잡습니다. */
-  const openWorkPhotoModal = (files: File[]) => {
+  const openWorkPhotoModal = (files: File[], notifyKind: UploadNotifyKind = 'file') => {
     setPhotoToday(new Date());
     setPendingPhotoFiles(files);
+    setPendingPhotoNotifyKind(notifyKind);
     setPhotoFolderName('');
     setPhotoPreserveOriginal(preserveOriginal);
     setModalError(null);
@@ -451,6 +457,7 @@ export function FileExplorer({
   /** 모달을 닫고 입력 상태를 비웁니다. */
   const closeWorkPhotoModal = () => {
     setPendingPhotoFiles(null);
+    setPendingPhotoNotifyKind('file');
     setPhotoFolderName('');
     setModalError(null);
   };
@@ -1712,10 +1719,10 @@ export function FileExplorer({
     if (files.length === 0) return;
     const imageCount = files.filter(isImageFile).length;
     if (imageCount >= 2) {
-      openWorkPhotoModal(files);
+      openWorkPhotoModal(files, 'file');
       return;
     }
-    onUploadFiles(files, { preserveOriginal });
+    onUploadFiles(files, { preserveOriginal, notifyKind: 'file' });
   };
 
   /** 업로드 진입점(작업 사진 올리기 버튼 전용):
@@ -1726,10 +1733,10 @@ export function FileExplorer({
     if (files.length === 0) return;
     const imageCount = files.filter(isImageFile).length;
     if (imageCount >= 1) {
-      openWorkPhotoModal(files);
+      openWorkPhotoModal(files, 'workPhoto');
       return;
     }
-    onUploadFiles(files, { preserveOriginal });
+    onUploadFiles(files, { preserveOriginal, notifyKind: 'file' });
   };
 
   /** 폴더 통째로 업로드: 하위 폴더 구조를 현재 폴더 아래에 그대로 만들고,
@@ -1810,6 +1817,7 @@ export function FileExplorer({
           preserveOriginal,
           targetFolderId,
           openTargetFolder: false,
+          notifyKind: 'folder',
         });
       }
     } catch (err) {
@@ -1897,7 +1905,7 @@ export function FileExplorer({
     const file = new File([textContent], finalName, { type: 'text/plain;charset=utf-8' });
     setTextModalOpen(false);
     setTextError(null);
-    onUploadFiles([file], { preserveOriginal });
+    onUploadFiles([file], { preserveOriginal, notifyKind: 'file' });
   };
 
   const submitPhotoFolderUpload = async (e: React.FormEvent) => {
@@ -1966,9 +1974,11 @@ export function FileExplorer({
           monthFolderName,
           workFolderTitle,
         }),
+        notifyKind: pendingPhotoNotifyKind,
       };
       setPreserveOriginal(photoPreserveOriginal);
       setPendingPhotoFiles(null);
+      setPendingPhotoNotifyKind('file');
       setPhotoFolderName('');
       onUploadFiles(files, options);
     } catch (err) {

@@ -728,8 +728,8 @@ function NasWorkspaceApp() {
       }
     }
 
-    // 4) 다른 멤버 기기로 업로드 푸시 알림 (실패해도 업로드 결과에는 영향 없음,
-    //    폴더 업로드처럼 연속 호출되면 하나로 묶여 한 번만 갑니다)
+    // 4) 다른 멤버 기기로 업로드 푸시 알림 — 종류(작업 사진/일반 파일/폴더)를 함께 보내고,
+    //    받는 쪽 기기 설정에서 그 종류를 켜 둔 사람에게만 갑니다. (실패해도 업로드 결과에는 영향 없음)
     if (uploadedCount > 0) {
       notifyUploadPush({
         workspaceId: activeWorkspaceId,
@@ -737,6 +737,7 @@ function NasWorkspaceApp() {
         uploaderName: myNickname || user.displayName || '팀원',
         uploadedCount,
         firstFileName: firstUploadedName,
+        kind: options?.notifyKind ?? 'file',
         storageConfig: githubConfig,
       });
     }
