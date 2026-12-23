@@ -10,7 +10,7 @@
  */
 
 const CACHE_PREFIX = 'gyeongnam-nas-';
-const CACHE_VERSION = 'v45';
+const CACHE_VERSION = 'v46';
 const CACHE_NAME = `${CACHE_PREFIX}${CACHE_VERSION}`;
 const BASE_PATH = '/nas/';
 
@@ -250,7 +250,7 @@ self.addEventListener('push', (event) => {
   const options = {
     body: payload.body || '새 파일이 올라왔습니다.',
     icon: `${BASE_PATH}icon-192.png`,
-    badge: `${BASE_PATH}icon-192.png`,
+    badge: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGAAAABgCAYAAADimHc4AAABEElEQVR4nO3cwYqEMBQAwbj//8/uZW8LYxxwehKqzgrhtU/w4hgAAAAAAAAAADs6ri44z/P8xEFeOY7j8pyr+qkPMOMbHoKnLBFgjH0jLBNgV0sF2HELlgowxn4Rlgswxl4Rlgwwxj4RlvgOWMU73yvLbsA3Ov/cuUeAB9yJIMBDZiMI8KCZV5IAMQFiAsQEiAkQEyAmQEyAmAAxAWICxASICRATICZATICYADEBYgLEBIgJEBMgJkBMgJgAMQFiAsQEiAkQEyAmQEyAmAAxAWICxASICRATICZATIDYZYCdf5j3CVfzswGxqQC24D0zc5veABHumZ3XrVeQCHPuzOntgfqT1n8eUAAAAAAAvtQvB808ZGEBepgAAAAASUVORK5CYII=',
     tag: 'nas-upload',
     renotify: true,
     vibrate: [200, 100, 200],
