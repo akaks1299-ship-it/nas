@@ -896,5 +896,15 @@ service cloud.firestore {
         (existing().workspaceId != 'bam_personal_chadobeom' || isBamOwner()) &&
         (isWorkspaceAdmin(existing().workspaceId) || isAppAdmin());
     }
+    // 5. 공기계 CCTV 프레임 (연결 코드를 아는 사람만 문서 ID로 접근, 목록 조회 불가)
+    match /cctvFrames/{code} {
+      allow get: if code.size() >= 10;
+      allow create, update: if code.size() >= 10 &&
+        incoming().keys().hasOnly(['frame', 'alertAt', 'updatedAt']) &&
+        incoming().frame is string && incoming().frame.size() <= 200000 &&
+        incoming().alertAt is int && incoming().updatedAt is int;
+      allow list, delete: if false;
+    }
+
   }
 }
