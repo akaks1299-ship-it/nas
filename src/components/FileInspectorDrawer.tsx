@@ -41,6 +41,7 @@ import {
 import { NodeIcon } from './FileExplorer';
 import { VideoPreview } from './VideoPreview';
 import { SpreadsheetPreview, isSpreadsheetPreviewable } from './SpreadsheetPreview';
+import { FullscreenViewer } from './FullscreenViewer';
 import { isVideoFile } from '../lib/videoPreview';
 import { folderSizeText, type FolderStats } from '../lib/folderSize';
 import { trashDaysLeftBadge, trashDaysLeftText } from '../lib/trashRetention';
@@ -61,6 +62,8 @@ interface FileInspectorDrawerProps {
   /** 다른 폴더로 옴기는 창을 엽니다. (휴지통 항목은 제외) */
   onRequestMove?: (node: NasNode) => void;
   onToast: (msg: string, tone?: 'default' | 'error') => void;
+  siblings?: NasNode[];
+  onSelectNode?: (node: NasNode) => void;
 }
 
 export function FileInspectorDrawer({
@@ -76,6 +79,8 @@ export function FileInspectorDrawer({
   onDownload,
   onRequestMove,
   onToast,
+  siblings,
+  onSelectNode,
 }: FileInspectorDrawerProps) {
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
@@ -83,6 +88,7 @@ export function FileInspectorDrawer({
   const [textPreview, setTextPreview] = useState<string | null>(null);
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [expanded, setExpanded] = useState(false);
+  const [fullscreen, setFullscreen] = useState(false);
 
   const [description, setDescription] = useState(node.description);
   const [tagsText, setTagsText] = useState(node.tags.join(', '));
@@ -413,7 +419,7 @@ export function FileInspectorDrawer({
                 {previewError}
               </div>
             ) : previewUrl && isImagePreviewable(node.mimeType, node.name) ? (
-              <div className="rounded-lg border border-slate-200 bg-slate-50 overflow-hidden">
+              <div className="rounded-lg border border-slate-200 bg-slate-50 overflow-hidden cursor-zoom-in" onClick={() => setFullscreen(true)}>
                 <img
                   src={previewUrl}
                   alt={node.name}
@@ -426,7 +432,9 @@ export function FileInspectorDrawer({
                 <iframe src={previewUrl} title={node.name} className="w-full h-full" />
               </div>
             ) : previewBlob && isSpreadsheetPreviewable(node.mimeType, node.name) ? (
-              <SpreadsheetPreview blob={previewBlob} fileName={node.name} />
+              <div className="cursor-zoom-in" onClick={() => setFullscreen(true)}>
+                <SpreadsheetPreview blob={previewBlob} fileName={node.name} />
+              </div>
             ) : isSpreadsheetPreviewable(node.mimeType, node.name) && node.size > 20 * 1024 * 1024 ? (
               <div className="p-6 rounded-lg border border-slate-200 bg-slate-50 text-center">
                 <FileText className="w-7 h-7 text-slate-400 mx-auto mb-2" />
@@ -635,6 +643,19 @@ export function FileInspectorDrawer({
           </form>
         </div>
       </div>
+      {fullscreen && (previewUrl && isImagePreviewable(node.mimeType, node.name) ? (
+        <FullscreenViewer
+          name={node.name}
+          imageUrl={previewUrl}
+          onClose={() => setFullscreen(false)}
+          onPrev={() => { const list=(siblings||[]).filter(n=>n.type==='file'&&isImagePreviewable(n.mimeType,n.name)); const i=list.findIndex(n=>n.id===node.id); if(i>0) onSelectNode?.(list[i-1]); }}
+          onNext={() => { const list=(siblings||[]).filter(n=>n.type==='file'&&isImagePreviewable(n.mimeType,n.name)); const i=list.findIndex(n=>n.id===node.id); if(i>=0&&i<list.length-1) onSelectNode?.(list[i+1]); }}
+        />
+      ) : previewBlob && isSpreadsheetPreviewable(node.mimeType, node.name) ? (
+        <FullscreenViewer name={node.name} onClose={() => setFullscreen(false)}>
+          <SpreadsheetPreview blob={previewBlob} fileName={node.name} />
+        </FullscreenViewer>
+      ) : null)}
     </aside>
   );
 }

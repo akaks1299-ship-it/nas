@@ -1551,6 +1551,8 @@ function NasWorkspaceApp() {
                     onDownload={handleDownloadNode}
                     onRequestMove={(n) => setDrawerMoveTargets([n])}
                     onToast={showToast}
+                    siblings={nodes.filter((n) => n.parentId === selectedNode.parentId)}
+                    onSelectNode={(n) => setSelectedNodeId(n.id)}
                   />
                 )}
             </>
