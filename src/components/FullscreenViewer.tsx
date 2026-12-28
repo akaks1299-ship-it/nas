@@ -27,7 +27,7 @@ export function FullscreenViewer({ name, imageUrl, children, onClose, onPrev, on
 
   return (
     <div
-      className="fixed inset-0 z-[70] bg-black overflow-hidden touch-none select-none"
+      className={`fixed inset-0 z-[70] bg-black overflow-hidden select-none ${imageUrl ? 'touch-none' : 'touch-pan-y'}`}
       onPointerDown={(e) => {
         pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
         start.current = { dist: dist(), scale, x: e.clientX, y: e.clientY, tx, ty, t: Date.now() };

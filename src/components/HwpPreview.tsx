@@ -1,0 +1,189 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { FileText, Loader2, TriangleAlert } from 'lucide-react';
+
+/** 한글(.hwp/.hwpx) 미리보기로 열 수 있는 파일인지 확인합니다. */
+export function isHwpPreviewable(mimeType: string, name: string): boolean {
+  const lowerName = (name || '').toLowerCase();
+  const lowerMime = (mimeType || '').toLowerCase();
+  return (
+    /\.(hwp|hwpx)$/.test(lowerName) ||
+    lowerMime.includes('hwp') ||
+    lowerMime.includes('haansoft') ||
+    lowerMime.includes('hancom')
+  );
+}
+
+// 한글 미리보기 엔진(@auto-hwp/engine, Apache-2.0)은 wasm이 커서 앱에 넣지 않고
+// 한글 파일을 열 때만 CDN에서 받아옵니다. 파일 내용은 외부로 나가지 않고
+// 이 기기(브라우저) 안에서만 열립니다.
+const ENGINE_URL = 'https://cdn.jsdelivr.net/npm/@auto-hwp/engine@0.0.37/index.js';
+const PAGE_BATCH = 20;
+
+interface HwpDocHandle {
+  pageCount: () => number;
+  renderPageSvgSanitized: (page: number) => string;
+  free?: () => void;
+}
+
+interface HwpEngineModule {
+  initEngine: (
+    input?: undefined,
+    options?: { onProgress?: (p: { ratio: number | null }) => void }
+  ) => Promise<unknown>;
+  HwpDoc: { open: (bytes: Uint8Array, name?: string) => HwpDocHandle };
+}
+
+let enginePromise: Promise<HwpEngineModule> | null = null;
+
+function loadEngine(onProgress: (ratio: number | null) => void): Promise<HwpEngineModule> {
+  if (!enginePromise) {
+    enginePromise = (async () => {
+      const mod = (await import(/* @vite-ignore */ ENGINE_URL)) as HwpEngineModule;
+      await mod.initEngine(undefined, { onProgress: (p) => onProgress(p.ratio) });
+      return mod;
+    })().catch((err) => {
+      enginePromise = null;
+      throw err;
+    });
+  }
+  return enginePromise;
+}
+
+interface HwpPreviewProps {
+  blob: Blob;
+  fileName: string;
+}
+
+/**
+ * 한글(.hwp/.hwpx) 미리보기.
+ * 페이지를 SVG로 그려 흰 배경 카드로 보여줍니다. 처음 20페이지까지만 그리고
+ * 나머지는 "더보기"로 이어서 그립니다(페이지 많은 문서에서 멈춤 방지).
+ */
+export function HwpPreview({ blob, fileName }: HwpPreviewProps) {
+  const [pages, setPages] = useState<string[]>([]);
+  const [totalPages, setTotalPages] = useState(0);
+  const [progress, setProgress] = useState<number | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [renderingMore, setRenderingMore] = useState(false);
+  const docRef = useRef<HwpDocHandle | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    setPages([]);
+    setTotalPages(0);
+    setError(null);
+    setProgress(null);
+
+    (async () => {
+      try {
+        const engine = await loadEngine((ratio) => {
+          if (active) setProgress(ratio);
+        });
+        const bytes = new Uint8Array(await blob.arrayBuffer());
+        const doc = engine.HwpDoc.open(bytes, fileName);
+        if (!active) {
+          doc.free?.();
+          return;
+        }
+        docRef.current = doc;
+        const total = doc.pageCount();
+        setTotalPages(total);
+        const first: string[] = [];
+        for (let p = 0; p < Math.min(total, PAGE_BATCH); p++) {
+          first.push(doc.renderPageSvgSanitized(p));
+          // 페이지가 많으면 중간중간 화면에 양보해 멈춘 것처럼 보이지 않게 합니다.
+          if (p % 5 === 4) await new Promise((r) => requestAnimationFrame(r));
+          if (!active) return;
+        }
+        if (active) setPages(first);
+      } catch (err) {
+        if (active) {
+          setError(
+            err instanceof Error ? err.message : '한글 파일을 미리보기로 열 수 없습니다.'
+          );
+        }
+      }
+    })();
+
+    return () => {
+      active = false;
+      docRef.current?.free?.();
+      docRef.current = null;
+    };
+  }, [blob, fileName]);
+
+  const showMore = async () => {
+    const doc = docRef.current;
+    if (!doc || renderingMore) return;
+    setRenderingMore(true);
+    try {
+      const start = pages.length;
+      const next: string[] = [];
+      for (let p = start; p < Math.min(totalPages, start + PAGE_BATCH); p++) {
+        next.push(doc.renderPageSvgSanitized(p));
+        if (p % 5 === 4) await new Promise((r) => requestAnimationFrame(r));
+      }
+      setPages((prev) => [...prev, ...next]);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '다음 페이지를 그릴 수 없습니다.');
+    } finally {
+      setRenderingMore(false);
+    }
+  };
+
+  if (error) {
+    return (
+      <div className="p-6 rounded-lg border border-slate-200 bg-slate-50 text-center">
+        <TriangleAlert className="w-7 h-7 text-amber-500 mx-auto mb-2" />
+        <p className="text-xs text-slate-600">
+          이 한글 파일은 미리보기로 열리지 않았어요. 다운로드해서 확인해 주세요.
+        </p>
+        <p className="text-[11px] text-slate-400 mt-1 break-all">{error}</p>
+      </div>
+    );
+  }
+
+  if (pages.length === 0) {
+    return (
+      <div className="h-64 rounded-lg border border-slate-200 bg-slate-50 flex flex-col items-center justify-center gap-2 text-xs text-slate-500 px-4 text-center">
+        <Loader2 className="w-4 h-4 animate-spin" />
+        <span>
+          한글 파일 여는 중...
+          {progress !== null && progress < 1
+            ? ` (미리보기 도구 받는 중 ${Math.round(progress * 100)}%)`
+            : ''}
+        </span>
+        <span className="text-[11px] text-slate-400">
+          처음 열 때만 미리보기 도구를 받아오고, 파일 내용은 밖으로 나가지 않아요.
+        </span>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-3">
+      {pages.map((svg, i) => (
+        <div key={i} className="rounded-lg border border-slate-200 bg-white shadow-sm overflow-hidden">
+          <div
+            className="[&>svg]:block [&>svg]:w-full [&>svg]:h-auto"
+            dangerouslySetInnerHTML={{ __html: svg }}
+          />
+          <p className="text-center text-[11px] text-slate-400 py-1 border-t border-slate-100">
+            {i + 1} / {totalPages}페이지
+          </p>
+        </div>
+      ))}
+      {pages.length < totalPages && (
+        <button
+          type="button"
+          onClick={showMore}
+          disabled={renderingMore}
+          className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 disabled:opacity-60 rounded-lg"
+        >
+          {renderingMore ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileText className="w-3.5 h-3.5" />}
+          다음 페이지 더보기 ({pages.length} / {totalPages}페이지 표시 중)
+        </button>
+      )}
+    </div>
+  );
+}

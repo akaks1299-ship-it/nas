@@ -41,6 +41,7 @@ import {
 import { NodeIcon } from './FileExplorer';
 import { VideoPreview } from './VideoPreview';
 import { SpreadsheetPreview, isSpreadsheetPreviewable } from './SpreadsheetPreview';
+import { HwpPreview, isHwpPreviewable } from './HwpPreview';
 import { FullscreenViewer } from './FullscreenViewer';
 import { isVideoFile } from '../lib/videoPreview';
 import { folderSizeText, type FolderStats } from '../lib/folderSize';
@@ -135,6 +136,7 @@ export function FileInspectorDrawer({
       isImagePreviewable(node.mimeType, node.name) ||
       isPdfPreviewable(node.mimeType, node.name) ||
       (isSpreadsheetPreviewable(node.mimeType, node.name) && node.size <= 20 * 1024 * 1024) ||
+      (isHwpPreviewable(node.mimeType, node.name) && node.size <= 20 * 1024 * 1024) ||
       node.size <= 350 * 1024;
 
     if (!canPreview) return;
@@ -435,7 +437,23 @@ export function FileInspectorDrawer({
               <div className="cursor-zoom-in" onClick={() => setFullscreen(true)}>
                 <SpreadsheetPreview blob={previewBlob} fileName={node.name} />
               </div>
-            ) : isSpreadsheetPreviewable(node.mimeType, node.name) && node.size > 20 * 1024 * 1024 ? (
+            ) : previewBlob && isHwpPreviewable(node.mimeType, node.name) ? (
+              <div>
+                <button
+                  type="button"
+                  onClick={() => setFullscreen(true)}
+                  className="mb-2 inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg"
+                >
+                  <Maximize2 className="w-3.5 h-3.5" />
+                  전체화면으로 보기
+                </button>
+                <div className="max-h-[65vh] overflow-y-auto rounded-lg bg-slate-100 p-2">
+                  <HwpPreview blob={previewBlob} fileName={node.name} />
+                </div>
+              </div>
+            ) : (isSpreadsheetPreviewable(node.mimeType, node.name) ||
+                isHwpPreviewable(node.mimeType, node.name)) &&
+              node.size > 20 * 1024 * 1024 ? (
               <div className="p-6 rounded-lg border border-slate-200 bg-slate-50 text-center">
                 <FileText className="w-7 h-7 text-slate-400 mx-auto mb-2" />
                 <p className="text-xs text-slate-600">
@@ -654,6 +672,12 @@ export function FileInspectorDrawer({
       ) : previewBlob && isSpreadsheetPreviewable(node.mimeType, node.name) ? (
         <FullscreenViewer name={node.name} onClose={() => setFullscreen(false)}>
           <SpreadsheetPreview blob={previewBlob} fileName={node.name} />
+        </FullscreenViewer>
+      ) : previewBlob && isHwpPreviewable(node.mimeType, node.name) ? (
+        <FullscreenViewer name={node.name} onClose={() => setFullscreen(false)}>
+          <div className="bg-slate-100 p-2 sm:p-4 min-h-full">
+            <HwpPreview blob={previewBlob} fileName={node.name} />
+          </div>
         </FullscreenViewer>
       ) : null)}
     </aside>
