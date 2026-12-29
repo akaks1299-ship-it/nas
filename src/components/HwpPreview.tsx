@@ -127,6 +127,8 @@ export function HwpPreview({ blob, fileName }: HwpPreviewProps) {
     if (!pan.moved) {
       if (Math.hypot(dx, dy) <= 4) return;
       pan.moved = true;
+      // 끌기 전 첫 몇 px 사이에 생긴 텍스트 선택을 정리합니다(드래그 스크롤 중 선택 방해 방지).
+      window.getSelection()?.removeAllRanges();
       setPanning(true);
       try {
         pan.captureEl.setPointerCapture(pan.pointerId);
