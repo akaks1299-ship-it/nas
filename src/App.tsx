@@ -428,23 +428,27 @@ function NasWorkspaceApp() {
   }, [activeNav, currentRole]);
 
   // 상세 패널(파일/폴더 상세) 닫기: Esc 키
+  // 캡처 단계에서 먼저 처리해, 목록의 키보드 포커스만 지우고 끝나는 일(두 번 눌러야 닫힘)을 막습니다.
+  // 전체화면 미리보기·모달·우클릭 메뉴·입력칸이 열려 있으면 그쪽이 먼저 Esc를 처리합니다.
   useEffect(() => {
     if (!selectedNodeId) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || e.isComposing || e.defaultPrevented) return;
+      if (e.key !== 'Escape' || e.isComposing) return;
+      if (document.querySelector('[data-fullscreen-viewer], [role="dialog"], [role="menu"]')) return;
       if (nicknameEditOpen || quickMemoOpen || drawerMoveTargets || multiDownloadChoice || downloadJob) return;
       const target = e.target as HTMLElement | null;
       if (
         target &&
         typeof target.closest === 'function' &&
-        target.closest('input, textarea, select, [contenteditable="true"], [role="dialog"]')
+        target.closest('input, textarea, select, [contenteditable="true"]')
       ) {
         return;
       }
+      e.preventDefault();
       setSelectedNodeId(null);
     };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [selectedNodeId, nicknameEditOpen, quickMemoOpen, drawerMoveTargets, multiDownloadChoice, downloadJob]);
 
   // 상세 패널 바깥(목록 배경 등)을 누르면 상세 패널을 닫습니다.
@@ -1543,7 +1547,9 @@ function NasWorkspaceApp() {
                   onBulkTrashOrRestore={handleBulkTrashOrRestore}
                   onBulkPermanentDelete={handleBulkPermanentDelete}
                   onMoveNodes={handleMoveNodes}
-                  onOpenStorageSetup={() => setActiveNav('storage')}
+                  onOpenStorageSetup={() => {
+                    if (canAdminWorkspace(currentRole)) setActiveNav('storage');
+                  }}
                 />
               )}
 
