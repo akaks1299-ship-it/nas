@@ -2865,7 +2865,7 @@ export function FileExplorer({
                   <th
                     className={`py-2.5 pl-1 pr-2 sm:pr-3 text-right ${
                       mode === 'trash' ? 'w-[5.25rem] sm:w-36' : 'w-[9.75rem] sm:w-36'
-                    }`}
+                    } sm:@max-[340px]:w-10 sm:@max-[340px]:pr-1`}
                   >
                     작업
                   </th>
@@ -3057,7 +3057,7 @@ export function FileExplorer({
                                     title={node.isStarred ? '즐겨찾기 해제' : '즐겨찾기'}
                                     aria-label={node.isStarred ? `${node.name} 즐겨찾기 해제` : `${node.name} 즐겨찾기`}
                                     aria-pressed={node.isStarred}
-                                    className="inline-flex p-1 sm:p-1.5 text-slate-400 hover:text-amber-500 rounded-md transition-colors"
+                                    className="@max-[340px]:hidden inline-flex p-1 sm:p-1.5 text-slate-400 hover:text-amber-500 rounded-md transition-colors"
                                   >
                                     <Star
                                       className={`w-3.5 h-3.5 ${
@@ -3073,7 +3073,7 @@ export function FileExplorer({
                                     onClick={() => onDownloadNode(node)}
                                     title={node.type === 'folder' ? '폴더 통째로 ZIP 다운로드' : '다운로드'}
                                     aria-label={node.type === 'folder' ? `${node.name} 폴더 통째로 ZIP 다운로드` : `${node.name} 다운로드`}
-                                    className="inline-flex p-1 sm:p-1.5 text-slate-400 hover:text-slate-900 rounded-md transition-colors"
+                                    className="@max-[340px]:hidden inline-flex p-1 sm:p-1.5 text-slate-400 hover:text-slate-900 rounded-md transition-colors"
                                   >
                                     <Download className="w-3.5 h-3.5" />
                                   </button>
@@ -3090,7 +3090,7 @@ export function FileExplorer({
                                     }}
                                     title="이름 변경 / 이동"
                                     aria-label={`${node.name} 이름 변경 / 이동`}
-                                    className="inline-flex p-1 sm:p-1.5 text-slate-400 hover:text-slate-900 rounded-md transition-colors"
+                                    className="@max-[340px]:hidden inline-flex p-1 sm:p-1.5 text-slate-400 hover:text-slate-900 rounded-md transition-colors"
                                   >
                                     <Pencil className="w-3.5 h-3.5" />
                                   </button>
@@ -3102,7 +3102,7 @@ export function FileExplorer({
                                     onClick={() => onTrashOrRestore(node, true)}
                                     title="휴지통으로 이동"
                                     aria-label={`${node.name} 휴지통으로 이동`}
-                                    className="inline-flex p-1 sm:p-1.5 text-slate-400 hover:text-red-600 rounded-md transition-colors"
+                                    className="@max-[340px]:hidden inline-flex p-1 sm:p-1.5 text-slate-400 hover:text-red-600 rounded-md transition-colors"
                                   >
                                     <Trash2 className="w-3.5 h-3.5" />
                                   </button>
@@ -3117,7 +3117,7 @@ export function FileExplorer({
                                     onClick={() => onTrashOrRestore(node, false)}
                                     title="복원"
                                     aria-label={`${node.name} 복원`}
-                                    className="inline-flex items-center gap-1 p-1 sm:p-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 rounded-md"
+                                    className="@max-[340px]:hidden inline-flex items-center gap-1 p-1 sm:p-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 rounded-md"
                                   >
                                     <RotateCcw className="w-3.5 h-3.5" />
                                     <span className="hidden sm:inline">복원</span>
@@ -3130,7 +3130,7 @@ export function FileExplorer({
                                     onClick={() => onPermanentDelete(node)}
                                     title="영구 삭제"
                                     aria-label={`${node.name} 영구 삭제`}
-                                    className="inline-flex items-center gap-1 p-1 sm:p-1.5 text-xs font-medium text-red-600 hover:bg-red-50 rounded-md"
+                                    className="@max-[340px]:hidden inline-flex items-center gap-1 p-1 sm:p-1.5 text-xs font-medium text-red-600 hover:bg-red-50 rounded-md"
                                   >
                                     <Trash2 className="w-3.5 h-3.5" />
                                     <span className="hidden sm:inline">영구 삭제</span>
