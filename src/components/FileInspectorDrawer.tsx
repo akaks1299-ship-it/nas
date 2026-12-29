@@ -1,9 +1,11 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
 import { collection, limit, onSnapshot, query, where } from 'firebase/firestore';
 import {
   ArrowUpRight,
   Check,
+  ChevronLeft,
+  ChevronRight,
   CloudUpload,
   Download,
   FileText,
@@ -49,6 +51,7 @@ import { DocxPreview, DOCX_PREVIEW_MAX_BYTES, isDocxPreviewable } from './DocxPr
 import { PptxPreview, PPTX_PREVIEW_MAX_BYTES, isPptxPreviewable } from './PptxPreview';
 import { ZipPreview, ZIP_PREVIEW_MAX_BYTES, isZipPreviewable } from './ZipPreview';
 import { FullscreenViewer } from './FullscreenViewer';
+import { resolveSwipeNavCandidate, resolveSwipeNavDirection } from '../lib/swipeNav';
 import { isVideoFile } from '../lib/videoPreview';
 import { folderSizeText, type FolderStats } from '../lib/folderSize';
 import { trashDaysLeftBadge, trashDaysLeftText } from '../lib/trashRetention';
@@ -151,6 +154,24 @@ export function FileInspectorDrawer({
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [expanded, setExpanded] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
+
+  // 좌우 스와이프·화살표로 같은 폴더의 이전/다음 파일 이동 (폴더 제외)
+  const drawerRef = useRef<HTMLElement | null>(null);
+  const swipeStartRef = useRef<{ x: number; y: number } | null>(null);
+  const fileNav = resolveSwipeNavCandidate(siblings, node.id);
+  const showFileNav = fileNav.index >= 0 && fileNav.files.length > 1;
+  const navTargetRef = useRef<{ prev: NasNode | null; next: NasNode | null; active: boolean }>({
+    prev: null,
+    next: null,
+    active: false,
+  });
+  navTargetRef.current = {
+    prev: fileNav.prev,
+    next: fileNav.next,
+    active: showFileNav && Boolean(onSelectNode) && !fullscreen,
+  };
+  const onSelectNodeRef = useRef(onSelectNode);
+  onSelectNodeRef.current = onSelectNode;
 
   const [description, setDescription] = useState(node.description);
   const [tagsText, setTagsText] = useState(node.tags.join(', '));
@@ -318,8 +339,93 @@ export function FileInspectorDrawer({
     }
   };
 
+  // 상세 페이지 좌우 스와이프: 입력칸·미디어·가로 스크롤 표/PDF/코드 영역 위에서는 가로채지 않습니다.
+  useEffect(() => {
+    const drawer = drawerRef.current;
+    if (!drawer) return;
+    const EXCLUDE_SELECTOR =
+      'input, textarea, select, [contenteditable="true"], audio, video, pre, iframe, button, a, [data-fullscreen-viewer], [data-no-swipe-nav]';
+
+    // 조상 요소 중 실제로 가로 스크롤이 가능한 곳(표·PDF 확대·코드 등)인지 확인합니다.
+    const isInsideHorizontalScroller = (target: Element | null) => {
+      let el: Element | null = target;
+      while (el && el !== drawer) {
+        const style = getComputedStyle(el);
+        if (
+          (style.overflowX === 'auto' || style.overflowX === 'scroll') &&
+          el.scrollWidth > el.clientWidth + 1
+        ) {
+          return true;
+        }
+        el = el.parentElement;
+      }
+      return false;
+    };
+
+    const onTouchStart = (e: TouchEvent) => {
+      swipeStartRef.current = null;
+      if (!navTargetRef.current.active || e.touches.length !== 1) return;
+      const target = e.target as Element | null;
+      if (
+        target &&
+        typeof target.closest === 'function' &&
+        target.closest(EXCLUDE_SELECTOR)
+      ) {
+        return;
+      }
+      if (isInsideHorizontalScroller(target)) return;
+      const touch = e.touches[0];
+      swipeStartRef.current = { x: touch.clientX, y: touch.clientY };
+    };
+
+    const onTouchMove = (e: TouchEvent) => {
+      const start = swipeStartRef.current;
+      if (!start) return;
+      if (!navTargetRef.current.active || e.touches.length !== 1) {
+        swipeStartRef.current = null;
+        return;
+      }
+      const touch = e.touches[0];
+      const dx = touch.clientX - start.x;
+      const dy = touch.clientY - start.y;
+      // 세로로 스크롤하는 손짓이면 가로 넘김 추적을 접습니다.
+      if (Math.abs(dy) > Math.abs(dx) && Math.abs(dy) > 12) {
+        swipeStartRef.current = null;
+      }
+    };
+
+    const onTouchEnd = (e: TouchEvent) => {
+      const start = swipeStartRef.current;
+      if (!start) return;
+      swipeStartRef.current = null;
+      if (!navTargetRef.current.active) return;
+      const touch = e.changedTouches[0];
+      if (!touch) return;
+      const direction = resolveSwipeNavDirection(touch.clientX - start.x, touch.clientY - start.y);
+      if (!direction) return;
+      const targetNode = direction === 'prev' ? navTargetRef.current.prev : navTargetRef.current.next;
+      if (targetNode) onSelectNodeRef.current?.(targetNode);
+    };
+
+    const onTouchCancel = () => {
+      swipeStartRef.current = null;
+    };
+
+    drawer.addEventListener('touchstart', onTouchStart, { passive: true });
+    drawer.addEventListener('touchmove', onTouchMove, { passive: true });
+    drawer.addEventListener('touchend', onTouchEnd, { passive: true });
+    drawer.addEventListener('touchcancel', onTouchCancel, { passive: true });
+    return () => {
+      drawer.removeEventListener('touchstart', onTouchStart);
+      drawer.removeEventListener('touchmove', onTouchMove);
+      drawer.removeEventListener('touchend', onTouchEnd);
+      drawer.removeEventListener('touchcancel', onTouchCancel);
+    };
+  }, []);
+
   return (
     <aside
+      ref={drawerRef}
       data-overscroll-lock=""
       className={
         expanded
@@ -352,6 +458,40 @@ export function FileInspectorDrawer({
           </div>
         </div>
         <div className="flex items-center gap-1 shrink-0">
+          {showFileNav && (
+            <div className="flex items-center gap-0.5 mr-0.5" data-file-nav="">
+              <button
+                type="button"
+                onClick={() => {
+                  if (fileNav.prev) onSelectNode?.(fileNav.prev);
+                }}
+                disabled={!fileNav.prev || !onSelectNode}
+                aria-label="이전 파일"
+                title="이전 파일 (좌우로 밀어 이동)"
+                className="inline-flex items-center justify-center h-6 w-6 rounded-md text-slate-500 hover:text-slate-900 hover:bg-slate-100 disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+              <span
+                className="min-w-[30px] text-center text-[10px] font-mono tabular-nums text-slate-400 select-none"
+                aria-label={`파일 ${fileNav.index + 1} / ${fileNav.files.length}`}
+              >
+                {fileNav.index + 1}/{fileNav.files.length}
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  if (fileNav.next) onSelectNode?.(fileNav.next);
+                }}
+                disabled={!fileNav.next || !onSelectNode}
+                aria-label="다음 파일"
+                title="다음 파일 (좌우로 밀어 이동)"
+                className="inline-flex items-center justify-center h-6 w-6 rounded-md text-slate-500 hover:text-slate-900 hover:bg-slate-100 disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
+            </div>
+          )}
           <button
             type="button"
             onClick={() => setExpanded((v) => !v)}
