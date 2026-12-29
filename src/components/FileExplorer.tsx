@@ -2504,7 +2504,7 @@ export function FileExplorer({
           모바일(sm 미만): 1줄 = 검색창 + [목록|격자], 2줄 = 필터 탭 전체 너비
           데스크톱(sm 이상): 검색창 + 필터 탭 + [목록|격자] 한 줄 정렬 (min-w-0으로 겹침 방지) */}
       <div className="px-4 sm:px-6 py-3 bg-white border-b border-slate-200 flex flex-wrap items-center gap-2 sm:gap-3">
-        <div className="relative flex-1 min-w-0 sm:max-w-xs">
+        <div className="relative flex-1 min-w-0 sm:max-w-xs sm:min-w-[110px]">
           <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
           <input
             type="text"
@@ -2515,7 +2515,7 @@ export function FileExplorer({
           />
         </div>
 
-        <div className="order-3 sm:order-none w-full sm:w-auto sm:shrink-0 min-w-0 flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg">
+        <div className="order-3 sm:order-none w-full sm:w-auto min-w-0 flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg">
           {CATEGORY_TABS.map((tab) => (
             <button
               key={tab.id}
