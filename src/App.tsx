@@ -6,6 +6,7 @@ import {
   getDoc,
   limit,
   onSnapshot,
+  orderBy,
   query,
   where,
 } from 'firebase/firestore';
@@ -380,12 +381,15 @@ function NasWorkspaceApp() {
       }
     );
 
+    // 활동 로그는 workspaces/{id}/activities 하위 컬렉션이라 이미 워크스페이스로 범위가 한정됩니다.
+    // 규칙(list)도 컬렉션 단위로 멤버에게 허용하므로 where('workspaceId') 없이 createdAt 내림차순
+    // 단일 필드 인덱스만으로 최신 200건을 가져옵니다(복합 인덱스 불필요).
     const actPath = `workspaces/${activeWorkspaceId}/activities`;
     const unsubAct = onSnapshot(
       query(
         collection(db, 'workspaces', activeWorkspaceId, 'activities'),
-        where('workspaceId', '==', activeWorkspaceId),
-        limit(50)
+        orderBy('createdAt', 'desc'),
+        limit(200)
       ),
       (snap) => {
         const list = snap.docs
@@ -414,6 +418,14 @@ function NasWorkspaceApp() {
     const found = members.find((m) => m.uid === uid);
     return found?.role ?? null;
   }, [members, uid]);
+
+  // '저장소 연동'은 관리자(owner/admin) 전용 메뉴입니다. 권한이 확인된 비관리자가
+  // 이전 화면 상태 등으로 남아 있으면 전체 파일 화면으로 돌려보냅니다.
+  useEffect(() => {
+    if (activeNav === 'storage' && currentRole !== null && !canAdminWorkspace(currentRole)) {
+      setActiveNav('drive');
+    }
+  }, [activeNav, currentRole]);
 
   // 현재 워크스페이스에서 내가 정한 호칭 (회원 문서의 department 필드)
   const myMember = useMemo(
@@ -1521,7 +1533,7 @@ function NasWorkspaceApp() {
                 />
               )}
 
-              {activeNav === 'storage' && (
+              {activeNav === 'storage' && canAdminWorkspace(currentRole) && (
                 <StorageSettingsView
                   workspace={workspace}
                   user={user}
