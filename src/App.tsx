@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   collection,
@@ -426,6 +426,42 @@ function NasWorkspaceApp() {
       setActiveNav('drive');
     }
   }, [activeNav, currentRole]);
+
+  // 상세 패널(파일/폴더 상세) 닫기: Esc 키
+  useEffect(() => {
+    if (!selectedNodeId) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.isComposing || e.defaultPrevented) return;
+      if (nicknameEditOpen || quickMemoOpen || drawerMoveTargets || multiDownloadChoice || downloadJob) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        typeof target.closest === 'function' &&
+        target.closest('input, textarea, select, [contenteditable="true"], [role="dialog"]')
+      ) {
+        return;
+      }
+      setSelectedNodeId(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [selectedNodeId, nicknameEditOpen, quickMemoOpen, drawerMoveTargets, multiDownloadChoice, downloadJob]);
+
+  // 상세 패널 바깥(목록 배경 등)을 누르면 상세 패널을 닫습니다.
+  // 파일·폴더 행/카드(data-node-id)나 버튼·입력·메뉴 같은 조작 요소는 그대로 동작시킵니다.
+  const handleWorkspaceBackgroundClick = (e: ReactMouseEvent<HTMLDivElement>) => {
+    if (!selectedNodeId) return;
+    const target = e.target as HTMLElement | null;
+    if (!target) return;
+    if (
+      target.closest(
+        '[data-file-inspector], [data-node-id], button, a, input, textarea, select, label, [role="dialog"], [role="menu"], [data-context-menu]'
+      )
+    ) {
+      return;
+    }
+    setSelectedNodeId(null);
+  };
 
   // 현재 워크스페이스에서 내가 정한 호칭 (회원 문서의 department 필드)
   const myMember = useMemo(
@@ -1411,7 +1447,7 @@ function NasWorkspaceApp() {
         )}
 
         {/* Main Workspace Split (Content + Inspector Drawer) */}
-        <div className="flex-1 flex min-h-0 overflow-hidden">
+        <div className="flex-1 flex min-h-0 overflow-hidden" onClick={handleWorkspaceBackgroundClick}>
           {workspace ? (
             <>
               {(activeNav === 'drive' ||

@@ -339,6 +339,19 @@ export function FileInspectorDrawer({
     }
   };
 
+  // 전체화면 미리보기가 열려 있으면 Esc는 먼저 전체화면만 닫습니다. (그 밖에는 App이 상세 패널을 닫습니다)
+  useEffect(() => {
+    if (!fullscreen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.isComposing) return;
+      e.preventDefault();
+      e.stopPropagation();
+      setFullscreen(false);
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [fullscreen]);
+
   // 상세 페이지 좌우 스와이프: 입력칸·미디어·가로 스크롤 표/PDF/코드 영역 위에서는 가로채지 않습니다.
   useEffect(() => {
     const drawer = drawerRef.current;
@@ -426,6 +439,7 @@ export function FileInspectorDrawer({
   return (
     <aside
       ref={drawerRef}
+      data-file-inspector=""
       data-overscroll-lock=""
       className={
         expanded
@@ -433,12 +447,12 @@ export function FileInspectorDrawer({
           : 'fixed inset-0 z-40 w-full bg-white flex flex-col h-full overflow-hidden overscroll-none md:static md:z-auto md:w-[min(640px,52vw)] lg:w-[min(760px,55vw)] md:shrink-0 md:border-l md:border-slate-200'
       }
     >
-      {/* Header */}
-      <div className="px-5 py-4 border-b border-slate-200 flex items-start justify-between gap-3">
-        <div className="flex items-start gap-2.5 min-w-0">
-          <NodeIcon node={node} className="w-5 h-5 shrink-0 mt-0.5" />
-          <div className="min-w-0">
-            <h2 className="text-sm font-semibold text-slate-900 break-all leading-snug">
+      {/* Header — 닫기 버튼은 항상 오른쪽에 고정(shrink-0)되고, 파일명은 min-w-0 truncate로 자리를 양보합니다. */}
+      <div className="px-5 py-3.5 border-b border-slate-200 bg-white flex items-center justify-between gap-3 shrink-0 sticky top-0 z-10">
+        <div className="flex items-center gap-2.5 min-w-0 flex-1">
+          <NodeIcon node={node} className="w-5 h-5 shrink-0" />
+          <div className="min-w-0 flex-1">
+            <h2 className="text-sm font-semibold text-slate-900 truncate leading-snug" title={node.name}>
               {node.name}
             </h2>
             <p className="text-xs text-slate-500 mt-0.5 font-mono tabular-nums">
@@ -505,7 +519,8 @@ export function FileInspectorDrawer({
             type="button"
             onClick={onClose}
             aria-label="상세 패널 닫기"
-            className="p-1.5 text-slate-400 hover:text-slate-700 rounded-md"
+            title="닫기 (Esc)"
+            className="inline-flex items-center justify-center shrink-0 h-8 w-8 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-md transition-colors"
           >
             <X className="w-4 h-4" />
           </button>
@@ -684,7 +699,12 @@ export function FileInspectorDrawer({
             ) : previewBlob && isHwpPreviewable(node.mimeType, node.name) ? (
               <div>
                 <FullscreenPreviewButton onClick={() => setFullscreen(true)} />
-                <div className="max-h-[65vh] overflow-y-auto overscroll-y-none rounded-lg bg-slate-100 p-2">
+                {/* 한글 미리보기: overflow-auto로 자유 스크롤, overscroll-y:auto로 상자가 끝에 닿으면 바깥 상세 패널로 자연스럽게 이어 스크롤합니다.
+                    (바깥 패널의 overscroll-y-none이 페이지 새로고침은 막습니다.) */}
+                <div
+                  className="max-h-[65vh] overflow-auto overscroll-y-auto rounded-lg bg-slate-100 p-2"
+                  style={{ overscrollBehaviorY: 'auto', touchAction: 'pan-x pan-y' }}
+                >
                   <HwpPreview blob={previewBlob} fileName={node.name} />
                 </div>
               </div>
