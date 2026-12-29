@@ -29,11 +29,13 @@ import {
   updateNasNodeMeta,
 } from '../lib/nasService';
 import {
+  AUDIO_PREVIEW_MAX_BYTES,
   canAdminWorkspace,
   canEditWorkspace,
   displayNameWithNickname,
   formatBytes,
   formatTimestamp,
+  isAudioPreviewable,
   isImagePreviewable,
   isPdfPreviewable,
   SCHEMA_LIMITS,
@@ -42,10 +44,69 @@ import { NodeIcon } from './FileExplorer';
 import { VideoPreview } from './VideoPreview';
 import { SpreadsheetPreview, isSpreadsheetPreviewable } from './SpreadsheetPreview';
 import { HwpPreview, isHwpPreviewable } from './HwpPreview';
+import { PdfPreview, PDF_PREVIEW_MAX_BYTES } from './PdfPreview';
+import { DocxPreview, DOCX_PREVIEW_MAX_BYTES, isDocxPreviewable } from './DocxPreview';
+import { PptxPreview, PPTX_PREVIEW_MAX_BYTES, isPptxPreviewable } from './PptxPreview';
+import { ZipPreview, ZIP_PREVIEW_MAX_BYTES, isZipPreviewable } from './ZipPreview';
 import { FullscreenViewer } from './FullscreenViewer';
 import { isVideoFile } from '../lib/videoPreview';
 import { folderSizeText, type FolderStats } from '../lib/folderSize';
 import { trashDaysLeftBadge, trashDaysLeftText } from '../lib/trashRetention';
+
+const OFFICE_PREVIEW_MAX_BYTES = 20 * 1024 * 1024;
+
+/** 구형 .doc/.ppt처럼 브라우저 단독 렌더링이 어려운 형식 */
+function isLegacyOfficeFile(mimeType: string, name: string): boolean {
+  const lowerName = (name || '').toLowerCase();
+  const lowerMime = (mimeType || '').toLowerCase();
+  return (
+    /\.(doc|ppt)$/.test(lowerName) ||
+    lowerMime.includes('application/msword') ||
+    lowerMime.includes('application/vnd.ms-powerpoint')
+  );
+}
+
+/** 미리보기 가능한 형식이지만 파일 크기 한도를 넘었을 때의 안내 문구 */
+function previewLimitNotice(node: NasNode): string | null {
+  if (node.type !== 'file') return null;
+  const notice = (label: string, limit: number) =>
+    `${label} 파일이 ${formatBytes(limit)}를 넘어 미리보기를 생략했습니다. 다운로드해서 확인해 주세요.`;
+  if (isPdfPreviewable(node.mimeType, node.name) && node.size > PDF_PREVIEW_MAX_BYTES) {
+    return notice('PDF', PDF_PREVIEW_MAX_BYTES);
+  }
+  if (isDocxPreviewable(node.mimeType, node.name) && node.size > DOCX_PREVIEW_MAX_BYTES) {
+    return notice('Word', DOCX_PREVIEW_MAX_BYTES);
+  }
+  if (isPptxPreviewable(node.mimeType, node.name) && node.size > PPTX_PREVIEW_MAX_BYTES) {
+    return notice('PowerPoint', PPTX_PREVIEW_MAX_BYTES);
+  }
+  if (isSpreadsheetPreviewable(node.mimeType, node.name) && node.size > OFFICE_PREVIEW_MAX_BYTES) {
+    return notice('엑셀/CSV', OFFICE_PREVIEW_MAX_BYTES);
+  }
+  if (isHwpPreviewable(node.mimeType, node.name) && node.size > OFFICE_PREVIEW_MAX_BYTES) {
+    return notice('한글', OFFICE_PREVIEW_MAX_BYTES);
+  }
+  if (isAudioPreviewable(node.mimeType, node.name) && node.size > AUDIO_PREVIEW_MAX_BYTES) {
+    return notice('오디오', AUDIO_PREVIEW_MAX_BYTES);
+  }
+  if (isZipPreviewable(node.mimeType, node.name) && node.size > ZIP_PREVIEW_MAX_BYTES) {
+    return notice('ZIP', ZIP_PREVIEW_MAX_BYTES);
+  }
+  return null;
+}
+
+function FullscreenPreviewButton({ onClick }: { onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="mb-2 inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg"
+    >
+      <Maximize2 className="w-3.5 h-3.5" />
+      전체화면으로 보기
+    </button>
+  );
+}
 
 interface FileInspectorDrawerProps {
   workspaceId: string;
@@ -104,6 +165,7 @@ export function FileInspectorDrawer({
 
   const canEdit = canEditWorkspace(currentRole);
   const isAdmin = canAdminWorkspace(currentRole);
+  const limitNotice = previewLimitNotice(node);
 
   useEffect(() => {
     setDescription(node.description);
@@ -129,14 +191,19 @@ export function FileInspectorDrawer({
       return;
     }
 
-    // 동영상은 VideoPreview 컴포넌트가 스트리밍 URL/Blob 폴백으로 직접 처리합니다.
-    if (isVideoFile(node.mimeType, node.name)) return;
+    // 오디오는 아래에서 Blob을 받아 <audio>로 재생합니다. 동영상은 VideoPreview가 직접 처리합니다.
+    const isAudio = isAudioPreviewable(node.mimeType, node.name);
+    if (!isAudio && isVideoFile(node.mimeType, node.name)) return;
 
     const canPreview =
       isImagePreviewable(node.mimeType, node.name) ||
-      isPdfPreviewable(node.mimeType, node.name) ||
-      (isSpreadsheetPreviewable(node.mimeType, node.name) && node.size <= 20 * 1024 * 1024) ||
-      (isHwpPreviewable(node.mimeType, node.name) && node.size <= 20 * 1024 * 1024) ||
+      (isPdfPreviewable(node.mimeType, node.name) && node.size <= PDF_PREVIEW_MAX_BYTES) ||
+      (isSpreadsheetPreviewable(node.mimeType, node.name) && node.size <= OFFICE_PREVIEW_MAX_BYTES) ||
+      (isHwpPreviewable(node.mimeType, node.name) && node.size <= OFFICE_PREVIEW_MAX_BYTES) ||
+      (isDocxPreviewable(node.mimeType, node.name) && node.size <= DOCX_PREVIEW_MAX_BYTES) ||
+      (isPptxPreviewable(node.mimeType, node.name) && node.size <= PPTX_PREVIEW_MAX_BYTES) ||
+      (isAudio && node.size <= AUDIO_PREVIEW_MAX_BYTES) ||
+      (isZipPreviewable(node.mimeType, node.name) && node.size <= ZIP_PREVIEW_MAX_BYTES) ||
       node.size <= 350 * 1024;
 
     if (!canPreview) return;
@@ -165,7 +232,7 @@ export function FileInspectorDrawer({
       active = false;
       if (createdUrl) URL.revokeObjectURL(createdUrl);
     };
-  }, [workspaceId, node.id, node.storageProvider, node.githubSha, githubConfig]);
+  }, [workspaceId, node.id, node.name, node.mimeType, node.size, node.storageProvider, node.githubSha, githubConfig]);
 
   // Subscribe to file comments
   useEffect(() => {
@@ -404,7 +471,32 @@ export function FileInspectorDrawer({
         {node.type === 'file' && node.storageProvider !== 'external_link' && (
           <div>
             <h3 className="text-xs font-semibold text-slate-700 mb-2">파일 미리보기</h3>
-            {isVideoFile(node.mimeType, node.name) ? (
+            {isAudioPreviewable(node.mimeType, node.name) ? (
+              previewUrl ? (
+                <div className="rounded-lg border border-slate-200 bg-slate-50 p-4" data-audio-preview="">
+                  <audio src={previewUrl} controls preload="metadata" className="w-full" />
+                  <p className="mt-2 text-[11px] text-slate-500">
+                    오디오 파일 · 브라우저에서 바로 재생합니다. 닫으면 임시 복사본은 지워집니다.
+                  </p>
+                </div>
+              ) : previewLoading ? (
+                <div className="h-64 rounded-lg border border-slate-200 bg-slate-50 flex items-center justify-center gap-2 text-xs text-slate-500">
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  오디오 불러오는 중...
+                </div>
+              ) : previewError ? (
+                <div className="p-4 rounded-lg border border-slate-200 bg-slate-50 text-xs text-slate-600">
+                  {previewError}
+                </div>
+              ) : (
+                <div className="p-6 rounded-lg border border-slate-200 bg-slate-50 text-center">
+                  <FileText className="w-7 h-7 text-slate-400 mx-auto mb-2" />
+                  <p className="text-xs text-slate-600">
+                    {limitNotice || '이 오디오 파일은 미리보기로 열 수 없습니다. 다운로드해서 확인해 주세요.'}
+                  </p>
+                </div>
+              )
+            ) : isVideoFile(node.mimeType, node.name) ? (
               <VideoPreview
                 workspaceId={workspaceId}
                 node={node}
@@ -429,9 +521,20 @@ export function FileInspectorDrawer({
                   className="w-full max-h-[65vh] object-contain bg-slate-100"
                 />
               </div>
-            ) : previewUrl && isPdfPreviewable(node.mimeType, node.name) ? (
-              <div className="rounded-lg border border-slate-200 overflow-hidden h-[70vh] bg-slate-100">
-                <iframe src={previewUrl} title={node.name} className="w-full h-full" />
+            ) : previewBlob && isPdfPreviewable(node.mimeType, node.name) ? (
+              <div>
+                <FullscreenPreviewButton onClick={() => setFullscreen(true)} />
+                <PdfPreview blob={previewBlob} fileName={node.name} />
+              </div>
+            ) : previewBlob && isDocxPreviewable(node.mimeType, node.name) ? (
+              <div>
+                <FullscreenPreviewButton onClick={() => setFullscreen(true)} />
+                <DocxPreview blob={previewBlob} fileName={node.name} />
+              </div>
+            ) : previewBlob && isPptxPreviewable(node.mimeType, node.name) ? (
+              <div>
+                <FullscreenPreviewButton onClick={() => setFullscreen(true)} />
+                <PptxPreview blob={previewBlob} fileName={node.name} />
               </div>
             ) : previewBlob && isSpreadsheetPreviewable(node.mimeType, node.name) ? (
               <div className="cursor-zoom-in" onClick={() => setFullscreen(true)}>
@@ -439,26 +542,20 @@ export function FileInspectorDrawer({
               </div>
             ) : previewBlob && isHwpPreviewable(node.mimeType, node.name) ? (
               <div>
-                <button
-                  type="button"
-                  onClick={() => setFullscreen(true)}
-                  className="mb-2 inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg"
-                >
-                  <Maximize2 className="w-3.5 h-3.5" />
-                  전체화면으로 보기
-                </button>
+                <FullscreenPreviewButton onClick={() => setFullscreen(true)} />
                 <div className="max-h-[65vh] overflow-y-auto rounded-lg bg-slate-100 p-2">
                   <HwpPreview blob={previewBlob} fileName={node.name} />
                 </div>
               </div>
-            ) : (isSpreadsheetPreviewable(node.mimeType, node.name) ||
-                isHwpPreviewable(node.mimeType, node.name)) &&
-              node.size > 20 * 1024 * 1024 ? (
+            ) : previewBlob && isZipPreviewable(node.mimeType, node.name) ? (
+              <div>
+                <FullscreenPreviewButton onClick={() => setFullscreen(true)} />
+                <ZipPreview blob={previewBlob} fileName={node.name} />
+              </div>
+            ) : limitNotice ? (
               <div className="p-6 rounded-lg border border-slate-200 bg-slate-50 text-center">
                 <FileText className="w-7 h-7 text-slate-400 mx-auto mb-2" />
-                <p className="text-xs text-slate-600">
-                  파일이 커서(20MB 초과) 미리보기를 생략했습니다. 다운로드해서 확인해 주세요.
-                </p>
+                <p className="text-xs text-slate-600">{limitNotice}</p>
               </div>
             ) : textPreview !== null ? (
               <pre className="p-3 rounded-lg border border-slate-200 bg-slate-50 text-[11px] font-mono text-slate-800 max-h-[65vh] overflow-auto whitespace-pre-wrap break-words">
@@ -468,7 +565,9 @@ export function FileInspectorDrawer({
               <div className="p-6 rounded-lg border border-slate-200 bg-slate-50 text-center">
                 <FileText className="w-7 h-7 text-slate-400 mx-auto mb-2" />
                 <p className="text-xs text-slate-600">
-                  이 파일 형식은 다운로드 후 확인할 수 있습니다.
+                  {isLegacyOfficeFile(node.mimeType, node.name)
+                    ? '구형 형식(.doc/.ppt)은 다운로드 후 확인해 주세요. (.docx/.pptx는 미리보기 지원)'
+                    : '이 파일 형식은 다운로드 후 확인할 수 있습니다.'}
                 </p>
               </div>
             )}
@@ -669,6 +768,24 @@ export function FileInspectorDrawer({
           onPrev={() => { const list=(siblings||[]).filter(n=>n.type==='file'&&isImagePreviewable(n.mimeType,n.name)); const i=list.findIndex(n=>n.id===node.id); if(i>0) onSelectNode?.(list[i-1]); }}
           onNext={() => { const list=(siblings||[]).filter(n=>n.type==='file'&&isImagePreviewable(n.mimeType,n.name)); const i=list.findIndex(n=>n.id===node.id); if(i>=0&&i<list.length-1) onSelectNode?.(list[i+1]); }}
         />
+      ) : previewBlob && isPdfPreviewable(node.mimeType, node.name) ? (
+        <FullscreenViewer name={node.name} onClose={() => setFullscreen(false)}>
+          <div className="bg-slate-100 p-2 pt-16 sm:p-4 sm:pt-16 min-h-full">
+            <PdfPreview blob={previewBlob} fileName={node.name} fullscreen />
+          </div>
+        </FullscreenViewer>
+      ) : previewBlob && isDocxPreviewable(node.mimeType, node.name) ? (
+        <FullscreenViewer name={node.name} onClose={() => setFullscreen(false)}>
+          <div className="bg-slate-100 p-2 pt-16 sm:p-4 sm:pt-16 min-h-full">
+            <DocxPreview blob={previewBlob} fileName={node.name} fullscreen />
+          </div>
+        </FullscreenViewer>
+      ) : previewBlob && isPptxPreviewable(node.mimeType, node.name) ? (
+        <FullscreenViewer name={node.name} onClose={() => setFullscreen(false)}>
+          <div className="bg-slate-100 p-2 pt-16 sm:p-4 sm:pt-16 min-h-full">
+            <PptxPreview blob={previewBlob} fileName={node.name} fullscreen />
+          </div>
+        </FullscreenViewer>
       ) : previewBlob && isSpreadsheetPreviewable(node.mimeType, node.name) ? (
         <FullscreenViewer name={node.name} onClose={() => setFullscreen(false)}>
           <SpreadsheetPreview blob={previewBlob} fileName={node.name} />
@@ -677,6 +794,12 @@ export function FileInspectorDrawer({
         <FullscreenViewer name={node.name} onClose={() => setFullscreen(false)}>
           <div className="bg-slate-100 p-2 sm:p-4 min-h-full">
             <HwpPreview blob={previewBlob} fileName={node.name} />
+          </div>
+        </FullscreenViewer>
+      ) : previewBlob && isZipPreviewable(node.mimeType, node.name) ? (
+        <FullscreenViewer name={node.name} onClose={() => setFullscreen(false)}>
+          <div className="bg-slate-100 p-2 pt-16 sm:p-4 sm:pt-16 min-h-full">
+            <ZipPreview blob={previewBlob} fileName={node.name} fullscreen />
           </div>
         </FullscreenViewer>
       ) : null)}
