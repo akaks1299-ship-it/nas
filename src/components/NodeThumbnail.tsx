@@ -15,7 +15,7 @@ interface NodeThumbnailProps {
 }
 
 /**
- * 파일 목록(작은 10×10)과 격자 카드(상단 h-28)에 원본 사진의 작은 미리보기를 표시합니다.
+ * 파일 목록(작은 10×10)과 격자 카드(카드 상단·좌우 끝까지 꽉 채우는 4:3 사진)에 원본 사진의 작은 미리보기를 표시합니다.
  * · 화면에 가까워질 때(IntersectionObserver) 지연 로드
  * · 로딩 중이거나 실패하면 기존 이미지 아이콘으로 폴백
  */
@@ -104,8 +104,8 @@ export function NodeThumbnail({ workspaceId, node, githubConfig, variant }: Node
   const boxClass =
     variant === 'list'
       ? 'w-10 h-10 rounded-md overflow-hidden bg-slate-100 border border-slate-200 flex items-center justify-center shrink-0'
-      : 'w-full h-28 rounded-lg overflow-hidden bg-slate-100 border border-slate-200 flex items-center justify-center';
-  const imgClass = variant === 'list' ? 'w-10 h-10 object-cover' : 'w-full h-28 object-cover';
+      : 'w-full aspect-[4/3] overflow-hidden bg-slate-100 flex items-center justify-center';
+  const imgClass = variant === 'list' ? 'w-10 h-10 object-cover' : 'w-full aspect-[4/3] object-cover';
 
   return (
     <div

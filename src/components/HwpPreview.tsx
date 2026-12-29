@@ -56,7 +56,7 @@ interface HwpPreviewProps {
 
 /**
  * 마우스로 내용을 끌었을 때 함께 스크롤할 가장 가까운 스크롤 부모를 찾습니다.
- * (상세 패널의 65vh 미리보기 상자, 전체화면의 overflow-auto 컨테이너)
+ * (상세 패널 본문의 단일 스크롤 컨테이너, 전체화면의 overflow-auto 컨테이너)
  */
 function findScrollableAncestor(start: HTMLElement | null): HTMLElement | null {
   let el = start?.parentElement ?? null;
@@ -87,12 +87,14 @@ export function HwpPreview({ blob, fileName }: HwpPreviewProps) {
   // 데스크톱 마우스 드래그(끌어서 스크롤). 터치 스크롤은 브라우저 기본 동작을 그대로 둡니다.
   const panRef = useRef<{
     el: HTMLElement;
+    captureEl: HTMLElement;
     startX: number;
     startY: number;
     scrollLeft: number;
     scrollTop: number;
     pointerId: number;
     moved: boolean;
+    captured: boolean;
   } | null>(null);
   const [panning, setPanning] = useState(false);
 
@@ -104,19 +106,15 @@ export function HwpPreview({ blob, fileName }: HwpPreviewProps) {
     if (!scroller) return;
     panRef.current = {
       el: scroller,
+      captureEl: e.currentTarget,
       startX: e.clientX,
       startY: e.clientY,
       scrollLeft: scroller.scrollLeft,
       scrollTop: scroller.scrollTop,
       pointerId: e.pointerId,
       moved: false,
+      captured: false,
     };
-    setPanning(true);
-    try {
-      e.currentTarget.setPointerCapture(e.pointerId);
-    } catch {
-      // 포인터 캡처를 지원하지 않는 환경은 그냥 진행합니다.
-    }
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -124,21 +122,35 @@ export function HwpPreview({ blob, fileName }: HwpPreviewProps) {
     if (!pan || pan.pointerId !== e.pointerId) return;
     const dx = e.clientX - pan.startX;
     const dy = e.clientY - pan.startY;
-    if (!pan.moved && Math.hypot(dx, dy) > 3) pan.moved = true;
+    // 실제로 4px 넘게 끌었을 때만 드래그 스크롤·포인터 캡처를 시작합니다.
+    // (클릭·마우스 휠·텍스트 선택을 전혀 방해하지 않습니다.)
+    if (!pan.moved) {
+      if (Math.hypot(dx, dy) <= 4) return;
+      pan.moved = true;
+      setPanning(true);
+      try {
+        pan.captureEl.setPointerCapture(pan.pointerId);
+        pan.captured = true;
+      } catch {
+        // 포인터 캡처를 지원하지 않는 환경은 그냥 진행합니다.
+      }
+    }
     pan.el.scrollTop = pan.scrollTop - dy;
     pan.el.scrollLeft = pan.scrollLeft - dx;
-    if (pan.moved) e.preventDefault();
+    e.preventDefault();
   };
 
   const handlePointerEnd = (e: React.PointerEvent<HTMLDivElement>) => {
     const pan = panRef.current;
     if (!pan || pan.pointerId !== e.pointerId) return;
     panRef.current = null;
-    setPanning(false);
-    try {
-      e.currentTarget.releasePointerCapture(e.pointerId);
-    } catch {
-      // 이미 해제됐거나 미지원이면 무시합니다.
+    if (pan.moved) setPanning(false);
+    if (pan.captured) {
+      try {
+        pan.captureEl.releasePointerCapture(pan.pointerId);
+      } catch {
+        // 이미 해제됐거나 미지원이면 무시합니다.
+      }
     }
   };
 

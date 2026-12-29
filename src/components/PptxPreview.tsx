@@ -324,11 +324,8 @@ export function PptxPreview({ blob, fileName, fullscreen = false }: PptxPreviewP
         <span className="text-slate-400">텍스트·표·이미지 중심 미리보기 · 원본 서식과 다를 수 있음</span>
       </div>
 
-      <div
-        className={`overflow-y-auto rounded-lg bg-slate-100 p-2 space-y-3 ${
-          fullscreen ? 'max-h-[calc(100vh-170px)]' : 'max-h-[65vh]'
-        }`}
-      >
+      {/* 이중 스크롤 상자 없이 상세 패널 본문 / 전체화면 스크롤 컨테이너 하나가 스크롤합니다. */}
+      <div className="rounded-lg bg-slate-100 p-2 space-y-3">
         {slides.map((slide) => {
           const isEmpty =
             slide.paragraphs.length === 0 &&

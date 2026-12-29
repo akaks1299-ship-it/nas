@@ -343,6 +343,7 @@ export function PdfPreview({ blob, fileName, fullscreen = false }: PdfPreviewPro
       <div
         ref={scrollRef}
         className="relative flex-1 overflow-auto bg-slate-100 p-1.5 sm:p-2"
+        style={{ overscrollBehaviorY: 'auto' }}
         aria-label={`${fileName} PDF 미리보기`}
       >
         <div className="relative mx-auto w-fit min-w-full flex justify-center">

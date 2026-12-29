@@ -164,11 +164,8 @@ export function ZipPreview({ blob, fileName, fullscreen = false }: ZipPreviewPro
         </div>
       </div>
 
-      <div
-        className={`overflow-y-auto divide-y divide-slate-100 ${
-          fullscreen ? 'max-h-[calc(100vh-190px)]' : 'max-h-[65vh]'
-        }`}
-      >
+      {/* 이중 스크롤 상자를 두지 않고 상세 패널 본문 / 전체화면 스크롤 컨테이너 하나가 스크롤합니다. */}
+      <div className="divide-y divide-slate-100">
         {visibleEntries.length === 0 ? (
           <p className="p-6 text-center text-xs text-slate-500">비어 있는 ZIP 파일입니다.</p>
         ) : (

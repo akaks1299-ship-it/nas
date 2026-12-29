@@ -2201,7 +2201,7 @@ export function FileExplorer({
 
   return (
     <div
-      className="flex-1 flex flex-col min-w-0 relative"
+      className="flex-1 flex flex-col min-w-0 relative overflow-x-hidden"
       onDragOver={(e) => {
         if (!canEdit || mode === 'trash') return;
         if (isInternalNodeDrag(e)) return; // 내부 이동 드래그는 폴더·뒤로 가기·경로에서만 받습니다
@@ -2284,7 +2284,7 @@ export function FileExplorer({
       )}
 
       {/* Action & Breadcrumb Header */}
-      <div className="px-4 sm:px-6 py-3 sm:py-4 bg-white border-b border-slate-200 flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-2 sm:gap-4">
+      <div className="px-4 sm:px-6 py-3 sm:py-4 bg-white border-b border-slate-200 flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-2 sm:gap-4 min-w-0">
         <div className="flex items-center gap-1.5 min-w-0 text-sm">
           <button
             type="button"
@@ -2353,7 +2353,7 @@ export function FileExplorer({
         </div>
 
         {mode !== 'trash' && canEdit && (
-          <div className="grid w-full gap-1.5 grid-cols-2 sm:flex sm:w-auto sm:flex-nowrap sm:items-center sm:justify-end sm:gap-2 sm:shrink-0">
+          <div className="grid w-full gap-1.5 grid-cols-2 sm:flex sm:w-auto sm:flex-wrap sm:items-center sm:justify-end sm:gap-2 sm:min-w-0 sm:max-w-full">
             {mode === 'drive' && (
               <button
                 type="button"
@@ -2433,7 +2433,7 @@ export function FileExplorer({
 
       {/* Upload Quality Option: 기본은 사진 자동 압축, 체크 시에만 원본 화질 업로드 */}
       {mode !== 'trash' && canEdit && (
-        <div className="px-4 sm:px-6 py-2 bg-white border-b border-slate-200 flex items-center justify-between gap-2 text-[11px] sm:text-xs whitespace-nowrap min-w-0">
+        <div className="px-4 sm:px-6 py-2 bg-white border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-[11px] sm:text-xs min-w-0">
           <label
             className="inline-flex items-center gap-1.5 cursor-pointer select-none text-slate-800 min-w-0"
             title="체크하면 사진 자동 압축 없이 원본 그대로 업로드합니다"
@@ -2515,7 +2515,7 @@ export function FileExplorer({
           />
         </div>
 
-        <div className="order-3 sm:order-none w-full sm:w-auto sm:flex-1 min-w-0 flex items-center gap-1 p-1 bg-slate-100 rounded-lg overflow-x-auto no-scrollbar">
+        <div className="order-3 sm:order-none w-full sm:w-auto sm:shrink-0 min-w-0 flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg">
           {CATEGORY_TABS.map((tab) => (
             <button
               key={tab.id}
@@ -3188,6 +3188,7 @@ export function FileExplorer({
               const isChecked = selectionMode && selectedIds.has(node.id);
               const sourceFolder = sourceFolderLabel(node);
               const canDeleteThis = isAdmin || (canEdit && node.createdBy === currentUserId);
+              const isImageCard = isImageThumbnailNode(node);
               return (
                 <div
                   key={node.id}
@@ -3221,7 +3222,9 @@ export function FileExplorer({
                   style={
                     draggingIds.includes(node.id) ? { touchAction: 'none' } : undefined
                   }
-                  className={`p-4 bg-white rounded-xl border transition-colors cursor-pointer flex flex-col justify-between gap-3 ${
+                  className={`bg-white rounded-xl border transition-colors cursor-pointer flex flex-col overflow-hidden ${
+                    isImageCard ? '' : 'p-4 justify-between gap-3'
+                  } ${
                     mode === 'drive' && canEdit ? 'nas-drag-item' : ''
                   } ${
                     dragOverKey === node.id
@@ -3235,94 +3238,125 @@ export function FileExplorer({
                             : 'border-slate-200 hover:border-slate-300'
                   } ${draggingIds.includes(node.id) ? 'opacity-60' : ''}`}
                 >
-                  <div className="flex items-start gap-1.5">
-                    {mode === 'drive' && canEdit && (
-                      // 끌기 핸들(⋮⋮)은 카드 맨 앞(왼쪽 위)에 둡니다. 드래그 이동은 이 핸들에서만 시작합니다.
-                      <button
-                        type="button"
-                        data-drag-handle={node.id}
-                        draggable={false}
-                        onPointerDown={(e) => handleDragHandlePointerDown(e, node)}
-                        aria-label={`${node.name} 끌어서 이동`}
-                        title="잡아서 폴더로 끌어 이동"
-                        onTouchStart={(e) => handleDragHandleTouchStart(e, node)}
-                        onClick={handleDragHandleClick}
-                        onContextMenu={(e) => e.preventDefault()}
-                        style={{ touchAction: 'none' }}
-                        className="nas-drag-handle -ml-1 inline-flex shrink-0 items-center justify-center p-1 sm:p-1.5 text-slate-400 hover:text-slate-900 rounded-md cursor-grab active:cursor-grabbing"
-                      >
-                        <GripVertical className="w-3.5 h-3.5" />
-                      </button>
-                    )}
-                    <div className="flex items-start justify-between gap-2 min-w-0 flex-1">
-                      {selectionMode && (
-                        <input
-                          type="checkbox"
-                          checked={isChecked}
-                          onClick={(e) => e.stopPropagation()}
-                          onChange={() => {
-                            toggleSelected(node.id);
-                            lastAnchorIdRef.current = node.id;
-                          }}
-                          aria-label={`${node.name} 선택`}
-                          className="mt-0.5 h-4 w-4 shrink-0 rounded border-slate-300 accent-blue-600 cursor-pointer"
-                        />
-                      )}
-                      {isImageThumbnailNode(node) ? (
-                        <div className="relative w-full min-w-0">
-                          <NodeThumbnail
-                            workspaceId={workspaceId}
-                            node={node}
-                            githubConfig={githubConfig}
-                            variant="grid"
+                  {isImageCard ? (
+                    /* 이미지 카드: 썸네일을 카드 상단·좌우 끝까지 꽉 채우고, 핸들·체크박스·별표만 사진 위에 띄웁니다. */
+                    <div className="relative w-full">
+                      <NodeThumbnail
+                        workspaceId={workspaceId}
+                        node={node}
+                        githubConfig={githubConfig}
+                        variant="grid"
+                      />
+                      <div className="absolute top-1.5 left-1.5 flex items-center gap-1">
+                        {mode === 'drive' && canEdit && (
+                          <button
+                            type="button"
+                            data-drag-handle={node.id}
+                            draggable={false}
+                            onPointerDown={(e) => handleDragHandlePointerDown(e, node)}
+                            aria-label={`${node.name} 끌어서 이동`}
+                            title="잡아서 폴더로 끌어 이동"
+                            onTouchStart={(e) => handleDragHandleTouchStart(e, node)}
+                            onClick={handleDragHandleClick}
+                            onContextMenu={(e) => e.preventDefault()}
+                            style={{ touchAction: 'none' }}
+                            className="nas-drag-handle inline-flex shrink-0 items-center justify-center p-1.5 bg-white/90 border border-slate-200 text-slate-500 hover:text-slate-900 rounded-md shadow-xs cursor-grab active:cursor-grabbing"
+                          >
+                            <GripVertical className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                        {selectionMode && (
+                          <input
+                            type="checkbox"
+                            checked={isChecked}
+                            onClick={(e) => e.stopPropagation()}
+                            onChange={() => {
+                              toggleSelected(node.id);
+                              lastAnchorIdRef.current = node.id;
+                            }}
+                            aria-label={`${node.name} 선택`}
+                            className="h-4 w-4 shrink-0 rounded border-slate-300 accent-blue-600 cursor-pointer shadow-xs"
                           />
-                          {mode !== 'trash' && canEdit && !selectionMode && (
-                            <button
-                              type="button"
-                              data-action="star"
-                              aria-label={node.isStarred ? `${node.name} 즐겨찾기 해제` : `${node.name} 즐겨찾기`}
-                              aria-pressed={node.isStarred}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                onToggleStar(node);
-                              }}
-                              className="absolute top-1.5 right-1.5 p-1 bg-white/90 border border-slate-200 text-slate-500 hover:text-amber-500 rounded-md shadow-xs"
-                            >
-                              <Star
-                                className={`w-3.5 h-3.5 ${
-                                  node.isStarred ? 'fill-amber-400 text-amber-500' : ''
-                                }`}
-                              />
-                            </button>
-                          )}
-                        </div>
-                      ) : (
-                        <>
-                          <NodeIcon node={node} className="w-5 h-5 shrink-0 mt-0.5" />
-                          {mode !== 'trash' && canEdit && !selectionMode && (
-                            <button
-                              type="button"
-                              data-action="star"
-                              aria-label={node.isStarred ? `${node.name} 즐겨찾기 해제` : `${node.name} 즐겨찾기`}
-                              aria-pressed={node.isStarred}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                onToggleStar(node);
-                              }}
-                              className="p-1 text-slate-400 hover:text-amber-500 rounded"
-                            >
-                              <Star
-                                className={`w-3.5 h-3.5 ${
-                                  node.isStarred ? 'fill-amber-400 text-amber-500' : ''
-                                }`}
-                              />
-                            </button>
-                          )}
-                        </>
+                        )}
+                      </div>
+                      {mode !== 'trash' && canEdit && !selectionMode && (
+                        <button
+                          type="button"
+                          data-action="star"
+                          aria-label={node.isStarred ? `${node.name} 즐겨찾기 해제` : `${node.name} 즐겨찾기`}
+                          aria-pressed={node.isStarred}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onToggleStar(node);
+                          }}
+                          className="absolute top-1.5 right-1.5 p-1 bg-white/90 border border-slate-200 text-slate-500 hover:text-amber-500 rounded-md shadow-xs"
+                        >
+                          <Star
+                            className={`w-3.5 h-3.5 ${
+                              node.isStarred ? 'fill-amber-400 text-amber-500' : ''
+                            }`}
+                          />
+                        </button>
                       )}
                     </div>
-                  </div>
-                  <div className="min-w-0">
+                  ) : (
+                    <div className="flex items-start gap-1.5">
+                      {mode === 'drive' && canEdit && (
+                        // 끌기 핸들(⋮⋮)은 카드 맨 앞(왼쪽 위)에 둡니다. 드래그 이동은 이 핸들에서만 시작합니다.
+                        <button
+                          type="button"
+                          data-drag-handle={node.id}
+                          draggable={false}
+                          onPointerDown={(e) => handleDragHandlePointerDown(e, node)}
+                          aria-label={`${node.name} 끌어서 이동`}
+                          title="잡아서 폴더로 끌어 이동"
+                          onTouchStart={(e) => handleDragHandleTouchStart(e, node)}
+                          onClick={handleDragHandleClick}
+                          onContextMenu={(e) => e.preventDefault()}
+                          style={{ touchAction: 'none' }}
+                          className="nas-drag-handle -ml-1 inline-flex shrink-0 items-center justify-center p-1 sm:p-1.5 text-slate-400 hover:text-slate-900 rounded-md cursor-grab active:cursor-grabbing"
+                        >
+                          <GripVertical className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                      <div className="flex items-start justify-between gap-2 min-w-0 flex-1">
+                        {selectionMode && (
+                          <input
+                            type="checkbox"
+                            checked={isChecked}
+                            onClick={(e) => e.stopPropagation()}
+                            onChange={() => {
+                              toggleSelected(node.id);
+                              lastAnchorIdRef.current = node.id;
+                            }}
+                            aria-label={`${node.name} 선택`}
+                            className="mt-0.5 h-4 w-4 shrink-0 rounded border-slate-300 accent-blue-600 cursor-pointer"
+                          />
+                        )}
+                        <NodeIcon node={node} className="w-5 h-5 shrink-0 mt-0.5" />
+                        {mode !== 'trash' && canEdit && !selectionMode && (
+                          <button
+                            type="button"
+                            data-action="star"
+                            aria-label={node.isStarred ? `${node.name} 즐겨찾기 해제` : `${node.name} 즐겨찾기`}
+                            aria-pressed={node.isStarred}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onToggleStar(node);
+                            }}
+                            className="p-1 text-slate-400 hover:text-amber-500 rounded"
+                          >
+                            <Star
+                              className={`w-3.5 h-3.5 ${
+                                node.isStarred ? 'fill-amber-400 text-amber-500' : ''
+                              }`}
+                            />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                  <div className={`min-w-0 ${isImageCard ? 'px-2.5 py-2' : ''}`}>
                     <p className="text-sm font-medium text-slate-900 truncate" title={node.name}>
                       {node.name}
                     </p>
@@ -3347,7 +3381,7 @@ export function FileExplorer({
                     )}
                   </div>
                   {!selectionMode && (
-                    <div className="-mx-0.5 flex items-center justify-end gap-0.5 sm:mx-0 sm:gap-1">
+                    <div className={`flex items-center justify-end gap-0.5 sm:gap-1 ${isImageCard ? 'px-2.5 pb-2.5 pt-1' : '-mx-0.5 sm:mx-0'}`}>
                       {mode !== 'trash' ? (
                         <>
                           {canEdit && (

@@ -699,12 +699,9 @@ export function FileInspectorDrawer({
             ) : previewBlob && isHwpPreviewable(node.mimeType, node.name) ? (
               <div>
                 <FullscreenPreviewButton onClick={() => setFullscreen(true)} />
-                {/* 한글 미리보기: overflow-auto로 자유 스크롤, overscroll-y:auto로 상자가 끝에 닿으면 바깥 상세 패널로 자연스럽게 이어 스크롤합니다.
-                    (바깥 패널의 overscroll-y-none이 페이지 새로고침은 막습니다.) */}
-                <div
-                  className="max-h-[65vh] overflow-auto overscroll-y-auto rounded-lg bg-slate-100 p-2"
-                  style={{ overscrollBehaviorY: 'auto', touchAction: 'pan-x pan-y' }}
-                >
+                {/* 한글 미리보기: 별도 이중 스크롤 상자 없이 상세 패널 본문(단일 스크롤 컨테이너)이
+                    휠·터치 스크롤을 그대로 처리합니다. (Brave/DeX에서 큰 SVG 위 휠이 안쪽 상자에 갇히던 문제 해결) */}
+                <div className="rounded-lg bg-slate-100 p-2">
                   <HwpPreview blob={previewBlob} fileName={node.name} />
                 </div>
               </div>
@@ -719,7 +716,7 @@ export function FileInspectorDrawer({
                 <p className="text-xs text-slate-600">{limitNotice}</p>
               </div>
             ) : textPreview !== null ? (
-              <pre className="p-3 rounded-lg border border-slate-200 bg-slate-50 text-[11px] font-mono text-slate-800 max-h-[65vh] overflow-auto overscroll-none whitespace-pre-wrap break-words">
+              <pre className="p-3 rounded-lg border border-slate-200 bg-slate-50 text-[11px] font-mono text-slate-800 whitespace-pre-wrap break-words">
                 {textPreview.slice(0, 8000)}
               </pre>
             ) : (
