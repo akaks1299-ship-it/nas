@@ -322,8 +322,8 @@ export function FileInspectorDrawer({
     <aside
       className={
         expanded
-          ? 'fixed inset-0 z-50 w-full bg-white flex flex-col h-full overflow-hidden'
-          : 'fixed inset-0 z-40 w-full bg-white flex flex-col h-full overflow-hidden md:static md:z-auto md:w-[min(640px,52vw)] lg:w-[min(760px,55vw)] md:shrink-0 md:border-l md:border-slate-200'
+          ? 'fixed inset-0 z-50 w-full bg-white flex flex-col h-full overflow-hidden overscroll-none'
+          : 'fixed inset-0 z-40 w-full bg-white flex flex-col h-full overflow-hidden overscroll-none md:static md:z-auto md:w-[min(640px,52vw)] lg:w-[min(760px,55vw)] md:shrink-0 md:border-l md:border-slate-200'
       }
     >
       {/* Header */}
@@ -466,7 +466,7 @@ export function FileInspectorDrawer({
       )}
 
       {/* Scrollable Inspector Body */}
-      <div className="flex-1 overflow-y-auto p-5 space-y-6">
+      <div className="flex-1 overflow-y-auto overscroll-y-none p-5 space-y-6">
         {/* Preview Frame */}
         {node.type === 'file' && node.storageProvider !== 'external_link' && (
           <div>
@@ -543,7 +543,7 @@ export function FileInspectorDrawer({
             ) : previewBlob && isHwpPreviewable(node.mimeType, node.name) ? (
               <div>
                 <FullscreenPreviewButton onClick={() => setFullscreen(true)} />
-                <div className="max-h-[65vh] overflow-y-auto rounded-lg bg-slate-100 p-2">
+                <div className="max-h-[65vh] overflow-y-auto overscroll-y-none rounded-lg bg-slate-100 p-2">
                   <HwpPreview blob={previewBlob} fileName={node.name} />
                 </div>
               </div>
@@ -558,7 +558,7 @@ export function FileInspectorDrawer({
                 <p className="text-xs text-slate-600">{limitNotice}</p>
               </div>
             ) : textPreview !== null ? (
-              <pre className="p-3 rounded-lg border border-slate-200 bg-slate-50 text-[11px] font-mono text-slate-800 max-h-[65vh] overflow-auto whitespace-pre-wrap break-words">
+              <pre className="p-3 rounded-lg border border-slate-200 bg-slate-50 text-[11px] font-mono text-slate-800 max-h-[65vh] overflow-auto overscroll-none whitespace-pre-wrap break-words">
                 {textPreview.slice(0, 8000)}
               </pre>
             ) : (

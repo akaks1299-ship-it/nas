@@ -20,6 +20,7 @@ import {
   List,
   MoreVertical,
   Pencil,
+  RefreshCw,
   RotateCcw,
   Search,
   Star,
@@ -43,6 +44,13 @@ import { isVideoFile } from '../lib/videoPreview';
 import { buildFolderStats, folderSizeShort, folderSizeText, folderSizeTitle } from '../lib/folderSize';
 import { trashDaysLeftBadge, trashDaysLeftText } from '../lib/trashRetention';
 import { APP_VERSION } from '../lib/version';
+import { refreshLatestVersion } from '../lib/appRefresh';
+import {
+  PULL_REFRESH_THRESHOLD,
+  classifyPullGesture,
+  dampedPullDistance,
+  shouldTriggerPullRefresh,
+} from '../lib/pullToRefresh';
 import {
   DAILY_WORK_FOLDER_DEFAULT,
   buildWorkFolderTitle,
@@ -282,6 +290,15 @@ export function FileExplorer({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const photoInputRef = useRef<HTMLInputElement | null>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
+  // 메인 목록 스크롤 컨테이너 — 당겨서 새로고침(v51)은 이 컨테이너가 맨 위일 때만 동작합니다.
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  // 버전 배지 옆 새로고침 아이콘의 회전 상태
+  const [manualRefreshing, setManualRefreshing] = useState(false);
+  // 당겨서 새로고침 인디케이터 상태
+  const [pullDistance, setPullDistance] = useState(0);
+  const [pullRefreshing, setPullRefreshing] = useState(false);
+  const pullStartRef = useRef<{ startX: number; startY: number } | null>(null);
+  const pullDistanceRef = useRef(0);
   // webkitdirectory 폴더 선택을 지원하지 않는 환경(일부 모바일 브라우저)에서는 버튼을 숨깁니다.
   const [folderUploadSupported] = useState(
     () => typeof document !== 'undefined' && 'webkitdirectory' in document.createElement('input')
@@ -383,6 +400,119 @@ export function FileExplorer({
 
   const canEdit = canEditWorkspace(currentRole);
   const isAdmin = canAdminWorkspace(currentRole);
+
+  // 당겨서 새로고침은 파일 미리보기(상세 패널)·모달·선택 모드·드래그 중에는 발동하지 않습니다.
+  const pullRefreshBlocked =
+    Boolean(selectedNodeId) ||
+    selectionMode ||
+    loading ||
+    pullRefreshing ||
+    Boolean(pendingPhotoFiles) ||
+    textModalOpen ||
+    newFolderOpen ||
+    linkModalOpen ||
+    Boolean(editNode) ||
+    emptyTrashOpen ||
+    bulkDeleteOpen ||
+    Boolean(moveTargets) ||
+    Boolean(contextMenu) ||
+    draggingIds.length > 0 ||
+    Boolean(touchDrag);
+  const pullBlockedRef = useRef(pullRefreshBlocked);
+  pullBlockedRef.current = pullRefreshBlocked;
+
+  const handleRefreshApp = () => {
+    if (manualRefreshing) return;
+    setManualRefreshing(true);
+    void refreshLatestVersion();
+  };
+
+  // 메인 목록에서만 동작하는 당겨서 새로고침 (파일 보기·미리보기·모달·드래그·가로 스와이프에는 발동하지 않음)
+  useEffect(() => {
+    const scroller = scrollRef.current;
+    if (!scroller) return;
+
+    const resetPull = () => {
+      pullStartRef.current = null;
+      pullDistanceRef.current = 0;
+      setPullDistance(0);
+    };
+
+    // 길게 눌러 선택·핸들 드래그처럼 실제로 드래그 중인 제스처가 있으면 양보합니다.
+    const hasActiveDragGesture = () => {
+      const g = touchGestureRef.current;
+      return Boolean(g && (g.armed || g.dragging || g.fromHandle));
+    };
+
+    const onTouchStart = (e: TouchEvent) => {
+      if (e.touches.length !== 1) {
+        resetPull();
+        return;
+      }
+      if (pullBlockedRef.current || hasActiveDragGesture() || scroller.scrollTop > 0) return;
+      const target = e.target as Element | null;
+      if (
+        target &&
+        typeof target.closest === 'function' &&
+        target.closest(
+          'button, a, input, textarea, select, [contenteditable="true"], .nas-drag-handle, [data-drag-handle], [data-no-pull-refresh]'
+        )
+      ) {
+        return;
+      }
+      const touch = e.touches[0];
+      pullStartRef.current = { startX: touch.clientX, startY: touch.clientY };
+      pullDistanceRef.current = 0;
+      setPullDistance(0);
+    };
+
+    const onTouchMove = (e: TouchEvent) => {
+      const start = pullStartRef.current;
+      if (!start) return;
+      if (e.touches.length !== 1 || pullBlockedRef.current || hasActiveDragGesture() || scroller.scrollTop > 0) {
+        resetPull();
+        return;
+      }
+      const touch = e.touches[0];
+      const dx = touch.clientX - start.startX;
+      const dy = touch.clientY - start.startY;
+      const kind = classifyPullGesture(dx, dy);
+      if (kind === 'cancel') {
+        resetPull();
+        return;
+      }
+      if (kind === 'pull') {
+        const next = dampedPullDistance(dy);
+        pullDistanceRef.current = next;
+        setPullDistance(next);
+      }
+    };
+
+    const onTouchEnd = () => {
+      if (!pullStartRef.current) return;
+      const distance = pullDistanceRef.current;
+      pullStartRef.current = null;
+      pullDistanceRef.current = 0;
+      if (shouldTriggerPullRefresh(distance) && !pullBlockedRef.current) {
+        setPullDistance(0);
+        setPullRefreshing(true);
+        void refreshLatestVersion();
+        return;
+      }
+      setPullDistance(0);
+    };
+
+    scroller.addEventListener('touchstart', onTouchStart, { passive: true });
+    scroller.addEventListener('touchmove', onTouchMove, { passive: true });
+    scroller.addEventListener('touchend', onTouchEnd, { passive: true });
+    scroller.addEventListener('touchcancel', onTouchEnd, { passive: true });
+    return () => {
+      scroller.removeEventListener('touchstart', onTouchStart);
+      scroller.removeEventListener('touchmove', onTouchMove);
+      scroller.removeEventListener('touchend', onTouchEnd);
+      scroller.removeEventListener('touchcancel', onTouchEnd);
+    };
+  }, []);
 
   // 텍스트 파일 최종 이름: 확장자를 쓰지 않았으면 .txt를 붙이고, 끝의 점·공백은 정리합니다.
   const textFileBaseName = textFileName.trim().replace(/[. ]+$/g, '');
@@ -2208,6 +2338,18 @@ export function FileExplorer({
           >
             {APP_VERSION}
           </button>
+          {/* 버전 배지 바로 옆: 최신 버전 새로고침 아이콘 버튼 */}
+          <button
+            type="button"
+            data-refresh-app=""
+            onClick={handleRefreshApp}
+            disabled={manualRefreshing}
+            aria-label="새로고침"
+            title="최신 버전 새로고침"
+            className="ml-0.5 shrink-0 inline-flex items-center justify-center h-7 w-7 rounded-full border border-slate-200 bg-white text-slate-500 hover:text-slate-900 hover:bg-slate-50 active:bg-slate-100 disabled:opacity-60 transition-colors select-none cursor-pointer"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${manualRefreshing ? 'animate-spin' : ''}`} />
+          </button>
         </div>
 
         {mode !== 'trash' && canEdit && (
@@ -2520,7 +2662,41 @@ export function FileExplorer({
 
       {/* Main Content Area */}
       {/* 모바일은 좌우 여백을 px-4(상단 툴바와 같은 선)로 줄여 이름 칸 폭을 더 확보합니다. */}
-      <div className="flex-1 overflow-y-auto p-4 sm:p-6">
+      <div
+        ref={scrollRef}
+        data-main-scroll=""
+        className="relative flex-1 overflow-y-auto overscroll-y-none p-4 sm:p-6"
+      >
+        {/* 메인 목록 맨 위에서만 보이는 당겨서 새로고침 인디케이터 */}
+        {(pullDistance > 0 || pullRefreshing) && (
+          <div
+            data-pull-indicator=""
+            role="status"
+            aria-live="polite"
+            className="pointer-events-none absolute left-1/2 z-20 -translate-x-1/2 inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3 py-1.5 text-[11px] font-semibold text-slate-600 shadow-md select-none"
+            style={{ top: pullRefreshing ? 10 : Math.max(10, pullDistance - 26) }}
+          >
+            <RefreshCw
+              className={`w-3.5 h-3.5 text-blue-600 ${pullRefreshing ? 'animate-spin' : ''}`}
+              style={
+                pullRefreshing
+                  ? undefined
+                  : {
+                      transform: `rotate(${Math.round(
+                        Math.min(1, pullDistance / PULL_REFRESH_THRESHOLD) * 180
+                      )}deg)`,
+                    }
+              }
+            />
+            <span>
+              {pullRefreshing
+                ? '새로고침 중...'
+                : shouldTriggerPullRefresh(pullDistance)
+                  ? '놓으면 새로고침'
+                  : '당겨서 새로고침'}
+            </span>
+          </div>
+        )}
         {loading ? (
           <div className="bg-white border border-slate-200 rounded-xl overflow-hidden divide-y divide-slate-100">
             {[1, 2, 3, 4, 5].map((i) => (

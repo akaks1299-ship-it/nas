@@ -27,7 +27,8 @@ export function FullscreenViewer({ name, imageUrl, children, onClose, onPrev, on
 
   return (
     <div
-      className={`fixed inset-0 z-[70] bg-black overflow-hidden select-none ${imageUrl ? 'touch-none' : 'touch-pan-y'}`}
+      data-fullscreen-viewer=""
+      className={`fixed inset-0 z-[70] bg-black overflow-hidden overscroll-none select-none ${imageUrl ? 'touch-none' : 'touch-pan-y'}`}
       onPointerDown={(e) => {
         pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
         start.current = { dist: dist(), scale, x: e.clientX, y: e.clientY, tx, ty, t: Date.now() };
@@ -76,7 +77,7 @@ export function FullscreenViewer({ name, imageUrl, children, onClose, onPrev, on
         {imageUrl ? (
           <img src={imageUrl} alt={name} draggable={false} className="max-w-full max-h-full object-contain" />
         ) : (
-          <div className="w-full h-full bg-white overflow-auto">{children}</div>
+          <div className="w-full h-full bg-white overflow-auto overscroll-none">{children}</div>
         )}
       </div>
       {showUi && (

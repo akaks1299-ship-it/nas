@@ -22,6 +22,14 @@
     -moz-osx-font-smoothing: grayscale;
   }
 
+  /* Android Chrome/PWA의 네이티브 당겨서 새로고침을 막습니다.
+     파일 미리보기·전체화면을 보다가 맨 위에서 당겨 페이지가 새로고침되던 문제를 차단하고,
+     메인 목록에서만 앱이 직접 당겨서 새로고침(v51)을 처리합니다. */
+  html,
+  body {
+    overscroll-behavior-y: none;
+  }
+
   .tabular-nums {
     font-variant-numeric: tabular-nums;
   }
