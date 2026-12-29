@@ -30,6 +30,13 @@
     overscroll-behavior-y: none;
   }
 
+  /* 파일 미리보기(상세 패널)·전체화면처럼 파일을 보는 컨테이너 안에서는
+     중첩 스크롤(표·PDF·HWP·엑셀 등)까지 당겨서 새로고침·스크롤 체이닝을 막습니다. */
+  [data-overscroll-lock],
+  [data-overscroll-lock] * {
+    overscroll-behavior-y: none;
+  }
+
   .tabular-nums {
     font-variant-numeric: tabular-nums;
   }

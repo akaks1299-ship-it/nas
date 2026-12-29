@@ -320,6 +320,7 @@ export function FileInspectorDrawer({
 
   return (
     <aside
+      data-overscroll-lock=""
       className={
         expanded
           ? 'fixed inset-0 z-50 w-full bg-white flex flex-col h-full overflow-hidden overscroll-none'

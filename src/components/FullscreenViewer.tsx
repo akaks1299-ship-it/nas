@@ -28,6 +28,7 @@ export function FullscreenViewer({ name, imageUrl, children, onClose, onPrev, on
   return (
     <div
       data-fullscreen-viewer=""
+      data-overscroll-lock=""
       className={`fixed inset-0 z-[70] bg-black overflow-hidden overscroll-none select-none ${imageUrl ? 'touch-none' : 'touch-pan-y'}`}
       onPointerDown={(e) => {
         pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
