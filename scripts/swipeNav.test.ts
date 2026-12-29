@@ -18,24 +18,26 @@ test('resolveSwipeNavDirection: 70px 초과이고 세로의 1.5배 이상인 가
   assert.equal(resolveSwipeNavDirection(20, 5), null); // 짧은 이동
 });
 
-test('resolveSwipeNavCandidate: 폴더를 제외한 파일 목록에서 이전/다음과 현재 순서를 구한다', () => {
-  const folders = { id: 'f1', type: 'folder' };
-  const a = { id: 'a', type: 'file' };
-  const b = { id: 'b', type: 'file' };
-  const c = { id: 'c', type: 'file' };
+test('resolveSwipeNavCandidate: 폴더를 제외하고 이름순으로 정렬한 파일 목록에서 이전/다음과 현재 순서를 구한다', () => {
+  const folders = { id: 'f1', type: 'folder', name: '폴더' };
+  const a = { id: 'a', type: 'file', name: '가 문서.pdf' };
+  const b = { id: 'b', type: 'file', name: '나 문서.xlsx' };
+  const c = { id: 'c', type: 'file', name: '다 문서.docx' };
 
-  const middle = resolveSwipeNavCandidate([folders, a, b, c], 'b');
+  // 폴더와 순서가 뒤섞여 들어와도 이름순으로 정렬해 목록 화면과 같은 순서가 된다
+  const middle = resolveSwipeNavCandidate([folders, c, a, b], 'b');
   assert.deepEqual(middle.files.map((n) => n.id), ['a', 'b', 'c']);
   assert.equal(middle.index, 1);
   assert.equal(middle.prev?.id, 'a');
   assert.equal(middle.next?.id, 'c');
 
-  const first = resolveSwipeNavCandidate([a, b], 'a');
+  const first = resolveSwipeNavCandidate([b, a], 'a');
   assert.equal(first.index, 0);
   assert.equal(first.prev, null);
   assert.equal(first.next?.id, 'b');
 
-  const last = resolveSwipeNavCandidate([a, b], 'b');
+  const last = resolveSwipeNavCandidate([b, a], 'b');
+  assert.equal(last.index, 1);
   assert.equal(last.next, null);
   assert.equal(last.prev?.id, 'a');
 

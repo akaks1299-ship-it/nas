@@ -906,8 +906,8 @@ export function FileInspectorDrawer({
           name={node.name}
           imageUrl={previewUrl}
           onClose={() => setFullscreen(false)}
-          onPrev={() => { const list=(siblings||[]).filter(n=>n.type==='file'&&isImagePreviewable(n.mimeType,n.name)); const i=list.findIndex(n=>n.id===node.id); if(i>0) onSelectNode?.(list[i-1]); }}
-          onNext={() => { const list=(siblings||[]).filter(n=>n.type==='file'&&isImagePreviewable(n.mimeType,n.name)); const i=list.findIndex(n=>n.id===node.id); if(i>=0&&i<list.length-1) onSelectNode?.(list[i+1]); }}
+          onPrev={() => { const list=(siblings||[]).filter(n=>n.type==='file'&&isImagePreviewable(n.mimeType,n.name)).sort((a,b)=>a.name.localeCompare(b.name,'ko',{numeric:true,sensitivity:'base'})); const i=list.findIndex(n=>n.id===node.id); if(i>0) onSelectNode?.(list[i-1]); }}
+          onNext={() => { const list=(siblings||[]).filter(n=>n.type==='file'&&isImagePreviewable(n.mimeType,n.name)).sort((a,b)=>a.name.localeCompare(b.name,'ko',{numeric:true,sensitivity:'base'})); const i=list.findIndex(n=>n.id===node.id); if(i>=0&&i<list.length-1) onSelectNode?.(list[i+1]); }}
         />
       ) : previewBlob && isPdfPreviewable(node.mimeType, node.name) ? (
         <FullscreenViewer name={node.name} onClose={() => setFullscreen(false)}>

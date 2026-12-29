@@ -20,14 +20,17 @@ export function resolveSwipeNavDirection(dx: number, dy: number): SwipeNavDirect
 export interface SwipeNavNode {
   id: string;
   type?: string;
+  name?: string;
 }
 
-/** 같은 폴더 항목 중 파일만 추려 현재 파일의 이전/다음 파일과 순서를 구합니다. */
+/** 같은 폴더 항목 중 파일만 추려 이름순(목록 기본 정렬과 동일)으로 현재 파일의 이전/다음 파일을 구합니다. */
 export function resolveSwipeNavCandidate<T extends SwipeNavNode>(
   siblings: T[] | undefined,
   currentId: string
 ): { files: T[]; index: number; prev: T | null; next: T | null } {
-  const files = (siblings || []).filter((n) => n.type === 'file');
+  const files = (siblings || [])
+    .filter((n) => n.type === 'file')
+    .sort((a, b) => (a.name || '').localeCompare(b.name || '', 'ko', { numeric: true, sensitivity: 'base' }));
   const index = files.findIndex((n) => n.id === currentId);
   return {
     files,
