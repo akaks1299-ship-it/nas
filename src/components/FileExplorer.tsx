@@ -2285,7 +2285,7 @@ export function FileExplorer({
 
       {/* Action & Breadcrumb Header */}
       <div className="px-4 sm:px-6 py-3 sm:py-4 bg-white border-b border-slate-200 flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-2 sm:gap-4 min-w-0">
-        <div className="flex items-center gap-1.5 min-w-0 text-sm">
+        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 min-w-0 text-sm">
           <button
             type="button"
             onClick={() => mode === 'drive' && enterFolder('root')}
