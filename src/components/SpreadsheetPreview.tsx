@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Loader2, TriangleAlert } from 'lucide-react';
-import { sniffSpreadsheetKind, parseHtmlTables, decodeTextBuffer, extractSheetRows } from '../lib/spreadsheetParse';
+import { sniffSpreadsheetKind, parseHtmlTables, decodeTextBuffer, extractSheetRowsAny, parseSharedStrings, parseWorksheetXml, parseDrawingTexts, extractBinaryStrings } from '../lib/spreadsheetParse';
 
 /** 엑셀/CSV 미리보기로 열 수 있는 확장자인지 확인합니다. */
 export function isSpreadsheetPreviewable(mimeType: string, name: string): boolean {
@@ -19,6 +19,7 @@ const MAX_COLS = 50;
 
 interface SheetData {
   name: string;
+  hidden?: boolean;
   rows: string[][];
   totalRows: number;
   totalCols: number;
@@ -60,61 +61,124 @@ export function SpreadsheetPreview({ blob, fileName }: SpreadsheetPreviewProps) 
             return;
           }
         }
-        // 양식 파일마다 깨지는 지점이 달라 읽기 옵션을 바꿔가며 재시도합니다.
+        // 양식 파일마다 깨지는 지점이 달라 읽기 옵션을 모두 시도해 내용이 가장 많은 결과를 씁니다.
+        // (첫 성공 결과가 빈 시트인 경우가 있어, 성공만으로 멈추지 않습니다.)
         const readVariants: Array<Record<string, unknown>> = [
           { type: 'array', ...(isCsv ? { codepage: 949 } : {}) },
           { type: 'array', codepage: 949, cellDates: true },
           { type: 'array', codepage: 949, cellFormula: false, cellHTML: false, cellStyles: false },
           { type: 'array', dense: true, codepage: 949 },
+          { type: 'array', sheetStubs: true, codepage: 949 },
         ];
-        let workbook: any = null; let lastErr: unknown = null;
-        for (const opts of readVariants) {
-          try { const wb:any = XLSX.read(buffer, opts as never); if (wb && Array.isArray(wb.SheetNames)) { workbook = wb; break; } }
-          catch (err) { lastErr = err; }
-        }
-        if (!workbook) throw lastErr instanceof Error ? lastErr : new Error('워크북을 읽지 못했습니다.');
-        const parsed: SheetData[] = (workbook.SheetNames as string[]).map((sheetName) => {
-          const sheet = (workbook.Sheets ?? {})[sheetName] ?? {};
-          // 일부 양식 파일은 시트 범위(!ref)가 실제 데이터보다 작게(A1 등) 적혀 있어
-          // 그대로 읽으면 빈 시트로 보입니다. 실제 셀 주소 기준으로 범위를 다시 잡습니다.
-          const cellAddrs = Object.keys(sheet).filter((k) => !k.startsWith('!'));
-          let range: string | undefined;
-          if (cellAddrs.length > 0) {
-            let minR = Infinity, minC = Infinity, maxR = 0, maxC = 0;
-            for (const addr of cellAddrs) {
-              const { r, c } = XLSX.utils.decode_cell(addr);
-              minR = Math.min(minR, r); minC = Math.min(minC, c);
-              maxR = Math.max(maxR, r); maxC = Math.max(maxC, c);
-            }
-            range = XLSX.utils.encode_range({ s: { r: minR, c: minC }, e: { r: maxR, c: maxC } });
-          }
+        const rowsHaveText = (rows: unknown[][]) =>
+          rows.some((row) => (row ?? []).some((cell) => String(cell ?? '').trim() !== ''));
+        const countText = (rows: unknown[][]) =>
+          rows.reduce((n, row) => n + (row ?? []).filter((cell) => String(cell ?? '').trim() !== '').length, 0);
+        const sheetRows = (wb: any, sheetName: string): unknown[][] => {
+          const sheet = (wb.Sheets ?? {})[sheetName] ?? {};
           let allRows: unknown[][] = [];
-          try {
-            // raw: false → 숫자·날짜를 엑셀 표시 형식(formatted text) 그대로 가져옵니다.
-            allRows = XLSX.utils.sheet_to_json<unknown[]>(sheet, {
-              header: 1, raw: false, defval: '', ...(range ? { range } : {}),
-            }) ?? [];
-            const hasText = allRows.some((row) => (row ?? []).some((cell) => String(cell ?? '').trim() !== ''));
-            if (!hasText && cellAddrs.length > 0) {
-              allRows = XLSX.utils.sheet_to_json<unknown[]>(sheet, {
-                header: 1, raw: true, defval: '', ...(range ? { range } : {}),
-              }) ?? [];
+          if (!Array.isArray(sheet)) {
+            const cellAddrs = Object.keys(sheet).filter((k) => !k.startsWith('!'));
+            let range: string | undefined;
+            if (cellAddrs.length > 0) {
+              let minR = Infinity, minC = Infinity, maxR = 0, maxC = 0;
+              for (const addr of cellAddrs) {
+                try {
+                  const { r, c } = XLSX.utils.decode_cell(addr.replace(/\$/g, ''));
+                  minR = Math.min(minR, r); minC = Math.min(minC, c);
+                  maxR = Math.max(maxR, r); maxC = Math.max(maxC, c);
+                } catch { /* 주소가 아닌 키는 무시 */ }
+              }
+              if (isFinite(minR)) range = XLSX.utils.encode_range({ s: { r: minR, c: minC }, e: { r: maxR, c: maxC } });
             }
-          } catch {
-            // 병합/범위 정보가 깨진 양식은 sheet_to_json이 null 객체 오류로 죽습니다. 셀을 직접 읽습니다.
-            allRows = extractSheetRows(sheet);
+            try {
+              allRows = XLSX.utils.sheet_to_json<unknown[]>(sheet, {
+                header: 1, raw: false, defval: '', ...(range ? { range } : {}),
+              }) ?? [];
+              if (!rowsHaveText(allRows) && cellAddrs.length > 0) {
+                allRows = XLSX.utils.sheet_to_json<unknown[]>(sheet, {
+                  header: 1, raw: true, defval: '', ...(range ? { range } : {}),
+                }) ?? [];
+              }
+            } catch { allRows = []; }
           }
-          if (!allRows.some((row) => (row ?? []).some((cell) => String(cell ?? '').trim() !== ''))) {
-            const manual = extractSheetRows(sheet);
-            if (manual.length) allRows = manual;
+          if (!rowsHaveText(allRows)) {
+            const manual = extractSheetRowsAny(sheet);
+            if (countText(manual) > countText(allRows)) allRows = manual;
           }
-          const totalRows = allRows.length;
-          const totalCols = allRows.reduce((max, row) => Math.max(max, (row ?? []).length), 0);
-          const rows = allRows
-            .slice(0, MAX_ROWS)
-            .map((row) => (row ?? []).slice(0, MAX_COLS).map((cell) => String(cell ?? '')));
-          return { name: sheetName, rows, totalRows, totalCols };
-        });
+          return allRows;
+        };
+        let best: { parsed: SheetData[]; score: number } | null = null;
+        let lastErr: unknown = null;
+        for (const opts of readVariants) {
+          try {
+            const wb: any = XLSX.read(buffer, opts as never);
+            if (!wb || !Array.isArray(wb.SheetNames)) continue;
+            const hiddenByName = new Map<string, boolean>(
+              ((wb.Workbook?.Sheets ?? []) as Array<{ name?: string; Hidden?: number }>)
+                .map((sh) => [String(sh.name ?? ''), (sh.Hidden ?? 0) > 0])
+            );
+            const parsed: SheetData[] = (wb.SheetNames as string[]).map((sheetName) => {
+              const allRows = sheetRows(wb, sheetName);
+              return {
+                name: sheetName,
+                hidden: hiddenByName.get(sheetName) ?? false,
+                totalRows: allRows.length,
+                totalCols: allRows.reduce((max, row) => Math.max(max, (row ?? []).length), 0),
+                rows: allRows.slice(0, MAX_ROWS).map((row) => (row ?? []).slice(0, MAX_COLS).map((cell) => String(cell ?? ''))),
+              };
+            });
+            const score = parsed.reduce((n, sh) => n + countText(sh.rows), 0);
+            if (!best || score > best.score) best = { parsed, score };
+            if (score > 0 && opts === readVariants[0]) break; // 기본 읽기가 정상이면 더 시도하지 않음
+          } catch (err) { lastErr = err; }
+        }
+        let parsed: SheetData[] = best?.parsed ?? [];
+        // 그래도 비어 있으면 파일 내부를 직접 읽습니다.
+        if (!parsed.some((sh) => rowsHaveText(sh.rows))) {
+          if (kind === 'zip') {
+            try {
+              const JSZip = (await import('jszip')).default;
+              const zip = await JSZip.loadAsync(buffer);
+              const sharedFile = zip.file('xl/sharedStrings.xml');
+              const shared = sharedFile ? parseSharedStrings(await sharedFile.async('string')) : [];
+              const wbXml = await zip.file('xl/workbook.xml')?.async('string');
+              const relsXml = await zip.file('xl/_rels/workbook.xml.rels')?.async('string');
+              const relTarget = new Map<string, string>();
+              for (const m of (relsXml ?? '').matchAll(/<Relationship[^>]*Id="([^"]+)"[^>]*Target="([^"]+)"/g)) relTarget.set(m[1], m[2]);
+              const direct: SheetData[] = [];
+              for (const m of (wbXml ?? '').matchAll(/<sheet[^>]*name="([^"]*)"[^>]*?(?:state="([^"]*)")?[^>]*r:id="([^"]+)"/g)) {
+                const target = (relTarget.get(m[3]) ?? '').replace(/^\//, '').replace(/^xl\//, '');
+                const file = zip.file('xl/' + target) ?? zip.file(target);
+                if (!file) continue;
+                const rows = parseWorksheetXml(await file.async('string'), shared);
+                direct.push({ name: m[1], hidden: !!m[2] && m[2] !== 'visible', totalRows: rows.length,
+                  totalCols: rows.reduce((mx, r) => Math.max(mx, r.length), 0),
+                  rows: rows.slice(0, MAX_ROWS).map((r) => r.slice(0, MAX_COLS)) });
+              }
+              if (!direct.some((sh) => rowsHaveText(sh.rows))) {
+                // 워크시트 경로를 못 찾으면 worksheets 폴더의 모든 XML을 검사합니다.
+                for (const path of Object.keys(zip.files).filter((f) => /^xl\/worksheets\/[^/]+\.xml$/.test(f))) {
+                  const rows = parseWorksheetXml(await zip.file(path)!.async('string'), shared);
+                  if (rowsHaveText(rows)) direct.push({ name: path.split('/').pop()!.replace('.xml', ''), totalRows: rows.length,
+                    totalCols: rows.reduce((mx, r) => Math.max(mx, r.length), 0), rows: rows.slice(0, MAX_ROWS).map((r) => r.slice(0, MAX_COLS)) });
+                }
+              }
+              // 내용이 도형/텍스트 상자에만 있는 양식 대비
+              const drawingTexts: string[] = [];
+              for (const path of Object.keys(zip.files).filter((f) => /^xl\/(drawings|comments)[^/]*\/[^/]+\.xml$/.test(f) || /^xl\/comments[^/]*\.xml$/.test(f))) {
+                drawingTexts.push(...parseDrawingTexts(await zip.file(path)!.async('string')));
+              }
+              if (drawingTexts.length) direct.push({ name: '도형 글자', totalRows: drawingTexts.length, totalCols: 1, rows: drawingTexts.slice(0, MAX_ROWS).map((t) => [t]) });
+              if (direct.some((sh) => rowsHaveText(sh.rows))) parsed = direct;
+            } catch { /* 직접 파싱 실패 시 아래 폴백으로 */ }
+          }
+          if (!parsed.some((sh) => rowsHaveText(sh.rows)) && kind === 'ole') {
+            const strs = extractBinaryStrings(buffer);
+            if (strs.length) parsed = [{ name: '파일 내용', totalRows: strs.length, totalCols: 1, rows: strs.slice(0, MAX_ROWS).map((t) => [t]) }];
+          }
+        }
+        if (parsed.length === 0) throw lastErr instanceof Error ? lastErr : new Error('워크북을 읽지 못했습니다.');
         if (!active) return;
         if (parsed.length === 0) {
           setError('시트를 찾을 수 없습니다.');
