@@ -2211,7 +2211,7 @@ export function FileExplorer({
         </div>
 
         {mode !== 'trash' && canEdit && (
-          <div className="grid w-full gap-1.5 grid-cols-2 sm:flex sm:w-auto sm:flex-nowrap sm:items-center sm:justify-end sm:gap-2 sm:shrink-0">
+          <div className="grid w-full gap-1.5 grid-cols-2 sm:flex sm:w-auto sm:flex-wrap sm:items-center sm:justify-end sm:gap-2 sm:min-w-0 sm:flex-1">
             {mode === 'drive' && (
               <button
                 type="button"
