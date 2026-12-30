@@ -217,9 +217,9 @@ test('초성 자동완성: 초성만 쳐도 후보, 자주 쓴 순', () => {
   assert.equal(expenseSuggestions(expRows, 'vendor', '').length, 0);
 });
 
-test('노션 지출 시드 264건, 중복 ID 없음', () => {
-  assert.equal(FACILITY_EXPENSE_SEED.length, 264);
-  assert.equal(new Set(FACILITY_EXPENSE_SEED.map((e) => e.id)).size, 264);
+test('지출 시드 265건, 중복 ID 없음', () => {
+  assert.equal(FACILITY_EXPENSE_SEED.length, 265);
+  assert.equal(new Set(FACILITY_EXPENSE_SEED.map((e) => e.id)).size, 265);
   assert.ok(FACILITY_EXPENSE_SEED.every((e) => /^\d{4}-\d{2}-\d{2}$/.test(e.date) && e.vendor));
 });
 

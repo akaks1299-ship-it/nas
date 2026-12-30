@@ -55,12 +55,36 @@ export function SpreadsheetPreview({ blob, fileName }: SpreadsheetPreviewProps) 
         });
         const parsed: SheetData[] = workbook.SheetNames.map((sheetName) => {
           const sheet = workbook.Sheets[sheetName];
+          // 일부 양식 파일은 시트 범위(!ref)가 실제 데이터보다 작게(A1 등) 적혀 있어
+          // 그대로 읽으면 빈 시트로 보입니다. 실제 셀 주소 기준으로 범위를 다시 잡습니다.
+          const cellAddrs = Object.keys(sheet).filter((k) => !k.startsWith('!'));
+          let range: string | undefined;
+          if (cellAddrs.length > 0) {
+            let minR = Infinity, minC = Infinity, maxR = 0, maxC = 0;
+            for (const addr of cellAddrs) {
+              const { r, c } = XLSX.utils.decode_cell(addr);
+              minR = Math.min(minR, r); minC = Math.min(minC, c);
+              maxR = Math.max(maxR, r); maxC = Math.max(maxC, c);
+            }
+            range = XLSX.utils.encode_range({ s: { r: minR, c: minC }, e: { r: maxR, c: maxC } });
+          }
           // raw: false → 숫자·날짜를 엑셀 표시 형식(formatted text) 그대로 가져옵니다.
-          const allRows = XLSX.utils.sheet_to_json<unknown[]>(sheet, {
+          let allRows = XLSX.utils.sheet_to_json<unknown[]>(sheet, {
             header: 1,
             raw: false,
             defval: '',
+            ...(range ? { range } : {}),
           });
+          // 수식 셀에 저장된 표시값이 없으면 raw:false가 빈칸을 줍니다. 원본값으로 다시 읽습니다.
+          const hasText = allRows.some((row) => row.some((cell) => String(cell ?? '').trim() !== ''));
+          if (!hasText && cellAddrs.length > 0) {
+            allRows = XLSX.utils.sheet_to_json<unknown[]>(sheet, {
+              header: 1,
+              raw: true,
+              defval: '',
+              ...(range ? { range } : {}),
+            });
+          }
           const totalRows = allRows.length;
           const totalCols = allRows.reduce((max, row) => Math.max(max, row.length), 0);
           const rows = allRows
@@ -74,6 +98,11 @@ export function SpreadsheetPreview({ blob, fileName }: SpreadsheetPreviewProps) 
           return;
         }
         setSheets(parsed);
+        // 첫 시트가 비어 있으면 내용이 있는 첫 시트를 먼저 보여줍니다.
+        const firstNonEmpty = parsed.findIndex((s) =>
+          s.rows.some((row) => row.some((cell) => cell.trim() !== ''))
+        );
+        if (firstNonEmpty > 0) setActiveSheet(firstNonEmpty);
       } catch {
         if (active) setError('엑셀 파일을 읽을 수 없습니다. 다운로드해서 확인해 주세요.');
       }

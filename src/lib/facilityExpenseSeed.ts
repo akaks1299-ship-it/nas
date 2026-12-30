@@ -1,4 +1,4 @@
-// 노션 '경남회관 지출' DB에서 가져온 시드 264건 (2024-01-03~2026-12-02). 앱 첫 실행 시 없는 문서만 넣습니다.
+// 노션 '경남회관 지출' DB에서 가져온 시드 265건 (2024-01-03~2026-12-30, 12-28 동화유통은 사용자 보고로 추가). 앱 첫 실행 시 없는 문서만 넣습니다.
 export const FACILITY_EXPENSE_SEED = [
  {
   "id": "notion-exp-3aa76815fd1c800eb93ed34a97c60725",
@@ -2903,5 +2903,16 @@ export const FACILITY_EXPENSE_SEED = [
   "category": "팀운영비",
   "note": "",
   "notionId": "44676815fd1c80afb2a9f013fbd8cacd"
+ },
+ {
+  "id": "manual-exp-20261228-donghwa-59400",
+  "date": "2026-12-28",
+  "vendor": "동화유통",
+  "item": "생수",
+  "purpose": "직원 및 내방객 음료",
+  "amount": 59400,
+  "category": "기타",
+  "note": "",
+  "notionId": ""
  }
 ];

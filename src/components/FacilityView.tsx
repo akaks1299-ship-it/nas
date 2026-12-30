@@ -273,7 +273,7 @@ export function FacilityView({
   // 노션 시드: 없는 문서만 넣는다 (결정적 ID, 사용자 수정 덮지 않음)
   useEffect(() => {
     if (!canEdit || seededRef.current) return;
-    if (localStorage.getItem(`facility-seed-v58-${workspaceId}`)) return;
+    if (localStorage.getItem(`facility-seed-v62-${workspaceId}`)) return;
     seededRef.current = true;
     void (async () => {
       try {
@@ -326,7 +326,7 @@ export function FacilityView({
             });
           }
         }
-        localStorage.setItem(`facility-seed-v58-${workspaceId}`, '1');
+        localStorage.setItem(`facility-seed-v62-${workspaceId}`, '1');
       } catch { seededRef.current = false; }
     })();
   }, [canEdit, workspaceId, nickname]);
