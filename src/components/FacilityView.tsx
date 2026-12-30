@@ -365,19 +365,21 @@ export function FacilityView({
     requestCalScroll(todayKey());
     setTab('calendar');
   };
-  const goTodayCalendar = () => {
-    const now = new Date();
-    const cur = { year: now.getFullYear(), month: now.getMonth() };
-    setSelected(todayKey());
+  const goCalDate = (date: string) => {
+    const d = parseDateKey(date) ?? new Date();
+    const cur = { year: d.getFullYear(), month: d.getMonth() };
+    setSelected(date);
     const startIdx = calCursor.year * 12 + calCursor.month;
-    const todayIdx = cur.year * 12 + cur.month;
-    if (todayIdx < startIdx || todayIdx >= startIdx + calMonthCount) {
+    const targetIdx = cur.year * 12 + cur.month;
+    if (targetIdx < startIdx || targetIdx >= startIdx + calMonthCount) {
       setCalCursor(cur); setCalMonthCount(3);
     }
     setCalVisible(cur);
-    requestCalScroll(todayKey());
-    scrollToCalDate(todayKey(), 'smooth');
+    requestCalScroll(date);
+    scrollToCalDate(date, 'smooth');
   };
+  const goTodayCalendar = () => goCalDate(todayKey());
+  const goTomorrowCalendar = () => goCalDate(addDaysKey(todayKey(), 1));
   const jumpCalMonth = (delta: number) => {
     const d = new Date(calVisible.year, calVisible.month + delta, 1);
     const target = { year: d.getFullYear(), month: d.getMonth() };
@@ -1567,10 +1569,16 @@ export function FacilityView({
               <button type="button" aria-label="다음 달"
                 onClick={() => jumpCalMonth(1)}
                 className="p-1.5 text-slate-500 hover:text-slate-900 rounded-md"><ChevronRight className="w-6 h-6" /></button>
-              <button type="button" onClick={goTodayCalendar}
-                className="ml-auto h-10 px-3.5 rounded-lg text-sm font-bold bg-blue-600 text-white hover:bg-blue-700">
-                오늘
-              </button>
+              <span className="ml-auto flex items-center gap-1">
+                <button type="button" onClick={goTodayCalendar}
+                  className="h-10 px-3.5 rounded-lg text-sm font-bold bg-blue-600 text-white hover:bg-blue-700">
+                  오늘
+                </button>
+                <button type="button" onClick={goTomorrowCalendar}
+                  className="h-10 px-3.5 rounded-lg text-sm font-bold bg-blue-50 text-blue-700 hover:bg-blue-100">
+                  내일
+                </button>
+              </span>
               <ToggleSwitch label="🔒 개인카드만" checked={privateOnly} onChange={setPrivateOnly} />
               <ToggleSwitch label="토·일 표시" checked={showWeekend} onChange={setShowWeekend} />
               {canEdit && (
@@ -1630,10 +1638,17 @@ export function FacilityView({
                       dragOverDate === key ? 'bg-slate-100 border-slate-400'
                       : key === todayKey() ? 'bg-blue-50 border-blue-600 shadow-[inset_0_0_0_1px_#2563eb]'
                       : key === selected ? 'bg-slate-50 border-slate-300' : 'bg-white border-transparent hover:bg-slate-50'}`}>
+                    {Number(key.slice(8)) === 1 && (
+                      <span className="block text-[11px] sm:text-xs font-extrabold text-slate-500 leading-tight truncate pr-6">
+                        {key.slice(0, 4)}년 {Number(key.slice(5, 7))}월
+                      </span>
+                    )}
                     <span className="flex items-center gap-1.5 h-6 pr-6 min-w-0">
                       <span className={`shrink-0 text-base sm:text-lg font-extrabold tabular-nums ${key === todayKey() ? 'bg-blue-600 text-white rounded-full px-1.5' : hol ? 'text-red-600' : 'text-slate-800'}`}>
                         {Number(key.slice(8))}
                       </span>
+                      {key === todayKey() && <span className="shrink-0 text-xs sm:text-sm font-extrabold text-blue-600">오늘</span>}
+                      {key === addDaysKey(todayKey(), 1) && <span className="shrink-0 text-xs sm:text-sm font-extrabold text-blue-500">내일</span>}
                       {hol && <span className="min-w-0 text-xs sm:text-sm font-extrabold text-red-600 truncate">{hol}</span>}
                     </span>
                     <span className={`block w-full text-left text-[13px] sm:text-[15px] font-extrabold px-2 py-1 truncate rounded ${dutyCalendarClass(gunchimDutyFor(key))}`}>
