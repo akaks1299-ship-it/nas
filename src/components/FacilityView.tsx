@@ -160,6 +160,12 @@ const KIND_STYLES: Record<FacilityKind, string> = {
   기타: 'bg-slate-100 text-slate-600',
 };
 
+// 달력 카드: 무색(흰) 배경 + 테두리 색으로만 구분 (추가·기타는 무채색)
+const CALENDAR_BORDER: Record<FacilityKind, string> = {
+  일일: 'border-red-400', 클린데이: 'border-teal-400', 민원: 'border-amber-400',
+  추가: 'border-slate-200', 공사: 'border-orange-400', 정기: 'border-blue-400', 기타: 'border-slate-200',
+};
+
 const CYCLE_LABELS: Record<FacilityCycle, string> = {
   none: '자동화 없음', daily: '매일', weekly: '매주', biweekly: '격주', every4days: '4일마다',
   monthly: '매월', monthStart: '월초', monthEnd: '월말', oddMonth: '홀수월', evenMonth: '짝수월', yearly: '매년',
@@ -1257,9 +1263,7 @@ export function FacilityView({
                             window.addEventListener('pointerup', up);
                           }}
                           onClick={(e) => { e.stopPropagation(); if (Date.now() - suppressChipClickRef.current < 400) return; setSelected(key); setModalCard(c); }}
-                          className={`block w-full text-left text-[13px] leading-snug rounded px-1.5 py-0.5 mt-0.5 truncate touch-none select-none cursor-grab active:cursor-grabbing ${
-                            c.kind === '일일' ? 'bg-white text-slate-900 font-bold border border-slate-400'
-                            : 'bg-white text-slate-600 border border-slate-200'}`}>
+                          className={`block w-full text-left text-[13px] leading-snug rounded px-1.5 py-0.5 mt-0.5 truncate touch-none select-none cursor-grab active:cursor-grabbing bg-white border ${CALENDAR_BORDER[c.kind ?? '기타']} ${c.kind === '일일' ? 'text-slate-900 font-bold' : 'text-slate-600'}`}>
                           {isCompanyWaiting(c) && <span className="px-1 rounded bg-slate-200 text-slate-700 font-bold" aria-label="미등록">미등록</span> }
                           {c.title}
                         </button>
@@ -1358,9 +1362,7 @@ export function FacilityView({
                   <div key={c.id} className="flex gap-2">
                   <button type="button"
                     onClick={() => { setSelected(dayListDate); setModalCard(c); setDayListDate(null); }}
-                    className={`flex-1 min-w-0 text-left border-2 rounded-2xl px-4 py-3 ${
-                      c.kind === '일일' ? 'border-slate-400 bg-white'
-                      : 'border-slate-200'}`}>
+                    className={`flex-1 min-w-0 text-left border-2 rounded-2xl px-4 py-3 bg-white ${CALENDAR_BORDER[c.kind ?? '기타']}`}>
                     <span className="text-lg sm:text-xl font-bold text-slate-900">
                       {CATEGORY_ICONS[c.category ?? '기타']} {c.title}
                     </span>
