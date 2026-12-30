@@ -29,6 +29,7 @@ import {
   LayoutTemplate,
   Loader2,
   Pencil,
+  Building2,
   Plus,
   Search,
   Wallet,
@@ -70,6 +71,9 @@ import {
   inferFacilityClassification,
   normalizeCardTitleKey,
   planDuplicateCardCleanup,
+  isCompanyWaiting,
+  companyWaitingDays,
+  companyReady,
   weeklyReportNextDate,
   sortCards,
   templateDueOn,
@@ -140,6 +144,10 @@ function parseCard(id: string, data: Record<string, unknown>): FacilityCard | nu
     kind: normalizeKind(data.kind),
     notionId: typeof data.notionId === 'string' ? data.notionId : '',
     templateId: typeof data.templateId === 'string' ? data.templateId : '',
+    companyStatus: data.companyStatus === 'waiting' || data.companyStatus === 'uploaded' ? data.companyStatus : '',
+    materialDone: data.materialDone === true,
+    paymentDone: data.paymentDone === true,
+    companyUploadedDate: typeof data.companyUploadedDate === 'string' ? data.companyUploadedDate : '',
   };
 }
 
@@ -190,9 +198,13 @@ export function FacilityView({
   const [openId, setOpenId] = useState<string | null>(null);
   const [newTitle, setNewTitle] = useState('');
   const [newCategory, setNewCategory] = useState<FacilityCategory>('기타');
-  const [newKind, setNewKind] = useState<FacilityKind>('기타');
+  const [newKind, setNewKind] = useState<FacilityKind>('추가');
   const [newText, setNewText] = useState('');
   const [newAsTemplate, setNewAsTemplate] = useState(false);
+  const [newCompanyWaiting, setNewCompanyWaiting] = useState(false);
+  const [waitingCards, setWaitingCards] = useState<FacilityCard[]>([]);
+  const [dragCard, setDragCard] = useState<FacilityCard | null>(null);
+  const [dragOverDate, setDragOverDate] = useState<string | null>(null);
   const [newCycle, setNewCycle] = useState<FacilityCycle>('weekly');
   const [showTemplates, setShowTemplates] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -204,7 +216,7 @@ export function FacilityView({
   const [editTitle, setEditTitle] = useState('');
   const [editDate, setEditDate] = useState('');
   const [editCategory, setEditCategory] = useState<FacilityCategory>('기타');
-  const [editKind, setEditKind] = useState<FacilityKind>('기타');
+  const [editKind, setEditKind] = useState<FacilityKind>('추가');
   const [templates, setTemplates] = useState<FacilityTemplate[]>([]);
   const [busy, setBusy] = useState(false);
   const seededRef = useRef(false);
@@ -218,7 +230,7 @@ export function FacilityView({
   const [calAddDate, setCalAddDate] = useState<string | null>(null);
   const [calAddTitle, setCalAddTitle] = useState('');
   const [calAddCategory, setCalAddCategory] = useState<FacilityCategory>('기타');
-  const [calAddKind, setCalAddKind] = useState<FacilityKind>('기타');
+  const [calAddKind, setCalAddKind] = useState<FacilityKind>('추가');
   const [calAddText, setCalAddText] = useState('');
   useEffect(() => { localStorage.setItem('facility-show-weekend-v69', showWeekend ? '1' : '0'); }, [showWeekend]);
   const closeModal = () => { setModalCard(null); setModalWaterDate(null); setDayListDate(null); setCalAddDate(null); setEditCard(null); };
@@ -299,6 +311,16 @@ export function FacilityView({
       const next: FacilityTemplate[] = [];
       snap.forEach((d) => { const t = parseTemplate(d.id, d.data()); if (t) next.push(t); });
       setTemplates(next.sort((a, b) => a.order - b.order || a.title.localeCompare(b.title, 'ko')));
+    }, () => undefined), [workspaceId]);
+
+  // 회사 올리기 대기 목록: 날짜와 상관없이 항상 보이게 구독
+  useEffect(() => onSnapshot(
+    query(collection(db, 'workspaces', workspaceId, 'facilityCards'),
+      where('companyStatus', '==', 'waiting'), limit(200)),
+    (snap) => {
+      const next: FacilityCard[] = [];
+      snap.forEach((d) => { const c = parseCard(d.id, d.data()); if (c) next.push(c); });
+      setWaitingCards(next.sort((a, b) => a.date.localeCompare(b.date)));
     }, () => undefined), [workspaceId]);
 
   // 노션 템플릿 주기 반영: 아직 주기 없음+꺼짐인 노션 템플릿만 추정 주기로 켠다 (한 번만)
@@ -466,6 +488,43 @@ export function FacilityView({
     })();
   }, [canEdit, seedDone, nodes, workspaceId, nickname, onToast]);
 
+  // v73: 일일 작업이 아닌 일반 작업(기타)을 '추가'로 표시 (한 번만, 휴가류 제외)
+  const kindMigratedRef = useRef(false);
+  useEffect(() => {
+    if (!canEdit || !seedDone || kindMigratedRef.current) return;
+    if (localStorage.getItem(`facility-kind-v73-${workspaceId}`)) return;
+    kindMigratedRef.current = true;
+    void (async () => {
+      try {
+        const [cardSnap, templateSnap] = await Promise.all([
+          getDocs(collection(db, 'workspaces', workspaceId, 'facilityCards')),
+          getDocs(collection(db, 'workspaces', workspaceId, 'facilityTemplates')),
+        ]);
+        type Write = { ref: ReturnType<typeof doc>; data: Record<string, unknown> };
+        const writes: Write[] = [];
+        const stamp = { updatedBy: nickname || '팀원', updatedAt: serverTimestamp() };
+        cardSnap.forEach((d) => {
+          const c = parseCard(d.id, d.data());
+          if (!c || c.kind !== '기타' || /휴가|반차|공가/.test(c.title)) return;
+          const next = inferFacilityClassification(c.title, c.category ?? '기타', '기타');
+          writes.push({ ref: doc(db, 'workspaces', workspaceId, 'facilityCards', c.id), data: { kind: next.kind, ...stamp } });
+        });
+        templateSnap.forEach((d) => {
+          const t = parseTemplate(d.id, d.data());
+          if (!t || t.kind !== '기타' || /휴가|반차|공가/.test(t.title)) return;
+          const next = inferFacilityClassification(t.title, t.category, '기타');
+          writes.push({ ref: doc(db, 'workspaces', workspaceId, 'facilityTemplates', t.id), data: { kind: next.kind, ...stamp } });
+        });
+        for (let i = 0; i < writes.length; i += 400) {
+          const batch = writeBatch(db);
+          for (const w of writes.slice(i, i + 400)) batch.update(w.ref, w.data);
+          await batch.commit();
+        }
+        localStorage.setItem(`facility-kind-v73-${workspaceId}`, '1');
+      } catch { kindMigratedRef.current = false; }
+    })();
+  }, [canEdit, seedDone, workspaceId, nickname]);
+
   // 템플릿 자동화: 켜진 템플릿이 그 날짜 주기에 걸리면 카드 자동 생성 (결정적 ID)
   useEffect(() => {
     if (!canEdit || !loaded || selected < todayKey()) return;
@@ -549,7 +608,7 @@ export function FacilityView({
           }
           if (autoFiles === 0) continue;
         }
-        const inferred = inferFacilityClassification(title, '기타', '기타');
+        const inferred = inferFacilityClassification(title, '기타', '추가');
         auto.push({
           id: `auto:${n.id}`, date: selected, title,
           folderId: n.id, text: '', done: false, order: 1000, source: 'workPhoto', auto: true,
@@ -572,7 +631,9 @@ export function FacilityView({
     const ref = await addDoc(collection(db, 'workspaces', workspaceId, 'facilityCards'), {
       date: card.date, title: card.title, folderId: card.folderId, text: card.text,
       done: card.done, order: card.order, source: 'workPhoto',
-      category: card.category ?? '기타', kind: card.kind ?? '기타', notionId: '', templateId: '',
+      category: card.category ?? '기타', kind: card.kind ?? '추가', notionId: '', templateId: '',
+      companyStatus: card.companyStatus ?? '', materialDone: card.materialDone ?? false,
+      paymentDone: card.paymentDone ?? false, companyUploadedDate: card.companyUploadedDate ?? '',
       createdBy: nickname || '팀원', updatedBy: nickname || '팀원',
       createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
     });
@@ -612,7 +673,7 @@ export function FacilityView({
     }
   };
 
-  const addCard = async (date: string, titleRaw: string, category: FacilityCategory, kind: FacilityKind, text = '', asTemplateCycle: FacilityCycle | null = null): Promise<boolean> => {
+  const addCard = async (date: string, titleRaw: string, category: FacilityCategory, kind: FacilityKind, text = '', asTemplateCycle: FacilityCycle | null = null, companyWaiting = false): Promise<boolean> => {
     const title = titleRaw.trim();
     if (!title || busy) return false;
     setBusy(true);
@@ -625,6 +686,8 @@ export function FacilityView({
         date, title, folderId: '',
         text: text.slice(0, MAX_TEXT_LENGTH), done: false, order, source: 'manual',
         category: inferred.category, kind: inferred.kind, notionId: '', templateId: '',
+        companyStatus: companyWaiting ? 'waiting' : '', materialDone: false,
+        paymentDone: false, companyUploadedDate: '',
         createdBy: nickname || '팀원', updatedBy: nickname || '팀원',
         createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
       });
@@ -648,8 +711,8 @@ export function FacilityView({
     } finally { setBusy(false); }
   };
   const handleAddCard = async () => {
-    if (await addCard(selected, newTitle, newCategory, newKind, newText, newAsTemplate ? newCycle : null)) {
-      setNewTitle(''); setNewText(''); setNewAsTemplate(false);
+    if (await addCard(selected, newTitle, newCategory, newKind, newText, newAsTemplate ? newCycle : null, newCompanyWaiting)) {
+      setNewTitle(''); setNewText(''); setNewAsTemplate(false); setNewCompanyWaiting(false);
     }
   };
   const handleCalAddCard = async () => {
@@ -764,6 +827,58 @@ export function FacilityView({
               <WaterCard workspaceId={workspaceId} nickname={nickname} canEdit={canEdit}
                 selected={selected} onToast={onToast} />
             )}
+            {waitingCards.length > 0 && (
+              <section className="bg-amber-50 border-2 border-amber-400 rounded-2xl p-3 space-y-2">
+                <p className="flex items-center gap-2 text-base sm:text-lg font-bold text-amber-900">
+                  <Building2 className="w-5 h-5" /> 회사 올리기 대기 {waitingCards.length}건
+                  <span className="text-xs sm:text-sm font-bold text-amber-700">자재·결제 끝나면 회사에 올리고 체크하세요</span>
+                </p>
+                {waitingCards.map((c) => {
+                  const kids = c.folderId ? childrenOf(c.folderId) : [];
+                  const photos = kids.filter((n) => n.type === 'file' && (n.mimeType ?? '').startsWith('image/'));
+                  const days = companyWaitingDays(c);
+                  return (
+                    <div key={c.id} className="bg-white border border-amber-200 rounded-xl px-3 py-2.5 space-y-1.5">
+                      <button type="button" className="w-full text-left"
+                        onClick={() => { setSelected(c.date); setModalCard(c); }}>
+                        <span className="text-base font-bold text-slate-900 break-words">
+                          {CATEGORY_ICONS[c.category ?? '기타']} {c.title}
+                        </span>
+                        <span className="block text-xs sm:text-sm text-slate-500 mt-0.5">
+                          {c.date} · {days === 0 ? '오늘' : `${days}일 지남`} · 사진 {photos.length}장
+                          {c.folderId ? ` · 폴더 ${nodeById.get(c.folderId)?.name ?? ''}` : ' · ⚠️ 사진 폴더 연결 안 됨'}
+                        </span>
+                      </button>
+                      <div className="flex gap-2 flex-wrap items-center text-sm font-bold">
+                        <label className="flex items-center gap-1.5 text-slate-700">
+                          <input type="checkbox" disabled={!canEdit} checked={c.materialDone === true}
+                            onChange={(e) => void patchCard(c, { materialDone: e.target.checked })}
+                            className="w-5 h-5 accent-amber-600" /> 자재 등록
+                        </label>
+                        <label className="flex items-center gap-1.5 text-slate-700">
+                          <input type="checkbox" disabled={!canEdit} checked={c.paymentDone === true}
+                            onChange={(e) => void patchCard(c, { paymentDone: e.target.checked })}
+                            className="w-5 h-5 accent-amber-600" /> 대금 결제
+                        </label>
+                        {canEdit && (
+                          <button type="button"
+                            onClick={() => {
+                              if (!companyReady(c) && !window.confirm('자재 등록·대금 결제가 아직 체크 안 됐습니다. 그래도 회사에 올린 것으로 할까요?')) return;
+                              void patchCard(c, { companyStatus: 'uploaded', companyUploadedDate: todayKey() });
+                              onToast('회사에 올린 것으로 표시했습니다.');
+                            }}
+                            className={`ml-auto h-9 px-3.5 rounded-lg text-sm font-bold ${
+                              companyReady(c) ? 'bg-amber-500 text-white hover:bg-amber-600' : 'bg-slate-100 text-slate-600'}`}>
+                            회사에 올렸음
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </section>
+            )}
+
             <section className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
               <button type="button" onClick={() => setSearchOpen((v) => !v)} aria-expanded={searchOpen}
                 className="w-full flex items-center gap-2 px-4 h-12 text-left text-base font-bold text-slate-800">
@@ -843,6 +958,7 @@ export function FacilityView({
                             <span>{card.category ?? '기타'}</span>
                             {searchResults && <span>{card.date}</span>}
                             {card.source === 'plan' && <span>주간 계획서</span>}
+                            {isCompanyWaiting(card) && <span className="px-1.5 py-0.5 rounded font-bold bg-amber-100 text-amber-800">회사 대기</span>}
                             <span>사진 {photos.length}장 · 파일 {kids.length}개</span>
                           </p>
                         </button>
@@ -890,6 +1006,12 @@ export function FacilityView({
                       onChange={(e) => setNewAsTemplate(e.target.checked)}
                       className="w-5 h-5 accent-blue-600" />
                     템플릿으로도 추가
+                  </label>
+                  <label className="flex items-center gap-2 text-sm font-bold text-amber-800">
+                    <input type="checkbox" checked={newCompanyWaiting}
+                      onChange={(e) => setNewCompanyWaiting(e.target.checked)}
+                      className="w-5 h-5 accent-amber-600" />
+                    회사 올리기 대기 (자재·결제 후 올림)
                   </label>
                   {newAsTemplate && (
                     <select value={newCycle} onChange={(e) => setNewCycle(e.target.value as FacilityCycle)}
@@ -983,8 +1105,20 @@ export function FacilityView({
                 return (
                   <div key={key}
                     onClick={() => { setSelected(key); setOpenId(null); setTab('cards'); }}
+                    onDragOver={(e) => { if (dragCard && dragCard.date !== key) { e.preventDefault(); setDragOverDate(key); } }}
+                    onDragLeave={() => setDragOverDate((v) => (v === key ? null : v))}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      const card = dragCard;
+                      setDragCard(null); setDragOverDate(null);
+                      if (card && card.date !== key && canEdit) {
+                        void patchCard(card, { date: key });
+                        onToast(`'${card.title}' 날짜를 ${key}로 옮겼습니다.`);
+                      }
+                    }}
                     className={`relative rounded-lg border px-1.5 py-1.5 text-left min-h-[92px] sm:min-h-[148px] cursor-pointer transition-colors overflow-hidden ${
-                      key === selected ? 'border-blue-500 bg-blue-50' : 'border-slate-100 hover:bg-slate-50'}`}>
+                      dragOverDate === key ? 'border-amber-500 bg-amber-50 ring-2 ring-amber-300'
+                      : key === selected ? 'border-blue-500 bg-blue-50' : 'border-slate-100 hover:bg-slate-50'}`}>
                     <span className="flex items-center h-6 pr-6">
                       <span className={`text-sm sm:text-base font-bold tabular-nums ${key === todayKey() ? 'text-blue-600' : hol || dow === 0 ? 'text-red-600' : dow === 6 ? 'text-blue-500' : 'text-slate-800'}`}>
                         {Number(key.slice(8))}
@@ -1026,11 +1160,16 @@ export function FacilityView({
                       )}
                       {dayCards.slice(0, 5).map((c) => (
                         <button key={c.id} type="button"
+                          draggable={canEdit}
+                          title="끌어서 다른 날짜로 옮길 수 있습니다"
+                          onDragStart={(e) => { e.stopPropagation(); setDragCard(c); e.dataTransfer.effectAllowed = 'move'; }}
+                          onDragEnd={() => { setDragCard(null); setDragOverDate(null); }}
                           onClick={(e) => { e.stopPropagation(); setSelected(key); setModalCard(c); }}
                           className={`block w-full text-left text-[13px] leading-snug rounded px-1.5 py-0.5 mt-0.5 truncate ${
                             c.kind === '일일' ? 'bg-red-50 text-slate-800 font-bold border border-red-400'
                             : 'bg-blue-100 text-blue-800'}`}>
                           {c.done && <Check className="inline w-3.5 h-3.5 mr-0.5 text-blue-600" aria-label="완료" />}
+                          {isCompanyWaiting(c) && <span aria-label="회사 올리기 대기">⏳</span>}
                           {c.title}
                         </button>
                       ))}
@@ -1305,6 +1444,73 @@ function CardDetail({
         </p>
       )}
 
+      <div className={`rounded-xl border px-3 py-2.5 space-y-2 ${
+        isCompanyWaiting(card) ? 'bg-amber-50 border-amber-300' : 'bg-slate-50 border-slate-200'}`}>
+        <p className="flex items-center gap-2 text-sm sm:text-base font-bold text-slate-800">
+          <Building2 className="w-4 h-4" /> 회사 올리기
+          {card.companyStatus === 'uploaded' && (
+            <span className="text-xs font-bold text-emerald-700">
+              올림 완료{card.companyUploadedDate ? ` (${card.companyUploadedDate})` : ''}
+            </span>
+          )}
+          {isCompanyWaiting(card) && (
+            <span className="text-xs font-bold text-amber-800">
+              대기 중 · {companyWaitingDays(card) === 0 ? '오늘 작업' : `${companyWaitingDays(card)}일 지남`}
+            </span>
+          )}
+        </p>
+        {isCompanyWaiting(card) ? (
+          <>
+            <div className="flex gap-3 flex-wrap text-sm font-bold text-slate-700">
+              <label className="flex items-center gap-1.5">
+                <input type="checkbox" disabled={!canEdit} checked={card.materialDone === true}
+                  onChange={(e) => onPatch({ materialDone: e.target.checked })}
+                  className="w-5 h-5 accent-amber-600" /> 자재 등록됨
+              </label>
+              <label className="flex items-center gap-1.5">
+                <input type="checkbox" disabled={!canEdit} checked={card.paymentDone === true}
+                  onChange={(e) => onPatch({ paymentDone: e.target.checked })}
+                  className="w-5 h-5 accent-amber-600" /> 대금 결제됨
+              </label>
+            </div>
+            {!card.folderId && (
+              <p className="text-xs sm:text-sm font-bold text-red-600">
+                ⚠️ 사진 폴더가 연결 안 됐습니다. 아래에서 작업사진 폴더를 골라 연결해 두면 나중에 사진 찾기 쉽습니다.
+              </p>
+            )}
+            {canEdit && (
+              <div className="flex gap-2 flex-wrap">
+                <button type="button"
+                  onClick={() => {
+                    if (!companyReady(card) && !window.confirm('자재 등록·대금 결제가 아직 체크 안 됐습니다. 그래도 회사에 올린 것으로 할까요?')) return;
+                    onPatch({ companyStatus: 'uploaded', companyUploadedDate: todayKey() });
+                    onToast('회사에 올린 것으로 표시했습니다.');
+                  }}
+                  className={`h-10 px-4 rounded-lg text-sm font-bold ${
+                    companyReady(card) ? 'bg-amber-500 text-white hover:bg-amber-600' : 'bg-slate-200 text-slate-600'}`}>
+                  회사에 올렸음
+                </button>
+                <button type="button" onClick={() => onPatch({ companyStatus: '' })}
+                  className="h-10 px-3.5 rounded-lg bg-white border border-slate-200 text-slate-600 text-sm font-bold">
+                  대기 해제
+                </button>
+              </div>
+            )}
+          </>
+        ) : canEdit && (
+          <button type="button"
+            onClick={() => onPatch({ companyStatus: 'waiting', materialDone: false, paymentDone: false, companyUploadedDate: '' })}
+            className="h-10 px-4 rounded-lg bg-amber-500 text-white text-sm font-bold hover:bg-amber-600">
+            회사 올리기 대기로 등록
+          </button>
+        )}
+        {!isCompanyWaiting(card) && (
+          <p className="text-xs text-slate-500">
+            자재를 미리 받아 일 먼저 했으면 대기로 등록해 두세요. 오늘 업무 맨 위에 계속 떠서 까먹지 않습니다.
+          </p>
+        )}
+      </div>
+
       <textarea value={draft} onChange={(e) => handleText(e.target.value)} readOnly={!canEdit}
         maxLength={MAX_TEXT_LENGTH} rows={5}
         placeholder="이 업무 내용을 입력하세요. 입력하면 자동 저장됩니다."
@@ -1468,7 +1674,7 @@ function TemplateManager({
   const [title, setTitle] = useState('');
   const [text, setText] = useState('');
   const [category, setCategory] = useState<FacilityCategory>('기타');
-  const [kind, setKind] = useState<FacilityKind>('기타');
+  const [kind, setKind] = useState<FacilityKind>('추가');
   const [cycle, setCycle] = useState<FacilityCycle>('none');
   const [cycleDay, setCycleDay] = useState(1);
   const [cycleBaseDate, setCycleBaseDate] = useState('');

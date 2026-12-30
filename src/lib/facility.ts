@@ -211,6 +211,11 @@ export interface FacilityCard {
   kind?: FacilityKind;
   notionId?: string;
   templateId?: string;
+  /** 회사 올리기 흐름(v73): 자재 선행 → 대금 결제 → 회사에 올림 */
+  companyStatus?: '' | 'waiting' | 'uploaded';
+  materialDone?: boolean;
+  paymentDone?: boolean;
+  companyUploadedDate?: string;
   /** 폴더에서 자동 표시된 카드(아직 문서 없음) */
   auto?: boolean;
 }
@@ -294,6 +299,8 @@ export function inferFacilityClassification(
   }
   let nextKind = kind;
   if (kind === '기타') {
+    // 일일 작업이 아닌 일반 작업은 '추가'로 표시한다(v73). 특수 분류만 아래에서 따로 잡는다.
+    nextKind = '추가';
     if (/클린데이/.test(t)) nextKind = '클린데이';
     else if (/정기점검|정기검사/.test(t)) nextKind = '정기';
     else if (/민원/.test(t)) nextKind = '민원';
@@ -302,6 +309,19 @@ export function inferFacilityClassification(
     else if (/월말검침/.test(t)) nextKind = '정기';
   }
   return { category: nextCategory, kind: nextKind };
+}
+
+/** 회사 올리기 대기 카드인지 */
+export function isCompanyWaiting(card: Pick<FacilityCard, 'companyStatus'>): boolean {
+  return card.companyStatus === 'waiting';
+}
+/** 대기 경과일(오늘 - 카드 날짜, 음수면 0) */
+export function companyWaitingDays(card: Pick<FacilityCard, 'date'>, today = todayKey()): number {
+  return Math.max(0, diffDays(today, card.date));
+}
+/** 자재 등록·대금 결제까지 끝났는지 (회사에 올릴 준비 완료) */
+export function companyReady(card: Pick<FacilityCard, 'materialDone' | 'paymentDone'>): boolean {
+  return card.materialDone === true && card.paymentDone === true;
 }
 
 export interface DuplicateCardCleanupPlan {
@@ -364,6 +384,11 @@ export function planDuplicateCardCleanup(
       kind: inferred.kind,
       notionId: keep.notionId || duplicates.find((c) => c.notionId)?.notionId || '',
       templateId: keep.templateId || duplicates.find((c) => c.templateId)?.templateId || '',
+      companyStatus: group.some((c) => c.companyStatus === 'waiting') ? 'waiting'
+        : group.some((c) => c.companyStatus === 'uploaded') ? 'uploaded' : keep.companyStatus ?? '',
+      materialDone: group.some((c) => c.materialDone),
+      paymentDone: group.some((c) => c.paymentDone),
+      companyUploadedDate: group.map((c) => c.companyUploadedDate ?? '').filter(Boolean).sort().at(-1) ?? '',
     };
     if (Object.entries(patch).some(([key, value]) => keep[key as keyof FacilityCard] !== value)) {
       updates.push({ id: keep.id, patch });

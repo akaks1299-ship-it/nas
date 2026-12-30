@@ -301,3 +301,17 @@ test('중복 카드 정리: 양쪽 폴더에 파일 있으면 건드리지 않�
   assert.deepEqual(plan.deleteIds, []);
   assert.equal(plan.skippedGroups, 1);
 });
+
+import { isCompanyWaiting, companyWaitingDays, companyReady } from '../src/lib/facility.ts';
+test('회사 올리기 대기: 경과일·준비 완료', () => {
+  assert.equal(isCompanyWaiting({ companyStatus: 'waiting' }), true);
+  assert.equal(isCompanyWaiting({ companyStatus: 'uploaded' }), false);
+  assert.equal(isCompanyWaiting({}), false);
+  assert.equal(companyWaitingDays({ date: '2026-12-28' }, '2026-12-31'), 3);
+  assert.equal(companyWaitingDays({ date: '2027-01-02' }, '2026-12-31'), 0);
+  assert.equal(companyReady({ materialDone: true, paymentDone: true }), true);
+  assert.equal(companyReady({ materialDone: true, paymentDone: false }), false);
+  // 일일 아닌 일반 작업은 추가
+  assert.deepEqual(inferFacilityClassification('펌프 교체', '기타', '기타'), { category: '기계', kind: '추가' });
+  assert.deepEqual(inferFacilityClassification('작업계획서 작성', '기타', '기타'), { category: '기타', kind: '일일' });
+});
