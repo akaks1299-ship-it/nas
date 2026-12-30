@@ -247,6 +247,7 @@ import { addMonthsKey, searchRangeForMonths, isWeeklyReportTitle, weeklyReportNe
 test('검색 기간 버튼 범위', () => {
   assert.deepEqual(searchRangeForMonths(1, '2026-12-31'), { from: '2026-12-01', to: '2026-12-31' });
   assert.deepEqual(searchRangeForMonths(3, '2026-12-31'), { from: '2026-10-01', to: '2026-12-31' });
+  assert.deepEqual(searchRangeForMonths(6, '2026-12-31'), { from: '2026-07-01', to: '2026-12-31' });
   assert.deepEqual(searchRangeForMonths(12, '2026-12-31'), { from: '2026-01-01', to: '2026-12-31' });
   assert.equal(addMonthsKey('2026-03-31', -1), '2026-02-28');
 });

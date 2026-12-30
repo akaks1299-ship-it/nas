@@ -9,9 +9,11 @@ import {
   getDocs,
   limit,
   onSnapshot,
+  orderBy,
   query,
   serverTimestamp,
   setDoc,
+  startAfter,
   updateDoc,
   where,
   writeBatch,
@@ -1184,13 +1186,21 @@ export function FacilityView({
       const constraints = [];
       if (from) constraints.push(where('date', '>=', from));
       if (to) constraints.push(where('date', '<=', to));
-      const snap = await getDocs(query(
-        collection(db, 'workspaces', workspaceId, 'facilityCards'), ...constraints, limit(1000)));
+      // 1년이면 카드가 2000개를 넘어 limit(1000) 한 번으로는 앞쪽(상반기)만 잘린다.
+      // 날짜순으로 1000개씩 끝까지 나눠 받아 기간 전체를 검색한다.
       const hits: FacilityCard[] = [];
-      snap.forEach((d) => {
-        const c = parseCard(d.id, d.data());
-        if (c && !c.trashedAt && (!q || c.title.includes(q) || c.text.includes(q))) hits.push(c);
-      });
+      let cursor: unknown = null;
+      for (;;) {
+        const snap = await getDocs(query(
+          collection(db, 'workspaces', workspaceId, 'facilityCards'), ...constraints,
+          orderBy('date'), ...(cursor ? [startAfter(cursor)] : []), limit(1000)));
+        snap.forEach((d) => {
+          const c = parseCard(d.id, d.data());
+          if (c && !c.trashedAt && (!q || c.title.includes(q) || c.text.includes(q))) hits.push(c);
+        });
+        if (snap.size < 1000) break;
+        cursor = snap.docs[snap.docs.length - 1];
+      }
       for (const c of privateCards) {
         if (c.trashedAt) continue;
         if (from && c.date < from) continue;
