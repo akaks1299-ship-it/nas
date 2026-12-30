@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Loader2, TriangleAlert } from 'lucide-react';
+import { sniffSpreadsheetKind, parseHtmlTables, decodeTextBuffer } from '../lib/spreadsheetParse';
 
 /** 엑셀/CSV 미리보기로 열 수 있는 확장자인지 확인합니다. */
 export function isSpreadsheetPreviewable(mimeType: string, name: string): boolean {
@@ -49,10 +50,23 @@ export function SpreadsheetPreview({ blob, fileName }: SpreadsheetPreviewProps) 
         const buffer = await blob.arrayBuffer();
         const isCsv = fileName.toLowerCase().endsWith('.csv');
         // 한글 CSV는 EUC-KR(CP949)로 저장된 경우가 많아 코드페이지를 지정합니다.
-        const workbook = XLSX.read(buffer, {
-          type: 'array',
-          ...(isCsv ? { codepage: 949 } : {}),
-        });
+        const kind = sniffSpreadsheetKind(buffer);
+        // HTML/XML 위장 .xls 양식은 SheetJS가 실패할 수 있어 표를 직접 읽습니다.
+        if (kind === 'html' || kind === 'xml') {
+          const tables = parseHtmlTables(decodeTextBuffer(buffer));
+          if (tables.length) {
+            if (!active) return;
+            setSheets(tables.map((rows,i)=>({name:`시트${i+1}`,rows:rows.slice(0,MAX_ROWS).map(r=>r.slice(0,MAX_COLS)),totalRows:rows.length,totalCols:rows.reduce((m,r)=>Math.max(m,r.length),0)})));
+            return;
+          }
+        }
+        let workbook;
+        try {
+          workbook = XLSX.read(buffer, { type: 'array', ...(isCsv ? { codepage: 949 } : {}) });
+        } catch {
+          // 구형 .xls 코드페이지/밀집 모드로 재시도
+          workbook = XLSX.read(buffer, { type: 'array', codepage: 949, cellDates: true } as never);
+        }
         const parsed: SheetData[] = workbook.SheetNames.map((sheetName) => {
           const sheet = workbook.Sheets[sheetName];
           // 일부 양식 파일은 시트 범위(!ref)가 실제 데이터보다 작게(A1 등) 적혀 있어
@@ -103,8 +117,8 @@ export function SpreadsheetPreview({ blob, fileName }: SpreadsheetPreviewProps) 
           s.rows.some((row) => row.some((cell) => cell.trim() !== ''))
         );
         if (firstNonEmpty > 0) setActiveSheet(firstNonEmpty);
-      } catch {
-        if (active) setError('엑셀 파일을 읽을 수 없습니다. 다운로드해서 확인해 주세요.');
+      } catch (e) {
+        if (active) setError(`엑셀 파일을 읽을 수 없습니다. 다운로드해서 확인해 주세요. (${e instanceof Error ? e.message : '알 수 없는 오류'})`);
       }
     })();
 
