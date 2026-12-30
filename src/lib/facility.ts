@@ -395,3 +395,77 @@ export const KOREA_HOLIDAYS: Record<string,string> = {
   '2028-12-25': '성탄절',
 };
 export function holidayFor(dateKey: string): string { return KOREA_HOLIDAYS[dateKey] ?? ''; }
+
+/**
+ * 시설관리 지출 (v58) — 경남 지출정리
+ * ------------------------------------------------------------------
+ * 데이터 구조: workspaces/{id}/facilityExpenses/{expenseId}
+ *   { date:'yyyy-mm-dd', vendor(사용청), item(사용품목), purpose(사용목적),
+ *     amount(사용금액, 원), category:'팀운영비'|'기타'|'명절 식비', note(기타),
+ *     source:'manual'|'notion'|'auto', notionId,
+ *     createdBy, updatedBy, createdAt, updatedAt }
+ *
+ * - 매월 1일 팀운영비 자동 행: id `expense-team-{yyyy-mm}`, date 그달 1일,
+ *   vendor '매월 1일 팀운영비', amount -175000, category '팀운영비', source 'auto'.
+ *   (노션 방식 그대로: 입금은 음수, 지출은 양수)
+ * - 월 남은돈 = -(그달 팀운영비 합계) = 175,000 - 그달 팀운영비 지출.
+ * - 월말 엑셀 변환(Muse): 해당 월 facilityExpenses 를 날짜순으로 읽어
+ *   NAS 회사 양식 '지출결의안'의 '운영비사용내역' 시트 양식 칸에
+ *   날짜·사용청·사용품목·사용목적·사용금액 순으로 채운다.
+ *   자동 행(매월 1일 팀운영비, 음수)은 양식에서 제외하고 합계 검증에만 쓴다.
+ */
+export const EXPENSE_CATEGORIES = ['팀운영비', '기타', '명절 식비'] as const;
+export type ExpenseCategory = (typeof EXPENSE_CATEGORIES)[number];
+export const TEAM_MONTHLY_AMOUNT = 175000;
+export interface FacilityExpense {
+  id: string; date: string; vendor: string; item: string; purpose: string;
+  amount: number; category: ExpenseCategory; note: string;
+  source: 'manual' | 'notion' | 'auto'; notionId?: string;
+}
+export function normalizeExpenseCategory(v: unknown): ExpenseCategory {
+  return (EXPENSE_CATEGORIES as readonly string[]).includes(v as string) ? (v as ExpenseCategory) : '기타';
+}
+/** 그달(yyyy-mm) 합계: 지출 합(양수만), 분류별 합, 남은돈 */
+export function expenseMonthTotals(rows: FacilityExpense[], ym: string) {
+  const month = rows.filter((r) => r.date.startsWith(ym));
+  const byCategory = Object.fromEntries(
+    EXPENSE_CATEGORIES.map((c) => [c, month.filter((r) => r.category === c).reduce((s, r) => s + r.amount, 0)])
+  ) as Record<ExpenseCategory, number>;
+  const spend = month.filter((r) => r.amount > 0).reduce((s, r) => s + r.amount, 0);
+  return { count: month.length, spend, byCategory, remaining: -byCategory['팀운영비'] };
+}
+
+const CHOSUNG = ['ㄱ','ㄲ','ㄴ','ㄷ','ㄸ','ㄹ','ㅁ','ㅂ','ㅃ','ㅅ','ㅆ','ㅇ','ㅈ','ㅉ','ㅊ','ㅋ','ㅌ','ㅍ','ㅎ'];
+/** 한글 문자열의 초성만 뽑는다 (한글 아닌 글자는 그대로) */
+export function chosungOf(text: string): string {
+  return [...text].map((ch) => {
+    const code = ch.charCodeAt(0) - 0xac00;
+    return code >= 0 && code < 11172 ? CHOSUNG[Math.floor(code / 588)] : ch;
+  }).join('');
+}
+export interface ExpenseSuggestion extends Omit<FacilityExpense, 'id' | 'date' | 'amount' | 'note' | 'source'> { count: number; lastDate: string }
+/**
+ * 초성/부분 입력으로 과거 기록 후보 찾기.
+ * field 칸이 입력과 맞으면(초성 일치 또는 부분 포함) 후보로, 자주 쓴 순 → 최근 순.
+ * 같은 사용청·품목·목적·분류 조합은 하나로 묶는다.
+ */
+export function expenseSuggestions(
+  rows: FacilityExpense[], field: 'vendor' | 'item' | 'purpose', query: string, limitCount = 8,
+): ExpenseSuggestion[] {
+  const q = query.trim();
+  if (!q) return [];
+  const qCho = chosungOf(q);
+  const groups = new Map<string, ExpenseSuggestion>();
+  for (const r of rows) {
+    const value = r[field];
+    if (!value) continue;
+    if (!value.includes(q) && !chosungOf(value).includes(qCho)) continue;
+    const key = [r.vendor, r.item, r.purpose, r.category].join('|');
+    const g = groups.get(key);
+    if (g) { g.count += 1; if (r.date > g.lastDate) g.lastDate = r.date; }
+    else groups.set(key, { vendor: r.vendor, item: r.item, purpose: r.purpose, category: r.category, count: 1, lastDate: r.date });
+  }
+  return [...groups.values()]
+    .sort((a, b) => b.count - a.count || b.lastDate.localeCompare(a.lastDate))
+    .slice(0, limitCount);
+}

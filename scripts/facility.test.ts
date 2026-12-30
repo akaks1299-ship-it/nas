@@ -168,3 +168,38 @@ test('달력 토·일 숨기기 / 월요일 판정 (v56)', () => {
   assert.equal(isMondayKey('2026-12-28'), true);
   assert.equal(isMondayKey('2026-12-30'), false);
 });
+
+import { chosungOf, expenseMonthTotals, expenseSuggestions, type FacilityExpense } from '../src/lib/facility.ts';
+import { FACILITY_EXPENSE_SEED } from '../src/lib/facilityExpenseSeed.ts';
+
+const expRows: FacilityExpense[] = [
+  { id: 'a', date: '2026-12-01', vendor: '매월 1일 팀운영비', item: '', purpose: '', amount: -175000, category: '팀운영비', note: '', source: 'auto' },
+  { id: 'b', date: '2026-12-02', vendor: '세현유통', item: '간식, 음료', purpose: '직원 및 내방객 간식, 음료', amount: 39250, category: '팀운영비', note: '', source: 'manual' },
+  { id: 'c', date: '2026-11-02', vendor: '세현유통', item: '간식, 음료', purpose: '직원 및 내방객 간식, 음료', amount: 30000, category: '팀운영비', note: '', source: 'notion' },
+  { id: 'd', date: '2026-12-03', vendor: '동화유통', item: '생수', purpose: '직원 및 내방객 음료', amount: 59400, category: '기타', note: '', source: 'manual' },
+];
+
+test('지출 월 합계·남은돈', () => {
+  const t = expenseMonthTotals(expRows, '2026-12');
+  assert.equal(t.count, 3);
+  assert.equal(t.spend, 39250 + 59400);
+  assert.equal(t.byCategory['팀운영비'], -175000 + 39250);
+  assert.equal(t.remaining, 175000 - 39250);
+});
+
+test('초성 자동완성: 초성만 쳐도 후보, 자주 쓴 순', () => {
+  assert.equal(chosungOf('세현유통'), 'ㅅㅎㅇㅌ');
+  const sug = expenseSuggestions(expRows, 'vendor', 'ㅅㅎ');
+  assert.equal(sug.length, 1);
+  assert.equal(sug[0].vendor, '세현유통');
+  assert.equal(sug[0].count, 2);
+  assert.equal(sug[0].item, '간식, 음료');
+  assert.equal(expenseSuggestions(expRows, 'item', 'ㅅㅅ')[0].vendor, '동화유통');
+  assert.equal(expenseSuggestions(expRows, 'vendor', '').length, 0);
+});
+
+test('노션 지출 시드 264건, 중복 ID 없음', () => {
+  assert.equal(FACILITY_EXPENSE_SEED.length, 264);
+  assert.equal(new Set(FACILITY_EXPENSE_SEED.map((e) => e.id)).size, 264);
+  assert.ok(FACILITY_EXPENSE_SEED.every((e) => /^\d{4}-\d{2}-\d{2}$/.test(e.date) && e.vendor));
+});

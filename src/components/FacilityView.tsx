@@ -28,6 +28,7 @@ import {
   Loader2,
   Plus,
   Settings,
+  Wallet,
   X,
 } from 'lucide-react';
 import type { GitHubStorageConfig, NasNode } from '../types/nas';
@@ -36,6 +37,7 @@ import { uploadNasFile } from '../lib/nasService';
 import { compressImageForUpload, isCompressibleImage } from '../lib/imageCompression';
 import { findDailyWorkFolder, findMonthFolder } from '../lib/workPhotoPath';
 import { FACILITY_SEED } from '../lib/facilitySeed';
+import { FACILITY_EXPENSE_SEED } from '../lib/facilityExpenseSeed';
 import {
   CATEGORY_ICONS,
   DEFAULT_FACILITY_SETTINGS,
@@ -74,6 +76,14 @@ import {
   type FacilityKind,
   type FacilitySettings,
   type FacilityTemplate,
+  EXPENSE_CATEGORIES,
+  TEAM_MONTHLY_AMOUNT,
+  expenseMonthTotals,
+  expenseSuggestions,
+  normalizeExpenseCategory,
+  type ExpenseCategory,
+  type ExpenseSuggestion,
+  type FacilityExpense,
 } from '../lib/facility';
 import { NodeThumbnail } from './NodeThumbnail';
 
@@ -152,7 +162,7 @@ export function FacilityView({
   const [loaded, setLoaded] = useState(false);
   const [loadError, setLoadError] = useState(false);
   const [selected, setSelected] = useState<string>(() => todayKey());
-  const [tab, setTab] = useState<'cards' | 'calendar' | 'settings'>('cards');
+  const [tab, setTab] = useState<'cards' | 'calendar' | 'expense' | 'settings'>('cards');
   const [calCursor, setCalCursor] = useState(() => {
     const now = new Date();
     return { year: now.getFullYear(), month: now.getMonth() };
@@ -258,13 +268,14 @@ export function FacilityView({
   // 노션 시드: 없는 문서만 넣는다 (결정적 ID, 사용자 수정 덮지 않음)
   useEffect(() => {
     if (!canEdit || seededRef.current) return;
-    if (localStorage.getItem(`facility-seed-v53-${workspaceId}`)) return;
+    if (localStorage.getItem(`facility-seed-v58-${workspaceId}`)) return;
     seededRef.current = true;
     void (async () => {
       try {
         const existingCards = new Set((await getDocs(collection(db, 'workspaces', workspaceId, 'facilityCards'))).docs.map((d) => d.id));
         const existingTemplates = new Set((await getDocs(collection(db, 'workspaces', workspaceId, 'facilityTemplates'))).docs.map((d) => d.id));
         const existingWater = new Set((await getDocs(collection(db, 'workspaces', workspaceId, 'facilityWater'))).docs.map((d) => d.id));
+        const existingExpenses = new Set((await getDocs(collection(db, 'workspaces', workspaceId, 'facilityExpenses'))).docs.map((d) => d.id));
         for (const c of FACILITY_SEED.cards) {
           const ref = doc(db, 'workspaces', workspaceId, 'facilityCards', c.id);
           if (!existingCards.has(c.id)) {
@@ -299,7 +310,18 @@ export function FacilityView({
             });
           }
         }
-        localStorage.setItem(`facility-seed-v53-${workspaceId}`, '1');
+        for (const e of FACILITY_EXPENSE_SEED) {
+          if (!existingExpenses.has(e.id)) {
+            await setDoc(doc(db, 'workspaces', workspaceId, 'facilityExpenses', e.id), {
+              date: e.date, vendor: e.vendor, item: e.item, purpose: e.purpose,
+              amount: e.amount, category: e.category, note: e.note,
+              source: 'notion', notionId: e.notionId,
+              createdBy: nickname || '팀원', updatedBy: nickname || '팀원',
+              createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+            });
+          }
+        }
+        localStorage.setItem(`facility-seed-v58-${workspaceId}`, '1');
       } catch { seededRef.current = false; }
     })();
   }, [canEdit, workspaceId, nickname]);
@@ -453,11 +475,12 @@ export function FacilityView({
 
   return (
     <div className="flex-1 min-w-0 overflow-y-auto">
-      <div className={`${tab === 'calendar' ? 'max-w-none px-1 sm:px-3' : 'max-w-3xl px-3 sm:px-4'} mx-auto py-4 space-y-3`}>
+      <div className={`${tab === 'calendar' || tab === 'expense' ? 'max-w-none px-1 sm:px-3' : 'max-w-3xl px-3 sm:px-4'} mx-auto py-4 space-y-3`}>
         <div className="flex items-center gap-2 flex-wrap">
           <h1 className="text-xl font-bold text-slate-900 mr-1">시설관리</h1>
           {tabButton('cards', '오늘 업무', ClipboardList)}
           {tabButton('calendar', '달력', CalendarDays)}
+          {tabButton('expense', '지출', Wallet)}
           {tabButton('settings', '설정', Settings)}
         </div>
 
@@ -717,6 +740,10 @@ export function FacilityView({
               })}
             </div>
           </section>
+        )}
+
+        {tab === 'expense' && (
+          <ExpenseView workspaceId={workspaceId} nickname={nickname} canEdit={canEdit} onToast={onToast} />
         )}
 
         {tab === 'settings' && (
@@ -1338,6 +1365,267 @@ function WaterCard({ workspaceId, nickname, canEdit, selected, onToast, defaultO
           </div>
         </div>
       )}
+    </section>
+  );
+}
+
+function parseExpense(id: string, data: Record<string, unknown>): FacilityExpense | null {
+  if (typeof data.date !== 'string' || typeof data.vendor !== 'string' || typeof data.amount !== 'number') return null;
+  return {
+    id, date: data.date, vendor: data.vendor,
+    item: typeof data.item === 'string' ? data.item : '',
+    purpose: typeof data.purpose === 'string' ? data.purpose : '',
+    amount: data.amount, category: normalizeExpenseCategory(data.category),
+    note: typeof data.note === 'string' ? data.note : '',
+    source: data.source === 'notion' || data.source === 'auto' ? data.source : 'manual',
+    notionId: typeof data.notionId === 'string' ? data.notionId : '',
+  };
+}
+
+/** 초성만 쳐도 과거 기록 후보가 뜨는 입력칸 */
+function SuggestInput({ label, value, onChange, suggestions, onPick, placeholder }: {
+  label: string; value: string; onChange: (v: string) => void;
+  suggestions: ExpenseSuggestion[]; onPick: (s: ExpenseSuggestion) => void; placeholder: string;
+}) {
+  const [focused, setFocused] = useState(false);
+  const show = focused && value.trim() !== '' && suggestions.length > 0;
+  return (
+    <label className="block text-xs sm:text-sm font-bold text-slate-500 relative">
+      {label}
+      <input value={value} placeholder={placeholder}
+        onChange={(e) => onChange(e.target.value)}
+        onFocus={() => setFocused(true)}
+        onBlur={() => window.setTimeout(() => setFocused(false), 150)}
+        className="mt-1 block w-full h-12 px-3 rounded-xl border border-slate-200 bg-white text-base text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/40" />
+      {show && (
+        <span className="absolute left-0 right-0 top-full z-20 mt-1 block bg-white border border-slate-200 rounded-xl shadow-lg overflow-hidden">
+          {suggestions.map((sug, i) => (
+            <button key={i} type="button"
+              onMouseDown={(e) => { e.preventDefault(); onPick(sug); setFocused(false); }}
+              className="block w-full text-left px-3 py-2.5 hover:bg-blue-50 border-b border-slate-50 last:border-0">
+              <span className="block text-base font-bold text-slate-900 truncate">{sug.vendor}</span>
+              <span className="block text-xs sm:text-sm text-slate-500 truncate">
+                {sug.item}{sug.purpose ? ` · ${sug.purpose}` : ''} · {sug.category} · {sug.count}번 씀
+              </span>
+            </button>
+          ))}
+        </span>
+      )}
+    </label>
+  );
+}
+
+function ExpenseView({ workspaceId, nickname, canEdit, onToast }: {
+  workspaceId: string; nickname: string; canEdit: boolean;
+  onToast: (m: string, k?: 'default' | 'error') => void;
+}) {
+  const [rows, setRows] = useState<FacilityExpense[]>([]);
+  const [loadedRows, setLoadedRows] = useState(false);
+  const [cursor, setCursor] = useState(() => {
+    const now = new Date();
+    return { year: now.getFullYear(), month: now.getMonth() };
+  });
+  const [date, setDate] = useState(todayKey());
+  const [vendor, setVendor] = useState('');
+  const [item, setItem] = useState('');
+  const [purpose, setPurpose] = useState('');
+  const [amount, setAmount] = useState('');
+  const [category, setCategory] = useState<ExpenseCategory>('팀운영비');
+  const [editId, setEditId] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const autoRef = useRef<Set<string>>(new Set());
+  const ym = `${cursor.year}-${String(cursor.month + 1).padStart(2, '0')}`;
+
+  useEffect(() => onSnapshot(
+    query(collection(db, 'workspaces', workspaceId, 'facilityExpenses'), limit(1000)),
+    (snap) => {
+      const next: FacilityExpense[] = [];
+      snap.forEach((d) => { const e = parseExpense(d.id, d.data()); if (e) next.push(e); });
+      setRows(next.sort((a, b) => a.date.localeCompare(b.date) || a.vendor.localeCompare(b.vendor, 'ko')));
+      setLoadedRows(true);
+    }, () => setLoadedRows(true)), [workspaceId]);
+
+  // 매월 1일 팀운영비 자동 행 (그달에 없을 때만, 미래 달은 안 만듦)
+  useEffect(() => {
+    if (!canEdit || !loadedRows) return;
+    if (ym > todayKey().slice(0, 7)) return;
+    const exists = rows.some((r) => r.date === `${ym}-01` && r.vendor.includes('매월 1일 팀운영비'));
+    const id = `expense-team-${ym}`;
+    if (exists || autoRef.current.has(id)) return;
+    autoRef.current.add(id);
+    void (async () => {
+      const ref = doc(db, 'workspaces', workspaceId, 'facilityExpenses', id);
+      if ((await getDoc(ref)).exists()) return;
+      await setDoc(ref, {
+        date: `${ym}-01`, vendor: '매월 1일 팀운영비', item: '', purpose: '',
+        amount: -TEAM_MONTHLY_AMOUNT, category: '팀운영비', note: '',
+        source: 'auto', notionId: '',
+        createdBy: nickname || '팀원', updatedBy: nickname || '팀원',
+        createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+      });
+    })().catch(() => autoRef.current.delete(id));
+  }, [canEdit, loadedRows, rows, ym, workspaceId, nickname]);
+
+  const monthRows = rows.filter((r) => r.date.startsWith(ym));
+  const totals = expenseMonthTotals(rows, ym);
+  const pick = (sug: ExpenseSuggestion) => {
+    setVendor(sug.vendor); setItem(sug.item); setPurpose(sug.purpose); setCategory(sug.category);
+  };
+  const resetForm = () => {
+    setEditId(null); setVendor(''); setItem(''); setPurpose(''); setAmount(''); setDate(todayKey());
+  };
+  const submit = async () => {
+    const amt = Number(amount.replace(/[^0-9-]/g, ''));
+    if (!vendor.trim() || !parseDateKey(date) || !Number.isFinite(amt) || amt === 0 || busy) {
+      onToast('날짜·사용청·금액을 확인해 주세요.', 'error');
+      return;
+    }
+    setBusy(true);
+    try {
+      const data = {
+        date, vendor: vendor.trim(), item: item.trim(), purpose: purpose.trim(),
+        amount: Math.trunc(amt), category, note: '',
+        updatedBy: nickname || '팀원', updatedAt: serverTimestamp(),
+      };
+      if (editId) {
+        await updateDoc(doc(db, 'workspaces', workspaceId, 'facilityExpenses', editId), data);
+        onToast('지출을 수정했습니다.');
+      } else {
+        await addDoc(collection(db, 'workspaces', workspaceId, 'facilityExpenses'), {
+          ...data, source: 'manual', notionId: '',
+          createdBy: nickname || '팀원', createdAt: serverTimestamp(),
+        });
+        onToast('지출을 추가했습니다.');
+      }
+      resetForm();
+    } catch { onToast('지출 저장에 실패했습니다.', 'error'); }
+    finally { setBusy(false); }
+  };
+  const startEdit = (r: FacilityExpense) => {
+    setEditId(r.id); setDate(r.date); setVendor(r.vendor); setItem(r.item);
+    setPurpose(r.purpose); setAmount(String(r.amount)); setCategory(r.category);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+  const remove = async (r: FacilityExpense) => {
+    if (!window.confirm(`${r.date} ${r.vendor} ${r.amount.toLocaleString()}원을 지울까요?`)) return;
+    try { await deleteDoc(doc(db, 'workspaces', workspaceId, 'facilityExpenses', r.id)); }
+    catch { onToast('삭제에 실패했습니다.', 'error'); }
+  };
+  const moveMonth = (delta: number) =>
+    setCursor((p) => { const d = new Date(p.year, p.month + delta, 1); return { year: d.getFullYear(), month: d.getMonth() }; });
+
+  return (
+    <section className="bg-white border border-slate-200 rounded-2xl p-3 sm:p-4 space-y-3">
+      <div className="flex items-center gap-1.5 flex-wrap">
+        <button type="button" aria-label="이전 달" onClick={() => moveMonth(-1)}
+          className="p-1.5 text-slate-500 hover:text-slate-900 rounded-md"><ChevronLeft className="w-6 h-6" /></button>
+        <p className="text-lg sm:text-xl font-bold text-slate-900">{cursor.year}년 {cursor.month + 1}월 지출</p>
+        <button type="button" aria-label="다음 달" onClick={() => moveMonth(1)}
+          className="p-1.5 text-slate-500 hover:text-slate-900 rounded-md"><ChevronRight className="w-6 h-6" /></button>
+        <button type="button"
+          onClick={() => { const t = new Date(); setCursor({ year: t.getFullYear(), month: t.getMonth() }); }}
+          className="ml-auto h-10 px-3.5 rounded-lg text-sm font-bold bg-blue-50 text-blue-700 hover:bg-blue-100">이번 달로</button>
+      </div>
+      <p className="text-sm sm:text-base text-slate-700">
+        지출 합계 <b className="text-slate-900">{totals.spend.toLocaleString()}원</b>
+        {' · '}남은돈 <b className={totals.remaining < 0 ? 'text-red-600' : 'text-blue-700'}>{totals.remaining.toLocaleString()}원</b>
+        <span className="text-slate-400"> (팀운영비 {TEAM_MONTHLY_AMOUNT.toLocaleString()}원 기준)</span>
+      </p>
+      <p className="text-xs sm:text-sm text-slate-500">
+        {EXPENSE_CATEGORIES.map((c) => `${c} ${totals.byCategory[c].toLocaleString()}원`).join(' · ')} · {totals.count}건
+      </p>
+
+      {canEdit && (
+        <div className="border border-slate-200 rounded-2xl p-3 space-y-2 bg-slate-50">
+          <p className="text-sm sm:text-base font-bold text-slate-900">{editId ? '지출 수정' : '지출 추가'}</p>
+          <p className="text-xs sm:text-sm text-slate-500">사용청·품목·목적은 초성만 쳐도 과거 기록이 떠요. 고르면 나머지 칸도 채워집니다.</p>
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+            <label className="block text-xs sm:text-sm font-bold text-slate-500">
+              날짜
+              <input type="date" value={date} onChange={(e) => setDate(e.target.value)}
+                className="mt-1 block w-full h-12 px-3 rounded-xl border border-slate-200 bg-white text-base text-slate-900" />
+            </label>
+            <SuggestInput label="사용청" value={vendor} onChange={setVendor} onPick={pick}
+              placeholder="예: ㅅㅎㅇㅌ" suggestions={expenseSuggestions(rows, 'vendor', vendor)} />
+            <SuggestInput label="사용품목" value={item} onChange={setItem} onPick={pick}
+              placeholder="예: ㄱㅅ" suggestions={expenseSuggestions(rows, 'item', item)} />
+            <SuggestInput label="사용목적" value={purpose} onChange={setPurpose} onPick={pick}
+              placeholder="예: ㅈㅇ" suggestions={expenseSuggestions(rows, 'purpose', purpose)} />
+            <label className="block text-xs sm:text-sm font-bold text-slate-500">
+              사용금액 (원)
+              <input inputMode="numeric" value={amount}
+                onChange={(e) => setAmount(e.target.value.replace(/[^0-9-]/g, ''))}
+                placeholder="예: 39250"
+                className="mt-1 block w-full h-12 px-3 rounded-xl border border-slate-200 bg-white text-base text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/40" />
+            </label>
+            <label className="block text-xs sm:text-sm font-bold text-slate-500">
+              분류
+              <select value={category} onChange={(e) => setCategory(e.target.value as ExpenseCategory)}
+                className="mt-1 block w-full h-12 px-2 rounded-xl border border-slate-200 bg-white text-base font-bold text-slate-900">
+                {EXPENSE_CATEGORIES.map((c) => <option key={c} value={c}>{c}</option>)}
+              </select>
+            </label>
+          </div>
+          <div className="flex gap-2">
+            <button type="button" disabled={busy} onClick={() => void submit()}
+              className="flex-1 h-12 rounded-xl bg-blue-600 text-white text-base font-bold hover:bg-blue-700 disabled:opacity-50 flex items-center justify-center gap-2">
+              {busy ? <Loader2 className="w-5 h-5 animate-spin" /> : <Plus className="w-5 h-5" />}
+              {editId ? '수정 저장' : '추가'}
+            </button>
+            {editId && (
+              <button type="button" onClick={resetForm}
+                className="h-12 px-4 rounded-xl bg-white border border-slate-200 text-sm font-bold text-slate-600">취소</button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {!loadedRows ? (
+        <p className="flex items-center gap-2 text-sm text-slate-500 py-4">
+          <Loader2 className="w-4 h-4 animate-spin" /> 불러오는 중…
+        </p>
+      ) : monthRows.length === 0 ? (
+        <p className="text-sm text-slate-500 py-4">이 달 지출이 없습니다.</p>
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm sm:text-base min-w-[640px]">
+            <thead>
+              <tr className="text-left text-slate-400 border-b border-slate-200">
+                <th className="py-2 pr-2 font-bold">날짜</th>
+                <th className="py-2 pr-2 font-bold">사용청</th>
+                <th className="py-2 pr-2 font-bold">사용품목</th>
+                <th className="py-2 pr-2 font-bold">사용목적</th>
+                <th className="py-2 pr-2 font-bold text-right">사용금액</th>
+                <th className="py-2 pr-2 font-bold">분류</th>
+                {canEdit && <th className="py-2 font-bold" />}
+              </tr>
+            </thead>
+            <tbody>
+              {monthRows.map((r) => (
+                <tr key={r.id} className={`border-b border-slate-50 ${r.amount < 0 ? 'text-blue-700 font-bold' : 'text-slate-800'}`}>
+                  <td className="py-2 pr-2 whitespace-nowrap">{r.date.slice(5)}</td>
+                  <td className="py-2 pr-2 font-bold">{r.vendor}</td>
+                  <td className="py-2 pr-2">{r.item}</td>
+                  <td className="py-2 pr-2">{r.purpose}</td>
+                  <td className="py-2 pr-2 text-right whitespace-nowrap">{r.amount.toLocaleString()}원</td>
+                  <td className="py-2 pr-2 whitespace-nowrap">{r.category}</td>
+                  {canEdit && (
+                    <td className="py-2 whitespace-nowrap text-right">
+                      <button type="button" onClick={() => startEdit(r)}
+                        className="h-8 px-2.5 rounded-lg bg-slate-100 text-xs font-bold text-slate-600 hover:bg-slate-200">수정</button>
+                      <button type="button" onClick={() => void remove(r)}
+                        className="ml-1 h-8 px-2.5 rounded-lg bg-red-50 text-xs font-bold text-red-700 hover:bg-red-100">삭제</button>
+                    </td>
+                  )}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      <p className="text-xs sm:text-sm text-slate-400">
+        월말에 Muse에게 말하면 회사 엑셀 양식(지출결의안 운영비사용내역)으로 만들어 드립니다.
+      </p>
     </section>
   );
 }
