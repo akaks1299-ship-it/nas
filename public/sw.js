@@ -10,7 +10,7 @@
  */
 
 const CACHE_PREFIX = 'gyeongnam-nas-';
-const CACHE_VERSION = 'v78';
+const CACHE_VERSION = 'v79';
 const CACHE_NAME = `${CACHE_PREFIX}${CACHE_VERSION}`;
 const BASE_PATH = '/nas/';
 

@@ -109,7 +109,7 @@ import { NodeThumbnail } from './NodeThumbnail';
  * 시설관리 카드 (v52)
  * - 카드 만들 때 폴더는 만들지 않는다. 작업사진 폴더가 생기면 그 이름이 카드로 뜬다.
  * - 1차 분류(기계·소방·전기·영선·기타)는 제목 앞 아이콘, 2차 분류는 색으로 구분하고
- *   2차 '일일'(주간계획)은 빨간 테두리.
+ *   2차 '일일'(주간계획)은 연한 노랑 파스텔 배경.
  * - 템플릿은 여러 개, 켜기/끄기와 자동화 주기(매일/매주/매월/매년)로 날짜 열 때 카드 자동 생성.
  * - 노션 12월 카드·템플릿 시드는 없는 문서만 한 번 넣는다(결정적 ID로 중복 방지).
  */
@@ -150,20 +150,21 @@ function parseCard(id: string, data: Record<string, unknown>): FacilityCard | nu
   };
 }
 
+// 분류 색은 전부 연한 파스텔 배경으로만 구분한다 (테두리 색 없음, 추가·기타는 무채색)
 const KIND_STYLES: Record<FacilityKind, string> = {
-  일일: 'bg-red-50 text-slate-700 border border-red-400',
-  클린데이: 'bg-teal-50 text-teal-700',
-  민원: 'bg-amber-50 text-amber-700',
-  추가: 'bg-violet-50 text-violet-700',
-  공사: 'bg-orange-50 text-orange-700',
-  정기: 'bg-blue-50 text-blue-700',
+  일일: 'bg-yellow-100 text-yellow-900',
+  클린데이: 'bg-teal-50 text-teal-800',
+  민원: 'bg-rose-50 text-rose-800',
+  추가: 'bg-slate-100 text-slate-600',
+  공사: 'bg-orange-50 text-orange-800',
+  정기: 'bg-blue-50 text-blue-800',
   기타: 'bg-slate-100 text-slate-600',
 };
 
-// 달력 카드: 무색(흰) 배경 + 테두리 색으로만 구분 (추가·기타는 무채색)
-const CALENDAR_BORDER: Record<FacilityKind, string> = {
-  일일: 'border-red-400', 클린데이: 'border-teal-400', 민원: 'border-amber-400',
-  추가: 'border-slate-200', 공사: 'border-orange-400', 정기: 'border-blue-400', 기타: 'border-slate-200',
+// 달력 카드: 연한 파스텔 배경으로만 구분 (일일은 연한 노랑, 테두리 없음)
+const CALENDAR_STYLE: Record<FacilityKind, string> = {
+  일일: 'bg-yellow-100 text-yellow-900', 클린데이: 'bg-teal-50 text-teal-800', 민원: 'bg-rose-50 text-rose-800',
+  추가: 'bg-slate-50 text-slate-600', 공사: 'bg-orange-50 text-orange-800', 정기: 'bg-blue-50 text-blue-800', 기타: 'bg-slate-50 text-slate-600',
 };
 
 const CYCLE_LABELS: Record<FacilityCycle, string> = {
@@ -884,7 +885,7 @@ export function FacilityView({
                       {selected} · 당직 <span className={`px-1.5 py-0.5 rounded font-bold ${dutyColorClass(gunchimDutyFor(selected))}`}>{gunchimDutyFor(selected)}</span>
                       {holidayFor(selected) && <span className="text-red-600 font-bold"> · {holidayFor(selected)}</span>}
                       {(leaves[selected] ?? []).map((l) => (
-                        <span key={`${l.who}-${l.note}`} className="ml-1 px-1 rounded bg-amber-100 text-amber-800 font-bold">
+                        <span key={`${l.who}-${l.note}`} className="ml-1 px-1 rounded bg-rose-100 text-rose-800 font-bold">
                           {l.who} {l.note || '휴가'}
                         </span>
                       ))}
@@ -911,7 +912,7 @@ export function FacilityView({
                 selected={selected} onToast={onToast} />
             )}
             {waitingCards.length > 0 && (
-              <section className="bg-white border-2 border-amber-400 rounded-2xl overflow-hidden">
+              <section className="bg-amber-50 rounded-2xl overflow-hidden">
                 <button type="button" onClick={() => setShowUnregistered((v) => !v)} aria-expanded={showUnregistered}
                   className="w-full flex items-center gap-2 px-4 h-14 text-left">
                   <span className="text-base sm:text-lg font-bold text-slate-900">미등록 작업</span>
@@ -1008,9 +1009,8 @@ export function FacilityView({
                   const open = openId === card.id;
                   return (
                     <section key={card.id}
-                      className={`bg-white border-2 rounded-2xl overflow-hidden ${
-                        card.kind === '일일' ? 'border-red-500'
-                        : 'border-slate-200'}`}>
+                      className={`rounded-2xl overflow-hidden shadow-sm ${
+                        card.kind === '일일' ? 'bg-yellow-50' : 'bg-white'}`}>
                       <div className="flex items-center gap-2 px-3 py-3">
                         <button type="button" disabled={!canEdit} aria-label="완료 체크"
                           onClick={() => void patchCard(card, { done: !card.done })}
@@ -1158,14 +1158,14 @@ export function FacilityView({
               )}
             </div>
             {moveModeCard && (
-              <p className="text-sm font-bold text-slate-800 bg-slate-100 border border-slate-300 rounded-lg px-3 py-2">
+              <p className="text-sm font-bold text-slate-800 bg-slate-100 rounded-lg px-3 py-2">
                 '{moveModeCard.title}' 옮길 날짜를 눌러주세요.
                 <button type="button" onClick={() => setMoveModeCard(null)} className="ml-2 underline">취소</button>
               </p>
             )}
             <div className="flex flex-wrap gap-1.5">
               {['차주임','진과장','장과장','장주임'].map((n) => (
-                <span key={n} className="px-2.5 py-0.5 rounded-full text-xs sm:text-sm font-bold bg-slate-100 text-slate-600">{n}</span>
+                <span key={n} className={`px-2.5 py-0.5 rounded-full text-xs sm:text-sm font-bold ${dutyColorClass(n)}`}>{n}</span>
               ))}
             </div>
             <div className={`grid ${showWeekend ? 'grid-cols-7' : 'grid-cols-5'} gap-1 text-center text-sm font-bold text-slate-400`}>
@@ -1199,15 +1199,15 @@ export function FacilityView({
                       }
                       setSelected(key); setOpenId(null); setTab('cards');
                     }}
-                    className={`relative rounded-lg border px-1.5 py-1.5 text-left min-h-[92px] sm:min-h-[148px] cursor-pointer transition-colors overflow-hidden ${
-                      dragOverDate === key ? 'border-slate-900 bg-slate-100 ring-2 ring-slate-400'
-                      : key === selected ? 'border-slate-900 bg-slate-50' : 'border-slate-100 hover:bg-slate-50'}`}>
+                    className={`relative rounded-lg px-1.5 py-1.5 text-left min-h-[92px] sm:min-h-[148px] cursor-pointer transition-colors overflow-hidden ${
+                      dragOverDate === key ? 'bg-slate-100 ring-2 ring-slate-400'
+                      : key === selected ? 'bg-slate-50 ring-1 ring-slate-300' : 'bg-white hover:bg-slate-50'}`}>
                     <span className="flex items-center h-6 pr-6">
                       <span className={`text-sm sm:text-base font-bold tabular-nums ${key === todayKey() ? 'bg-slate-900 text-white rounded-full px-1.5' : 'text-slate-800'}`}>
                         {Number(key.slice(8))}
                       </span>
                     </span>
-                    <span className="block w-full text-left text-xs sm:text-sm font-bold px-1 py-0.5 truncate text-slate-500">
+                    <span className={`block w-full text-left text-xs sm:text-sm font-bold px-1 py-0.5 truncate rounded ${dutyColorClass(gunchimDutyFor(key))}`}>
                       {gunchimDutyFor(key)}
                     </span>
                     {canEdit && (
@@ -1220,7 +1220,7 @@ export function FacilityView({
                     {hol && <span className="block text-[11px] sm:text-xs font-bold text-slate-500 truncate mt-0.5">{hol}</span>}
                     {(leaves[key] ?? []).map((l) => (
                       <span key={`${l.who}-${l.note}`}
-                        className="block text-[11px] sm:text-xs font-bold text-slate-600 bg-slate-100 rounded px-0.5 truncate mt-0.5">
+                        className="block text-[11px] sm:text-xs font-bold text-rose-800 bg-rose-100 rounded px-0.5 truncate mt-0.5">
                         {l.who} {l.note || '휴가'}
                       </span>
                     ))}
@@ -1237,7 +1237,7 @@ export function FacilityView({
                       {monday && (
                         <button type="button"
                           onClick={(e) => { e.stopPropagation(); setModalWaterDate(key); }}
-                          className="block w-full text-left text-[13px] leading-snug rounded px-1.5 py-0.5 mt-0.5 truncate bg-white text-slate-700 font-bold border border-slate-200">
+                          className="block w-full text-left text-[13px] leading-snug rounded px-1.5 py-0.5 mt-0.5 truncate bg-sky-50 text-sky-800 font-bold">
                           💧 물 입고
                         </button>
                       )}
@@ -1267,7 +1267,7 @@ export function FacilityView({
                             window.addEventListener('pointerup', up);
                           }}
                           onClick={(e) => { e.stopPropagation(); if (Date.now() - suppressChipClickRef.current < 400) return; setSelected(key); setModalCard(c); }}
-                          className={`block w-full text-left text-[13px] leading-snug rounded px-1.5 py-0.5 mt-0.5 truncate touch-none select-none cursor-grab active:cursor-grabbing bg-white border ${CALENDAR_BORDER[c.kind ?? '기타']} ${c.kind === '일일' ? 'text-slate-900 font-bold' : 'text-slate-600'}`}>
+                          className={`block w-full text-left text-[13px] leading-snug rounded px-1.5 py-0.5 mt-0.5 truncate touch-none select-none cursor-grab active:cursor-grabbing ${CALENDAR_STYLE[c.kind ?? '기타']} ${c.kind === '일일' ? 'font-bold' : ''}`}>
                           {isCompanyWaiting(c) && <span className="px-1 rounded bg-slate-200 text-slate-700 font-bold" aria-label="미등록">미등록</span> }
                           {c.title}
                         </button>
@@ -1357,7 +1357,7 @@ export function FacilityView({
               <div className="p-4 space-y-2">
                 {isMondayKey(dayListDate) && (
                   <button type="button" onClick={() => { setModalWaterDate(dayListDate); setDayListDate(null); }}
-                    className="w-full text-left border-2 border-slate-200 bg-white rounded-2xl px-4 py-3">
+                    className="w-full text-left bg-sky-50 rounded-2xl px-4 py-3">
                     <span className="text-base sm:text-lg font-bold text-slate-900">💧 물 입고</span>
                     <span className="block text-xs sm:text-sm text-slate-500 mt-0.5">매주 월요일 · 수량 체크</span>
                   </button>
@@ -1366,7 +1366,7 @@ export function FacilityView({
                   <div key={c.id} className="flex gap-2">
                   <button type="button"
                     onClick={() => { setSelected(dayListDate); setModalCard(c); setDayListDate(null); }}
-                    className={`flex-1 min-w-0 text-left border-2 rounded-2xl px-4 py-3 bg-white ${CALENDAR_BORDER[c.kind ?? '기타']}`}>
+                    className={`flex-1 min-w-0 text-left rounded-2xl px-4 py-3 ${CALENDAR_STYLE[c.kind ?? '기타']}`}>
                     <span className="text-lg sm:text-xl font-bold text-slate-900">
                       {CATEGORY_ICONS[c.category ?? '기타']} {c.title}
                     </span>
@@ -1754,7 +1754,7 @@ function TemplateManager({
         실제 생성된 카드 날짜 패턴으로 추정해 확실한 것만 켜 두었으니, 다르면 여기서 고쳐 주세요.
       </p>
       {templates.map((t) => (
-        <div key={t.id} className={`border rounded-xl px-3 py-2 ${t.kind === '일일' ? 'border-red-400' : 'border-slate-200'}`}>
+        <div key={t.id} className={`rounded-xl px-3 py-2 ${t.kind === '일일' ? 'bg-yellow-50' : 'bg-slate-50'}`}>
           <div className="flex items-center gap-2">
             <button type="button" disabled={!canEdit} aria-label="템플릿 켜기/끄기"
               onClick={() => void patch(t, { enabled: !t.enabled })}
@@ -1966,7 +1966,7 @@ function WaterCard({ workspaceId, nickname, canEdit, selected, onToast, defaultO
     );
   };
   return (
-    <section className="bg-white border-2 border-sky-300 rounded-2xl overflow-hidden">
+    <section className="bg-sky-50 rounded-2xl overflow-hidden">
       <button type="button" className="w-full text-left px-3 py-3" onClick={() => setOpen(!open)}>
         <p className="text-base sm:text-lg font-bold text-slate-900">💧 물 입고</p>
         <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
