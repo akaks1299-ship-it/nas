@@ -626,8 +626,12 @@ export function FacilityView({
               <button type="button" aria-label="다음 달"
                 onClick={() => setCalCursor((p) => { const d = new Date(p.year, p.month + 1, 1); return { year: d.getFullYear(), month: d.getMonth() }; })}
                 className="p-1.5 text-slate-500 hover:text-slate-900 rounded-md"><ChevronRight className="w-6 h-6" /></button>
+              <button type="button" onClick={() => { const t = new Date(); setCalCursor({ year: t.getFullYear(), month: t.getMonth() }); setSelected(todayKey()); }}
+                className="ml-auto h-10 px-3.5 rounded-lg text-sm font-bold bg-blue-50 text-blue-700 hover:bg-blue-100">
+                오늘로
+              </button>
               <button type="button" onClick={() => setShowWeekend((v) => !v)}
-                className={`ml-auto h-10 px-3.5 rounded-lg text-sm font-bold border transition-colors ${
+                className={`h-10 px-3.5 rounded-lg text-sm font-bold border transition-colors ${
                   showWeekend ? 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
                   : 'bg-blue-600 border-blue-600 text-white'}`}>
                 토·일 {showWeekend ? '숨기기' : '보이기'}
@@ -1242,6 +1246,21 @@ function WaterCard({ workspaceId, nickname, canEdit, selected, onToast, defaultO
       setRows(next.sort((a, b) => b.date.localeCompare(a.date)));
     }, () => undefined), [workspaceId]);
   const totals = waterTotals(rows, selected);
+  const settlementId = `water-settle-${totals.start}`;
+  const settled = rows.some((r) => r.id === settlementId);
+  const settle = async () => {
+    if (!canEdit || settled || totals.qty <= 0) return;
+    if (!window.confirm(`${totals.label} 총 ${totals.qty}개 · ${totals.amount.toLocaleString()}원을 정산할까요?`)) return;
+    try {
+      await setDoc(doc(db, 'workspaces', workspaceId, 'facilityWater', settlementId), {
+        date: todayKey(), qty: -totals.qty,
+        note: `물값 정산 (${totals.label} 총 ${totals.qty}개 · ${totals.amount.toLocaleString()}원)`,
+        notionId: '', createdBy: nickname || '팀원', updatedBy: nickname || '팀원',
+        createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+      });
+      onToast('물값 정산을 기록했습니다. 다음 구간부터 새로 계산합니다.');
+    } catch { onToast('정산을 저장하지 못했습니다.', 'error'); }
+  };
   const monday = mondayOf(selected);
   const mondayRow = rows.find((r) => r.date === monday && !isWaterSettlement(r));
   const setQty = async (row: WaterRow | undefined, date: string, qty: number) => {
@@ -1306,9 +1325,17 @@ function WaterCard({ workspaceId, nickname, canEdit, selected, onToast, defaultO
               </Fragment>
             ))}
           </div>
-          <p className="text-sm sm:text-base font-bold text-slate-900">
-            {totals.label}: 총 {totals.qty}개 · {totals.amount.toLocaleString()}원
-          </p>
+          <div className="flex items-center gap-2 flex-wrap">
+            <p className="text-sm sm:text-base font-bold text-slate-900">
+              {totals.label}: 총 {totals.qty}개 · {totals.amount.toLocaleString()}원{settled ? ' · 정산 완료' : ''}
+            </p>
+            {canEdit && (
+              <button type="button" disabled={settled || totals.qty <= 0} onClick={() => void settle()}
+                className="ml-auto h-10 px-4 rounded-xl bg-sky-600 text-white text-sm font-bold hover:bg-sky-700 disabled:opacity-40">
+                {settled ? '정산 완료' : '정산'}
+              </button>
+            )}
+          </div>
         </div>
       )}
     </section>
