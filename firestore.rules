@@ -1033,16 +1033,16 @@ service cloud.firestore {
 
       // 개인 카드 (facilityPrivateCards/{cardId}) — 만든 사람 본인만 읽기/쓰기 (관리자도 남의 개인 카드는 못 봄)
       match /facilityPrivateCards/{cardId} {
+        // 본인 소유(ownerUid)만으로 허용한다. 멤버/편집자 검사를 함께 걸면
+        // 관리자처럼 멤버 문서가 없는 계정은 자기가 만든 카드도 못 읽는다 (v82 수정).
         allow get, list: if workspaceId != 'bam_personal_chadobeom' && isSignedIn() && isValidId(workspaceId) &&
-          isWorkspaceMember(workspaceId) && existing().ownerUid == request.auth.uid;
+          existing().ownerUid == request.auth.uid;
         allow create: if workspaceId != 'bam_personal_chadobeom' && isVerified() && isValidId(workspaceId) &&
-          isWorkspaceEditor(workspaceId) &&
           isValidFacilityCard(incoming()) &&
           incoming().ownerUid == request.auth.uid &&
           incoming().createdAt == request.time &&
           incoming().updatedAt == request.time;
         allow update: if workspaceId != 'bam_personal_chadobeom' && isVerified() && isValidId(workspaceId) &&
-          isWorkspaceEditor(workspaceId) &&
           existing().ownerUid == request.auth.uid &&
           incoming().ownerUid == existing().ownerUid &&
           isValidFacilityCard(incoming()) &&
@@ -1050,7 +1050,7 @@ service cloud.firestore {
           incoming().createdBy == existing().createdBy &&
           incoming().updatedAt == request.time;
         allow delete: if workspaceId != 'bam_personal_chadobeom' && isVerified() && isValidId(workspaceId) &&
-          isWorkspaceEditor(workspaceId) && existing().ownerUid == request.auth.uid;
+          existing().ownerUid == request.auth.uid;
       }
 
       match /facilityWater/{rowId} {

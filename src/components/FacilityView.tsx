@@ -114,6 +114,19 @@ import { NodeThumbnail } from './NodeThumbnail';
  * - 노션 12월 카드·템플릿 시드는 없는 문서만 한 번 넣는다(결정적 ID로 중복 방지).
  */
 
+function ToggleSwitch({ label, checked, onChange }: { label: string; checked: boolean; onChange: (v: boolean) => void }) {
+  return (
+    <button type="button" role="switch" aria-checked={checked} aria-label={label}
+      onClick={() => onChange(!checked)}
+      className="flex items-center gap-2 h-10 px-2 rounded-lg text-sm font-bold text-slate-700 hover:bg-slate-50">
+      <span className={`relative shrink-0 w-11 h-6 rounded-full transition-colors ${checked ? 'bg-blue-600' : 'bg-slate-300'}`}>
+        <span className={`absolute top-0.5 w-5 h-5 rounded-full bg-white shadow transition-all ${checked ? 'left-[22px]' : 'left-0.5'}`} />
+      </span>
+      {label}
+    </button>
+  );
+}
+
 interface FacilityViewProps {
   workspaceId: string;
   user: User;
@@ -254,6 +267,7 @@ export function FacilityView({
   const [leaves, setLeaves] = useState<Record<string, DutyLeave[]>>({});
   const [monthCards, setMonthCards] = useState<FacilityCard[]>([]);
   const [showWeekend, setShowWeekend] = useState<boolean>(() => { const v = localStorage.getItem('facility-show-weekend-v69'); return v === null ? window.innerWidth >= 640 : v === '1'; });
+  const [privateOnly, setPrivateOnly] = useState(false);
   const [modalCard, setModalCard] = useState<FacilityCard | null>(null);
   const [modalWaterDate, setModalWaterDate] = useState<string | null>(null);
   const [dayListDate, setDayListDate] = useState<string | null>(null);
@@ -354,6 +368,7 @@ export function FacilityView({
     }, () => undefined), [workspaceId]);
 
   // 개인 카드: 본인 것만 구독 (규칙에서도 본인만 읽기 가능)
+  const privateErrorShownRef = useRef(false);
   useEffect(() => onSnapshot(
     query(collection(db, 'workspaces', workspaceId, 'facilityPrivateCards'),
       where('ownerUid', '==', user.uid), limit(1000)),
@@ -361,7 +376,12 @@ export function FacilityView({
       const next: FacilityCard[] = [];
       snap.forEach((d) => { const c = parseCard(d.id, d.data(), true); if (c) next.push(c); });
       setPrivateCards(next);
-    }, () => undefined), [workspaceId, user.uid]);
+    }, () => {
+      if (!privateErrorShownRef.current) {
+        privateErrorShownRef.current = true;
+        onToast('개인 카드를 불러오지 못했습니다. 새로고침해 보세요.', 'error');
+      }
+    }), [workspaceId, user.uid, onToast]);
 
   // 노션 템플릿 주기 반영: 아직 주기 없음+꺼짐인 노션 템플릿만 추정 주기로 켠다 (한 번만)
   const cycleMigratedRef = useRef(false);
@@ -787,7 +807,7 @@ export function FacilityView({
         ? cards.filter((c) => !c.done).length
         : monthCards.filter((c) => c.date === date && !c.done).length;
       const inferred = inferFacilityClassification(title, category, kind);
-      await addDoc(collection(db, 'workspaces', workspaceId, isPrivate ? 'facilityPrivateCards' : 'facilityCards'), {
+      const addedRef = await addDoc(collection(db, 'workspaces', workspaceId, isPrivate ? 'facilityPrivateCards' : 'facilityCards'), {
         date, title, folderId: '',
         text: text.slice(0, MAX_TEXT_LENGTH), done: false, order, source: 'manual',
         category: inferred.category, kind: inferred.kind, notionId: '', templateId: '',
@@ -797,6 +817,17 @@ export function FacilityView({
         createdBy: nickname || '팀원', updatedBy: nickname || '팀원',
         createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
       });
+      if (isPrivate) {
+        // 구독 반영을 기다리지 않고 본인 화면에 바로 표시 (스냅샷이 오면 같은 id로 교체됨)
+        const mine: FacilityCard = {
+          id: addedRef.id, date, title, folderId: '', text: text.slice(0, MAX_TEXT_LENGTH),
+          done: false, order, source: 'manual', category: inferred.category, kind: inferred.kind,
+          notionId: '', templateId: '', companyStatus: companyWaiting ? 'waiting' : '',
+          materialDone: false, paymentDone: false, companyUploadedDate: '',
+          isPrivate: true, ownerUid: user.uid,
+        };
+        setPrivateCards((prev) => prev.some((c) => c.id === mine.id) ? prev : [...prev, mine]);
+      }
       if (asTemplateCycle && !isPrivate) {
         const d = parseDateKey(date) ?? new Date();
         await addDoc(collection(db, 'workspaces', workspaceId, 'facilityTemplates'), {
@@ -1191,12 +1222,8 @@ export function FacilityView({
                 className="ml-auto h-10 px-3.5 rounded-lg text-sm font-bold bg-slate-100 text-slate-700 hover:bg-slate-200">
                 오늘로
               </button>
-              <button type="button" onClick={() => setShowWeekend((v) => !v)}
-                className={`h-10 px-3.5 rounded-lg text-sm font-bold border transition-colors ${
-                  showWeekend ? 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
-                  : 'bg-slate-900 border-slate-900 text-white'}`}>
-                토·일 {showWeekend ? '숨기기' : '보이기'}
-              </button>
+              <ToggleSwitch label="🔒 개인카드만" checked={privateOnly} onChange={setPrivateOnly} />
+              <ToggleSwitch label="토·일 표시" checked={showWeekend} onChange={setShowWeekend} />
               {canEdit && (
                 <button type="button" onClick={() => { setCalAddDate(selected); setCalAddTitle(''); setCalAddText(''); }}
                   className="flex items-center gap-1 h-10 px-3.5 rounded-lg bg-slate-900 text-white text-sm font-bold hover:bg-slate-700">
@@ -1231,7 +1258,7 @@ export function FacilityView({
               }}>
               {visibleCalendarCells(calendarCells(calCursor.year, calCursor.month), showWeekend).map((key, i) => {
                 if (key === null) return <div key={`empty-${i}`} />;
-                const dayCards = sortCards([...monthCards, ...privateCards].filter((c) => c.date === key));
+                const dayCards = sortCards((privateOnly ? privateCards : [...monthCards, ...privateCards]).filter((c) => c.date === key));
                 const hol = holidayFor(key);
                 const dow = (parseDateKey(key) ?? new Date()).getDay();
                 const monday = dow === 1;
