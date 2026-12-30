@@ -456,6 +456,29 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    // 시설관리 카드 (facilityCards/{cardId}) — 카드 하나 = 폴더 하나
+    function isValidFacilityCard(data) {
+      return data.keys().hasAll([
+          'date', 'title', 'folderId', 'text', 'done', 'order', 'source',
+          'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'date', 'title', 'folderId', 'text', 'done', 'order', 'source',
+          'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.date is string && data.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+        data.folderId is string && data.folderId.size() <= 200 &&
+        data.text is string && data.text.size() <= 20000 &&
+        data.done is bool &&
+        (data.order is int || data.order is float) &&
+        data.source in ['manual', 'workPhoto', 'plan'] &&
+        data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 50 &&
+        data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 50 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     // =========================================================================
     // 1. Admins Collection
     // =========================================================================
@@ -900,6 +923,27 @@ service cloud.firestore {
           (isWorkspaceEditor(workspaceId) || isAppAdmin());
         allow update: if workspaceId != 'bam_personal_chadobeom' && isVerified() && isValidId(workspaceId) &&
           isValidFacilityDay(incoming(), dateId) &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().updatedAt == request.time &&
+          (isWorkspaceEditor(workspaceId) || isAppAdmin());
+        allow delete: if workspaceId != 'bam_personal_chadobeom' && isVerified() && isValidId(workspaceId) &&
+          (isWorkspaceEditor(workspaceId) || isAppAdmin());
+      }
+
+
+      match /facilityCards/{cardId} {
+        allow get: if workspaceId != 'bam_personal_chadobeom' && isSignedIn() && isValidId(workspaceId) &&
+          (isWorkspaceMember(workspaceId) || isAppAdmin());
+        allow list: if workspaceId != 'bam_personal_chadobeom' && isSignedIn() && isValidId(workspaceId) &&
+          (isWorkspaceMember(workspaceId) || isAppAdmin());
+        allow create: if workspaceId != 'bam_personal_chadobeom' && isVerified() && isValidId(workspaceId) &&
+          isValidFacilityCard(incoming()) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          (isWorkspaceEditor(workspaceId) || isAppAdmin());
+        allow update: if workspaceId != 'bam_personal_chadobeom' && isVerified() && isValidId(workspaceId) &&
+          isValidFacilityCard(incoming()) &&
           incoming().createdAt == existing().createdAt &&
           incoming().createdBy == existing().createdBy &&
           incoming().updatedAt == request.time &&

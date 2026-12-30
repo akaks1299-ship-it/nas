@@ -58,3 +58,23 @@ test('달력 셀: 2026년 12월', () => {
   assert.ok(cells.includes('2026-12-31'));
   assert.ok(!cells.includes('2027-01-01'));
 });
+
+import { cardTitleFromFolder, isWorkFolderForDate, sortCards } from '../src/lib/facility.ts';
+
+test('카드 정렬: 완료는 아래로, 그 안에서는 order 순', () => {
+  const cards = [
+    { title: 'b', done: true, order: 0 },
+    { title: 'a', done: false, order: 2 },
+    { title: 'c', done: false, order: 1 },
+    { title: 'd', done: true, order: 1 },
+  ];
+  assert.deepEqual(sortCards(cards).map((c) => c.title), ['c', 'a', 'b', 'd']);
+});
+
+test('작업 폴더 날짜 판정·제목', () => {
+  assert.equal(isWorkFolderForDate('30일 전기점검', '2026-12-30'), true);
+  assert.equal(isWorkFolderForDate('30일_점검', '2026-12-30'), true);
+  assert.equal(isWorkFolderForDate('29일 전기점검', '2026-12-30'), false);
+  assert.equal(isWorkFolderForDate('전기점검', '2026-12-30'), false);
+  assert.equal(cardTitleFromFolder('30일 전기점검', '2026-12-30'), '전기점검');
+});

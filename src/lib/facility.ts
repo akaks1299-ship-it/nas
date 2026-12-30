@@ -143,3 +143,58 @@ export function calendarCells(year: number, monthIndex: number): (string | null)
   while (cells.length % 7 !== 0) cells.push(null);
   return cells;
 }
+
+/**
+ * 시설관리 카드 (v51)
+ * ------------------------------------------------------------------
+ * 카드 하나 = NAS 폴더 하나. 데이터 구조:
+ *   workspaces/{id}/facilityCards/{cardId}
+ *   { date:'yyyy-mm-dd', title, folderId, text, done, order,
+ *     source:'manual'|'workPhoto'|'plan', createdBy, updatedBy,
+ *     createdAt, updatedAt }
+ *
+ * - folderId 가 비어 있으면 그 날짜를 열 때
+ *   「일일작업/{연}년 {월}월/{일}일 {title}」 폴더를 만들어 연결한다.
+ *   (주간 계획서를 보고 Muse가 카드 문서만 추가해도 폴더가 생긴다)
+ * - 오늘 작업사진 폴더(일일작업/월/{일}일 …)는 카드 문서가 없어도
+ *   카드로 자동 표시되고, 완료/순서/글을 건드리면 그때 문서가 생긴다.
+ * - 정렬: 미완료 먼저(order 오름차순), 완료는 아래로.
+ */
+export type FacilityCardSource = 'manual' | 'workPhoto' | 'plan';
+
+export interface FacilityCard {
+  id: string;
+  date: string;
+  title: string;
+  folderId: string;
+  text: string;
+  done: boolean;
+  order: number;
+  source: FacilityCardSource;
+  /** 폴더에서 자동 표시된 카드(아직 문서 없음) */
+  auto?: boolean;
+}
+
+export function sortCards<T extends Pick<FacilityCard, 'done' | 'order' | 'title'>>(cards: T[]): T[] {
+  return [...cards].sort((a, b) => {
+    if (a.done !== b.done) return a.done ? 1 : -1; // 완료는 아래로
+    if (a.order !== b.order) return a.order - b.order;
+    return a.title.localeCompare(b.title, 'ko');
+  });
+}
+
+/** 폴더 이름이 해당 날짜의 작업 폴더인지: "30일 전기점검" / "30일_점검" 등 */
+export function isWorkFolderForDate(name: string, dateKey: string): boolean {
+  const date = parseDateKey(dateKey);
+  if (!date) return false;
+  const m = /^(\d{1,2})일(?=$|[^0-9])/.exec(name.trim());
+  return !!m && Number(m[1]) === date.getDate();
+}
+
+/** 카드 제목에서 날짜 접두사를 뗀 표시 이름 */
+export function cardTitleFromFolder(name: string, dateKey: string): string {
+  const date = parseDateKey(dateKey);
+  if (!date) return name;
+  const stripped = name.trim().replace(new RegExp(`^${date.getDate()}일[\\s_\\-]*`), '').trim();
+  return stripped || name;
+}

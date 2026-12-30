@@ -1509,6 +1509,7 @@ function NasWorkspaceApp() {
                   githubConfig={githubConfig}
                   nodes={nodes}
                   onToast={showToast}
+                  onOpenFolder={(folderId) => { setCurrentFolderId(folderId); setSelectedNodeId(null); setActiveNav('drive'); }}
                 />
               )}
 
