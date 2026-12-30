@@ -775,19 +775,42 @@ export function FacilityView({
       .sort((a, b) => a.name.localeCompare(b.name, 'ko'));
 
 
+  // 옛 카드에 긴 제목·내용 등 규칙에 안 맞는 값이 있으면 휴지통 이동(수정)까지 막힌다.
+  // 삭제·복구 때는 값을 규칙 범위로 정리해서 저장한다 (v85).
+  const sanitizedCardDoc = (card: FacilityCard, existing: Record<string, unknown> | null, trashedAt: string, trashedBy: string) => {
+    const str = (v: unknown, fallback: string, max: number) =>
+      (typeof v === 'string' && v ? v : fallback).slice(0, max);
+    const date = /^\d{4}-\d{2}-\d{2}$/.test(card.date) ? card.date : todayKey();
+    return {
+      date,
+      title: str(card.title, '제목 없음', 200),
+      folderId: str(card.folderId, '', 200),
+      text: (card.text ?? '').slice(0, MAX_TEXT_LENGTH),
+      done: card.done === true,
+      order: typeof card.order === 'number' && Number.isFinite(card.order) ? card.order : 0,
+      source: ['manual', 'workPhoto', 'plan', 'notion', 'template'].includes(card.source) ? card.source : 'manual',
+      category: normalizeCategory(card.category),
+      kind: normalizeKind(card.kind),
+      notionId: str(card.notionId, '', 100),
+      templateId: str(card.templateId, '', 200),
+      companyStatus: card.companyStatus === 'waiting' || card.companyStatus === 'uploaded' ? card.companyStatus : '',
+      materialDone: card.materialDone === true,
+      paymentDone: card.paymentDone === true,
+      companyUploadedDate: str(card.companyUploadedDate, '', 10),
+      ...(card.isPrivate ? { ownerUid: str(existing?.ownerUid, user.uid, 128) } : {}),
+      trashedAt, trashedBy: trashedBy.slice(0, 50),
+      createdBy: str(existing?.createdBy, nickname || '팀원', 50),
+      updatedBy: (nickname || '팀원').slice(0, 50),
+      createdAt: existing?.createdAt ?? serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+  };
+
   /** 자동 카드를 문서로 materialize 하고 실제 카드 반환 */
   const materialize = async (card: FacilityCard): Promise<FacilityCard> => {
     if (!card.auto) return card;
-    const ref = await addDoc(collection(db, 'workspaces', workspaceId, 'facilityCards'), {
-      date: card.date, title: card.title, folderId: card.folderId, text: card.text,
-      done: card.done, order: card.order, source: 'workPhoto',
-      category: card.category ?? '기타', kind: card.kind ?? '추가', notionId: '', templateId: '',
-      companyStatus: card.companyStatus ?? '', materialDone: card.materialDone ?? false,
-      paymentDone: card.paymentDone ?? false, companyUploadedDate: card.companyUploadedDate ?? '',
-      trashedAt: card.trashedAt ?? '', trashedBy: card.trashedBy ?? '',
-      createdBy: nickname || '팀원', updatedBy: nickname || '팀원',
-      createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
-    });
+    const ref = await addDoc(collection(db, 'workspaces', workspaceId, 'facilityCards'),
+      sanitizedCardDoc(card, null, card.trashedAt ?? '', card.trashedBy ?? ''));
     return { ...card, id: ref.id, auto: false };
   };
 
@@ -797,7 +820,7 @@ export function FacilityView({
       const real = await materialize({ ...card, ...patch });
       if (!card.auto) {
         await updateDoc(doc(db, 'workspaces', workspaceId, real.isPrivate ? 'facilityPrivateCards' : 'facilityCards', real.id), {
-          ...patch, updatedBy: nickname || '팀원', updatedAt: serverTimestamp(),
+          ...patch, updatedBy: (nickname || '팀원').slice(0, 50), updatedAt: serverTimestamp(),
         });
       }
       if (openId === card.id) setOpenId(real.id);
@@ -811,32 +834,34 @@ export function FacilityView({
     if (!canEdit) return;
     try {
       const trashedAt = new Date().toISOString();
-      const real = await materialize({ ...card, trashedAt, trashedBy: nickname || '팀원' });
+      const trashedBy = nickname || '팀원';
+      const real = await materialize({ ...card, trashedAt, trashedBy });
       if (!card.auto) {
-        await updateDoc(doc(db, 'workspaces', workspaceId, card.isPrivate ? 'facilityPrivateCards' : 'facilityCards', card.id), {
-          trashedAt, trashedBy: nickname || '팀원',
-          updatedBy: nickname || '팀원', updatedAt: serverTimestamp(),
-        });
+        const ref = doc(db, 'workspaces', workspaceId, card.isPrivate ? 'facilityPrivateCards' : 'facilityCards', card.id);
+        const snap = await getDoc(ref);
+        if (!snap.exists()) throw new Error('card-not-found');
+        await setDoc(ref, sanitizedCardDoc(card, snap.data() as Record<string, unknown>, trashedAt, trashedBy));
       }
       if (card.isPrivate) {
-        setPrivateCards((prev) => prev.map((c) => c.id === real.id ? { ...c, trashedAt, trashedBy: nickname || '팀원' } : c));
+        setPrivateCards((prev) => prev.map((c) => c.id === real.id ? { ...c, trashedAt, trashedBy } : c));
       }
       if (openId === card.id) setOpenId(null);
       if (modalCard?.id === card.id) setModalCard(null);
       setSearchResults((prev) => prev?.filter((c) => c.id !== card.id) ?? prev);
       onToast(`'${card.title}' 카드를 휴지통으로 보냈습니다. 오늘 업무 맨 아래 휴지통에서 복구할 수 있습니다.`);
-    } catch {
-      onToast('카드를 휴지통으로 보내지 못했습니다.', 'error');
+    } catch (err) {
+      console.error('deleteCard failed', err);
+      onToast('카드를 휴지통으로 보내지 못했습니다. 새로고침 후 다시 해보세요.', 'error');
     }
   };
 
   const restoreCard = async (card: FacilityCard) => {
     if (!canEdit) return;
     try {
-      await updateDoc(doc(db, 'workspaces', workspaceId, card.isPrivate ? 'facilityPrivateCards' : 'facilityCards', card.id), {
-        trashedAt: '', trashedBy: '',
-        updatedBy: nickname || '팀원', updatedAt: serverTimestamp(),
-      });
+      const ref = doc(db, 'workspaces', workspaceId, card.isPrivate ? 'facilityPrivateCards' : 'facilityCards', card.id);
+      const snap = await getDoc(ref);
+      if (!snap.exists()) throw new Error('card-not-found');
+      await setDoc(ref, sanitizedCardDoc(card, snap.data() as Record<string, unknown>, '', ''));
       if (card.isPrivate) {
         setPrivateCards((prev) => prev.map((c) => c.id === card.id ? { ...c, trashedAt: '', trashedBy: '' } : c));
       }
@@ -1518,7 +1543,7 @@ export function FacilityView({
                       {monday && (
                         <button type="button"
                           onClick={(e) => { e.stopPropagation(); setModalWaterDate(key); }}
-                          className="block w-full text-left text-[13px] sm:text-[15px] leading-snug rounded px-2 py-1 mt-1.5 break-words bg-white border-l-4 border-sky-500 text-slate-900 font-extrabold">
+                          className="block w-full text-left text-[13px] sm:text-[15px] leading-snug rounded px-2 py-1 mt-1.5 truncate whitespace-nowrap bg-white border-l-4 border-sky-500 text-slate-900 font-extrabold">
                           💧 물 입고
                         </button>
                       )}
@@ -1554,7 +1579,7 @@ export function FacilityView({
                           onPointerCancel={clearLongPress}
                           onPointerLeave={clearLongPress}
                           onClick={(e) => { e.stopPropagation(); if (Date.now() - suppressChipClickRef.current < 400) return; setSelected(key); setModalCard(c); }}
-                          className={`block w-full text-left text-[13px] sm:text-[15px] leading-snug font-bold rounded px-2 py-1 mt-1.5 break-words select-none [-webkit-touch-callout:none] cursor-grab active:cursor-grabbing ${CALENDAR_STYLE[c.kind ?? '기타']}`}>
+                          className={`block w-full text-left text-[13px] sm:text-[15px] leading-snug font-bold rounded px-2 py-1 mt-1.5 truncate whitespace-nowrap select-none [-webkit-touch-callout:none] cursor-grab active:cursor-grabbing ${CALENDAR_STYLE[c.kind ?? '기타']}`}>
                           {isCompanyWaiting(c) && <span className="px-1 rounded bg-red-500 text-white font-bold" aria-label="미등록">미등록</span> }
                           {c.isPrivate && <span aria-label="개인 카드">🔒 </span>}
                           {c.title}
