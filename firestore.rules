@@ -494,6 +494,17 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    // 휴지통 이동/복구 전용 수정 (v86): trashedAt/trashedBy만 바꾸는 수정은
+    // 옛 문서의 다른 필드가 현재 검증 범위를 벗어나도 막히지 않게 따로 허용한다.
+    function isTrashOnlyUpdate() {
+      return incoming().diff(existing()).affectedKeys()
+          .hasOnly(['trashedAt', 'trashedBy', 'updatedBy', 'updatedAt', 'enabled']) &&
+        (!('trashedAt' in incoming()) || (incoming().trashedAt is string && incoming().trashedAt.size() <= 40)) &&
+        (!('trashedBy' in incoming()) || (incoming().trashedBy is string && incoming().trashedBy.size() <= 50)) &&
+        incoming().updatedBy is string && incoming().updatedBy.size() >= 1 && incoming().updatedBy.size() <= 50 &&
+        incoming().updatedAt == request.time;
+    }
+
     // 시설관리 물 입고 (facilityWater/{rowId}) — 매주 월요일 수량, 개당 6600원
     function isValidFacilityWater(data) {
       return data.keys().hasAll(['date','qty','note','createdBy','updatedBy','createdAt','updatedAt']) &&
@@ -1029,11 +1040,12 @@ service cloud.firestore {
           incoming().updatedAt == request.time &&
           (isWorkspaceEditor(workspaceId) || isAppAdmin());
         allow update: if workspaceId != 'bam_personal_chadobeom' && isVerified() && isValidId(workspaceId) &&
-          isValidFacilityCard(incoming()) &&
-          incoming().createdAt == existing().createdAt &&
-          incoming().createdBy == existing().createdBy &&
-          incoming().updatedAt == request.time &&
-          (isWorkspaceEditor(workspaceId) || isAppAdmin());
+          (isWorkspaceEditor(workspaceId) || isAppAdmin()) &&
+          ((isValidFacilityCard(incoming()) &&
+            incoming().createdAt == existing().createdAt &&
+            incoming().createdBy == existing().createdBy &&
+            incoming().updatedAt == request.time) ||
+           isTrashOnlyUpdate());
         allow delete: if workspaceId != 'bam_personal_chadobeom' && isVerified() && isValidId(workspaceId) &&
           (isWorkspaceEditor(workspaceId) || isAppAdmin());
       }
@@ -1052,10 +1064,11 @@ service cloud.firestore {
         allow update: if workspaceId != 'bam_personal_chadobeom' && isVerified() && isValidId(workspaceId) &&
           existing().ownerUid == request.auth.uid &&
           incoming().ownerUid == existing().ownerUid &&
-          isValidFacilityCard(incoming()) &&
-          incoming().createdAt == existing().createdAt &&
-          incoming().createdBy == existing().createdBy &&
-          incoming().updatedAt == request.time;
+          ((isValidFacilityCard(incoming()) &&
+            incoming().createdAt == existing().createdAt &&
+            incoming().createdBy == existing().createdBy &&
+            incoming().updatedAt == request.time) ||
+           isTrashOnlyUpdate());
         allow delete: if workspaceId != 'bam_personal_chadobeom' && isVerified() && isValidId(workspaceId) &&
           existing().ownerUid == request.auth.uid;
       }
@@ -1087,11 +1100,12 @@ service cloud.firestore {
           incoming().updatedAt == request.time &&
           (isWorkspaceEditor(workspaceId) || isAppAdmin());
         allow update: if workspaceId != 'bam_personal_chadobeom' && isVerified() && isValidId(workspaceId) &&
-          isValidFacilityTemplate(incoming()) &&
-          incoming().createdAt == existing().createdAt &&
-          incoming().createdBy == existing().createdBy &&
-          incoming().updatedAt == request.time &&
-          (isWorkspaceEditor(workspaceId) || isAppAdmin());
+          (isWorkspaceEditor(workspaceId) || isAppAdmin()) &&
+          ((isValidFacilityTemplate(incoming()) &&
+            incoming().createdAt == existing().createdAt &&
+            incoming().createdBy == existing().createdBy &&
+            incoming().updatedAt == request.time) ||
+           isTrashOnlyUpdate());
         allow delete: if workspaceId != 'bam_personal_chadobeom' && isVerified() && isValidId(workspaceId) &&
           (isWorkspaceEditor(workspaceId) || isAppAdmin());
       }
@@ -1108,11 +1122,12 @@ service cloud.firestore {
           incoming().updatedAt == request.time &&
           (isWorkspaceEditor(workspaceId) || isAppAdmin());
         allow update: if workspaceId != 'bam_personal_chadobeom' && isVerified() && isValidId(workspaceId) &&
-          isValidFacilityExpense(incoming()) &&
-          incoming().createdAt == existing().createdAt &&
-          incoming().createdBy == existing().createdBy &&
-          incoming().updatedAt == request.time &&
-          (isWorkspaceEditor(workspaceId) || isAppAdmin());
+          (isWorkspaceEditor(workspaceId) || isAppAdmin()) &&
+          ((isValidFacilityExpense(incoming()) &&
+            incoming().createdAt == existing().createdAt &&
+            incoming().createdBy == existing().createdBy &&
+            incoming().updatedAt == request.time) ||
+           isTrashOnlyUpdate());
         allow delete: if workspaceId != 'bam_personal_chadobeom' && isVerified() && isValidId(workspaceId) &&
           (isWorkspaceEditor(workspaceId) || isAppAdmin());
       }

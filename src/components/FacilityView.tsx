@@ -837,10 +837,12 @@ export function FacilityView({
       const trashedBy = nickname || '팀원';
       const real = await materialize({ ...card, trashedAt, trashedBy });
       if (!card.auto) {
-        const ref = doc(db, 'workspaces', workspaceId, card.isPrivate ? 'facilityPrivateCards' : 'facilityCards', card.id);
-        const snap = await getDoc(ref);
-        if (!snap.exists()) throw new Error('card-not-found');
-        await setDoc(ref, sanitizedCardDoc(card, snap.data() as Record<string, unknown>, trashedAt, trashedBy));
+        // 전체 문서를 다시 쓰면 옛 카드의 다른 필드 값 때문에 규칙에 막힐 수 있어
+        // 휴지통 필드만 부분 수정한다 (v86).
+        await updateDoc(doc(db, 'workspaces', workspaceId, card.isPrivate ? 'facilityPrivateCards' : 'facilityCards', card.id), {
+          trashedAt, trashedBy: trashedBy.slice(0, 50),
+          updatedBy: trashedBy.slice(0, 50), updatedAt: serverTimestamp(),
+        });
       }
       if (card.isPrivate) {
         setPrivateCards((prev) => prev.map((c) => c.id === real.id ? { ...c, trashedAt, trashedBy } : c));
@@ -858,10 +860,10 @@ export function FacilityView({
   const restoreCard = async (card: FacilityCard) => {
     if (!canEdit) return;
     try {
-      const ref = doc(db, 'workspaces', workspaceId, card.isPrivate ? 'facilityPrivateCards' : 'facilityCards', card.id);
-      const snap = await getDoc(ref);
-      if (!snap.exists()) throw new Error('card-not-found');
-      await setDoc(ref, sanitizedCardDoc(card, snap.data() as Record<string, unknown>, '', ''));
+      await updateDoc(doc(db, 'workspaces', workspaceId, card.isPrivate ? 'facilityPrivateCards' : 'facilityCards', card.id), {
+        trashedAt: '', trashedBy: '',
+        updatedBy: (nickname || '팀원').slice(0, 50), updatedAt: serverTimestamp(),
+      });
       if (card.isPrivate) {
         setPrivateCards((prev) => prev.map((c) => c.id === card.id ? { ...c, trashedAt: '', trashedBy: '' } : c));
       }
