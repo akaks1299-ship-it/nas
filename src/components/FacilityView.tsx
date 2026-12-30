@@ -44,6 +44,10 @@ import {
   calendarCells,
   cardTitleFromFolder,
   dutyForDate,
+  GUNCHIM_DUTY_LEAVES_URL,
+  gunchimDutyFor,
+  holidayFor,
+  type DutyLeave,
   formatDateLabel,
   isWorkFolderForDate,
   normalizeCategory,
@@ -158,6 +162,39 @@ export function FacilityView({
   const [templates, setTemplates] = useState<FacilityTemplate[]>([]);
   const [busy, setBusy] = useState(false);
   const seededRef = useRef(false);
+  const [leaves, setLeaves] = useState<Record<string, DutyLeave[]>>({});
+  const [monthCards, setMonthCards] = useState<FacilityCard[]>([]);
+  // 검침 앱 휴가 읽기 연동 (읽기 전용, 실패하면 표시만 생략)
+  useEffect(() => {
+    let alive = true;
+    fetch(GUNCHIM_DUTY_LEAVES_URL).then((r) => (r.ok ? r.json() : null)).then((data) => {
+      if (!alive || !data || typeof data !== 'object') return;
+      const map: Record<string, DutyLeave[]> = {};
+      for (const [ymd, val] of Object.entries(data as Record<string, { items?: unknown }>)) {
+        if (Array.isArray(val?.items)) {
+          map[ymd] = val.items.filter((it): it is DutyLeave =>
+            !!it && typeof it === 'object' && typeof (it as DutyLeave).who === 'string')
+            .map((it) => ({ who: it.who, note: typeof it.note === 'string' ? it.note : '' }));
+        }
+      }
+      setLeaves(map);
+    }).catch(() => undefined);
+    return () => { alive = false; };
+  }, []);
+  // 달력용 그 달 카드 제목
+  useEffect(() => {
+    if (tab !== 'calendar') return;
+    const start = `${calCursor.year}-${String(calCursor.month + 1).padStart(2, '0')}-01`;
+    const next = calCursor.month === 11 ? `${calCursor.year + 1}-01-01`
+      : `${calCursor.year}-${String(calCursor.month + 2).padStart(2, '0')}-01`;
+    const q = query(collection(db, 'workspaces', workspaceId, 'facilityCards'),
+      where('date', '>=', start), where('date', '<', next), limit(600));
+    return onSnapshot(q, (snap) => {
+      const list: FacilityCard[] = [];
+      snap.forEach((d) => { const c = parseCard(d.id, d.data()); if (c) list.push(c); });
+      setMonthCards(list);
+    }, () => undefined);
+  }, [tab, calCursor, workspaceId]);
   const autoRef = useRef<Set<string>>(new Set());
 
   const duty = dutyForDate(selected, settings);
@@ -385,7 +422,7 @@ export function FacilityView({
 
   return (
     <div className="flex-1 min-w-0 overflow-y-auto">
-      <div className="max-w-3xl mx-auto px-3 sm:px-4 py-4 space-y-3">
+      <div className={`${tab === 'calendar' ? 'max-w-5xl' : 'max-w-3xl'} mx-auto px-3 sm:px-4 py-4 space-y-3`}>
         <div className="flex items-center gap-2 flex-wrap">
           <h1 className="text-base font-bold text-slate-900 mr-1">시설관리</h1>
           {tabButton('cards', '오늘 업무', ClipboardList)}
@@ -413,7 +450,15 @@ export function FacilityView({
                     {formatDateLabel(selected)}
                     {isToday && <span className="ml-1.5 text-[11px] text-blue-600">오늘</span>}
                   </p>
-                  <p className="text-[11px] text-slate-500">{selected} · 당직 {duty || '-'}</p>
+                  <p className="text-[11px] text-slate-500">
+                      {selected} · 당직 {gunchimDutyFor(selected)}
+                      {holidayFor(selected) && <span className="text-red-600 font-bold"> · {holidayFor(selected)}</span>}
+                      {(leaves[selected] ?? []).map((l) => (
+                        <span key={`${l.who}-${l.note}`} className="ml-1 px-1 rounded bg-amber-100 text-amber-800 font-bold">
+                          {l.who} {l.note || '휴가'}
+                        </span>
+                      ))}
+                    </p>
                 </div>
                 <button type="button" aria-label="다음날"
                   onClick={() => { setSelected(addDaysKey(selected, 1)); setOpenId(null); }}
@@ -553,19 +598,43 @@ export function FacilityView({
               {['일', '월', '화', '수', '목', '금', '토'].map((w) => <div key={w} className="py-1">{w}</div>)}
             </div>
             <div className="grid grid-cols-7 gap-1">
-              {calendarCells(calCursor.year, calCursor.month).map((key, i) => key === null
-                ? <div key={`empty-${i}`} />
-                : (
-                  <button key={key} type="button"
+              {calendarCells(calCursor.year, calCursor.month).map((key, i) => {
+                if (key === null) return <div key={`empty-${i}`} />;
+                const dayCards = sortCards(monthCards.filter((c) => c.date === key));
+                const hol = holidayFor(key);
+                const dow = (parseDateKey(key) ?? new Date()).getDay();
+                return (
+                  <div key={key}
                     onClick={() => { setSelected(key); setOpenId(null); setTab('cards'); }}
-                    className={`rounded-lg border px-1 py-1.5 text-left min-h-[52px] transition-colors ${
+                    className={`rounded-lg border px-1 py-1 text-left min-h-[76px] cursor-pointer transition-colors overflow-hidden ${
                       key === selected ? 'border-blue-500 bg-blue-50' : 'border-slate-100 hover:bg-slate-50'}`}>
-                    <span className={`text-xs font-bold ${key === todayKey() ? 'text-blue-600' : 'text-slate-800'}`}>
+                    <span className={`text-xs font-bold ${key === todayKey() ? 'text-blue-600' : hol || dow === 0 ? 'text-red-600' : dow === 6 ? 'text-blue-500' : 'text-slate-800'}`}>
                       {Number(key.slice(8))}
                     </span>
-                    <span className="block text-[10px] text-slate-500 truncate">{dutyForDate(key, settings)}</span>
-                  </button>
-                ))}
+                    <span className="block text-[9px] text-slate-500 truncate">
+                      {gunchimDutyFor(key)}{hol ? ` · ${hol}` : ''}
+                    </span>
+                    {(leaves[key] ?? []).map((l) => (
+                      <span key={`${l.who}-${l.note}`}
+                        className="block text-[9px] font-bold text-amber-800 bg-amber-100 rounded px-0.5 truncate">
+                        {l.who} {l.note || '휴가'}
+                      </span>
+                    ))}
+                    {dayCards.slice(0, 3).map((c) => (
+                      <button key={c.id} type="button"
+                        onClick={(e) => { e.stopPropagation(); setSelected(key); setOpenId(c.id); setTab('cards'); }}
+                        className={`block w-full text-left text-[9px] leading-tight rounded px-0.5 py-0.5 mt-0.5 truncate ${
+                          c.kind === '일일' ? 'bg-red-100 text-red-800 font-bold'
+                          : c.done ? 'bg-slate-100 text-slate-400 line-through' : 'bg-blue-100 text-blue-800'}`}>
+                        {CATEGORY_ICONS[c.category ?? '기타']}{c.title}
+                      </button>
+                    ))}
+                    {dayCards.length > 3 && (
+                      <span className="block text-[9px] text-slate-400">+{dayCards.length - 3}개</span>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           </section>
         )}

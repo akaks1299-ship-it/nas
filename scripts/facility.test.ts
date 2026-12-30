@@ -147,3 +147,13 @@ test('템플릿 주기: 월초/월말', () => {
   assert.equal(templateDueOn({ ...base, cycle: 'monthEnd' }, '2026-12-31'), true);
   assert.equal(templateDueOn({ ...base, cycle: 'monthEnd' }, '2026-12-30'), false);
 });
+
+import { gunchimDutyFor, holidayFor } from '../src/lib/facility.ts';
+test('검침 연동 당직·공휴일', () => {
+  assert.equal(gunchimDutyFor('2026-12-18'), '차주임');
+  assert.equal(gunchimDutyFor('2026-12-30'), '차주임');
+  assert.equal(gunchimDutyFor('2026-12-31'), '진과장');
+  assert.equal(gunchimDutyFor('2027-01-01'), '장과장');
+  assert.equal(holidayFor('2027-01-01'), '신정');
+  assert.equal(holidayFor('2026-12-30'), '');
+});
