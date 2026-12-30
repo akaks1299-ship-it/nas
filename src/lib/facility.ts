@@ -254,6 +254,125 @@ export function normalizeKind(v: unknown): FacilityKind {
   return (FACILITY_KINDS as readonly string[]).includes(v as string) ? (v as FacilityKind) : '기타';
 }
 
+
+/** 중복 카드 판정용 제목 정규화: 앞의 -, 공백 차이, 대소문자를 무시한다 */
+export function normalizeCardTitleKey(title: string): string {
+  return title.trim().replace(/^[-–—]\s*/, '').replace(/\s+/g, '').toLowerCase();
+}
+
+/**
+ * 제목에서 확실한 분류만 바로잡는다 (v72).
+ * 노션 원본 업무 중 설비·승강기·통신은 가져올 때 기타로 뭉개졌고,
+ * 분류 중 정기점검·클린데이 등도 일부 기타로 들어갔다.
+ * 이미 맞는 분류는 건드리지 않고, 기타인 경우와 제목이 명백한 경우만 바꾼다.
+ */
+export function inferFacilityClassification(
+  title: string,
+  category: FacilityCategory,
+  kind: FacilityKind,
+): { category: FacilityCategory; kind: FacilityKind } {
+  const t = title.replace(/\s+/g, '');
+  if (/휴가|반차|공가/.test(t)) return { category, kind };
+  let nextCategory = category;
+  const strong: Array<[RegExp, FacilityCategory]> = [
+    [/승강기|엘레베이터|엘리베이터|엘베/, '영선'],
+    [/소화기|방화셔터|방화문|화재|스프링쿨러|스프링클러|감지기|수신기|피난|소방/, '소방'],
+    [/시수조|물탱크|펌프|배관|수전|소변기|세면대|위생설비|냉방|난방|공조|보일러|배수로|지하수|수질|급기팬|배기팬|팬실|냉각수/, '기계'],
+    [/외등|간판등|등기구|다운라이트|조명|콘센트|전열|검전기|절연저항|변압기|케이블|부스바|전기실|전기작업|정전|발전기|무선랜|통신|전화가|전화혼선|전화번호/, '전기'],
+    [/조경|방역|해충|화단|데코타일|타일|쇼파|소파|책상|도색|방범셔터|셔터/, '영선'],
+  ];
+  for (const [pattern, value] of strong) {
+    if (!pattern.test(t)) continue;
+    // 방화셔터는 소방, 그 외 셔터는 영선처럼 앞 규칙이 우선한다.
+    if (category === '기타' || value === '영선' && /승강기|엘레베이터|엘리베이터|엘베/.test(t)
+      || value === '전기' && /외등|간판등|등기구|다운라이트/.test(t)
+      || value === '소방' && /소화기|방화/.test(t)
+      || value === '기계' && /시수조|펌프/.test(t)) {
+      nextCategory = value;
+    }
+    break;
+  }
+  let nextKind = kind;
+  if (kind === '기타') {
+    if (/클린데이/.test(t)) nextKind = '클린데이';
+    else if (/정기점검|정기검사/.test(t)) nextKind = '정기';
+    else if (/민원/.test(t)) nextKind = '민원';
+    else if (/공사$|공사등록|교체공사|공사완료|공사작업/.test(t)) nextKind = '공사';
+    else if (/작업계획서작성/.test(t)) nextKind = '일일';
+    else if (/월말검침/.test(t)) nextKind = '정기';
+  }
+  return { category: nextCategory, kind: nextKind };
+}
+
+export interface DuplicateCardCleanupPlan {
+  /** 남길 카드에 합칠 값 */
+  updates: Array<{ id: string; patch: Partial<FacilityCard> }>;
+  /** 지울 중복 카드 id */
+  deleteIds: string[];
+  /** 양쪽 모두 사진/파일 폴더가 있어 안전하게 합치지 못한 그룹 수 */
+  skippedGroups: number;
+}
+
+/**
+ * 같은 날짜·같은 제목 중복 카드 정리 계획 (v72).
+ * 사진/파일이 연결된 카드를 우선 살리고, 글·완료·분류는 남길 카드에 합친다.
+ * 서로 다른 폴더에 각각 파일이 있으면 링크를 잃지 않도록 그 그룹은 건드리지 않는다.
+ */
+export function planDuplicateCardCleanup(
+  cards: FacilityCard[],
+  folderFileCounts: Record<string, { files: number; photos: number }> = {},
+): DuplicateCardCleanupPlan {
+  const groups = new Map<string, FacilityCard[]>();
+  for (const card of cards) {
+    if (card.auto) continue;
+    const key = `${card.date}|${normalizeCardTitleKey(card.title)}`;
+    groups.set(key, [...(groups.get(key) ?? []), card]);
+  }
+  const updates: DuplicateCardCleanupPlan['updates'] = [];
+  const deleteIds: string[] = [];
+  let skippedGroups = 0;
+  const score = (card: FacilityCard) => {
+    const counts = card.folderId ? folderFileCounts[card.folderId] : undefined;
+    return (counts?.photos ?? 0) * 1000 + (counts?.files ?? 0) * 100
+      + (card.folderId ? 50 : 0)
+      + Math.min(card.text.trim().length, 500) / 10
+      + (card.source === 'manual' ? 20 : card.source === 'workPhoto' ? 15 : card.source === 'plan' ? 10 : 0)
+      + (card.done ? 1 : 0);
+  };
+  for (const group of groups.values()) {
+    if (group.length < 2) continue;
+    const foldersWithFiles = new Set(group
+      .filter((c) => c.folderId && (folderFileCounts[c.folderId]?.files ?? 0) > 0)
+      .map((c) => c.folderId));
+    if (foldersWithFiles.size > 1) { skippedGroups += 1; continue; }
+    const sorted = [...group].sort((a, b) => score(b) - score(a) || a.order - b.order || a.id.localeCompare(b.id));
+    const keep = sorted[0];
+    const duplicates = sorted.slice(1);
+    const texts = [...new Set(group.map((c) => c.text.trim()).filter(Boolean))];
+    const folderId = keep.folderId || duplicates.find((c) => c.folderId)?.folderId || '';
+    const category = keep.category && keep.category !== '기타'
+      ? keep.category : duplicates.find((c) => c.category && c.category !== '기타')?.category ?? keep.category ?? '기타';
+    const kind = keep.kind && keep.kind !== '기타'
+      ? keep.kind : duplicates.find((c) => c.kind && c.kind !== '기타')?.kind ?? keep.kind ?? '기타';
+    const inferred = inferFacilityClassification(keep.title, category, kind);
+    const patch: Partial<FacilityCard> = {
+      folderId,
+      text: texts.join('\n\n'),
+      done: group.some((c) => c.done),
+      order: Math.min(...group.map((c) => c.order)),
+      category: inferred.category,
+      kind: inferred.kind,
+      notionId: keep.notionId || duplicates.find((c) => c.notionId)?.notionId || '',
+      templateId: keep.templateId || duplicates.find((c) => c.templateId)?.templateId || '',
+    };
+    if (Object.entries(patch).some(([key, value]) => keep[key as keyof FacilityCard] !== value)) {
+      updates.push({ id: keep.id, patch });
+    }
+    deleteIds.push(...duplicates.map((c) => c.id));
+  }
+  return { updates, deleteIds, skippedGroups };
+}
+
 export type FacilityCycle = 'none' | 'daily' | 'weekly' | 'biweekly' | 'every4days' | 'monthly' | 'monthStart' | 'monthEnd' | 'oddMonth' | 'evenMonth' | 'yearly';
 export interface FacilityTemplate {
   id: string; title: string; text: string;

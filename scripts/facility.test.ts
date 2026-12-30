@@ -100,7 +100,7 @@ test('템플릿 자동화 주기', () => {
 });
 
 test('노션 시드: 2026년 카드와 템플릿, ID 중복 없음', () => {
-  assert.equal(FACILITY_SEED.cards.length, 2113);
+  assert.equal(FACILITY_SEED.cards.length, 2108);
   assert.equal(FACILITY_SEED.templates.length, 32);
   const ids = [...FACILITY_SEED.cards.map((x) => x.id), ...FACILITY_SEED.templates.map((x) => x.id)];
   assert.equal(new Set(ids).size, ids.length);
@@ -259,4 +259,45 @@ test('4일마다 템플릿 주기 (당직)', () => {
   assert.equal(templateDueOn(t, '2027-01-02'), true);
   assert.equal(templateDueOn(t, '2026-12-25'), true);
   assert.ok(Object.keys(NOTION_TEMPLATE_CYCLES).length >= 10);
+});
+
+
+import { inferFacilityClassification, normalizeCardTitleKey, planDuplicateCardCleanup, type FacilityCard } from '../src/lib/facility.ts';
+
+test('분류 바로잡기: 승강기·외등·시수조·작업계획서·월말 검침', () => {
+  assert.deepEqual(inferFacilityClassification('- 승강기 정기점검(PKS)', '기타', '정기'), { category: '영선', kind: '정기' });
+  assert.deepEqual(inferFacilityClassification('외등 및 간판등 시간 조절', '기계', '추가'), { category: '전기', kind: '추가' });
+  assert.deepEqual(inferFacilityClassification('시수조 월 법정점검', '영선', '일일'), { category: '기계', kind: '일일' });
+  assert.deepEqual(inferFacilityClassification('작업계획서 작성', '기타', '기타'), { category: '기타', kind: '일일' });
+  assert.deepEqual(inferFacilityClassification('월말 검침', '전기', '기타'), { category: '전기', kind: '정기' });
+  assert.deepEqual(inferFacilityClassification('진과장님 오후 휴가 (소방교육)', '기타', '기타'), { category: '기타', kind: '기타' });
+});
+
+test('중복 카드 정리: 사진 있는 카드 살리고 글·완료 합치기', () => {
+  const base: FacilityCard = {
+    id: 'a', date: '2026-12-30', title: '전기 점검', folderId: '', text: '메모', done: true,
+    order: 2, source: 'manual', category: '전기', kind: '일일', notionId: '', templateId: '',
+  };
+  const photo: FacilityCard = { ...base, id: 'b', title: '전기점검', folderId: 'folder1', text: '', done: false, order: 5, source: 'workPhoto' };
+  const otherDay: FacilityCard = { ...base, id: 'c', date: '2026-12-31' };
+  const plan = planDuplicateCardCleanup([base, photo, otherDay], { folder1: { files: 3, photos: 3 } });
+  assert.deepEqual(plan.deleteIds, ['a']);
+  assert.equal(plan.updates.length, 1);
+  assert.equal(plan.updates[0].id, 'b');
+  assert.equal(plan.updates[0].patch.text, '메모');
+  assert.equal(plan.updates[0].patch.done, true);
+  assert.equal(plan.updates[0].patch.folderId, 'folder1');
+  assert.equal(normalizeCardTitleKey('- 승강기 정기점검'), normalizeCardTitleKey('승강기정기점검'));
+});
+
+test('중복 카드 정리: 양쪽 폴더에 파일 있으면 건드리지 않음', () => {
+  const base: FacilityCard = {
+    id: 'a', date: '2026-12-30', title: '점검', folderId: 'f1', text: '', done: false,
+    order: 0, source: 'manual', category: '기타', kind: '기타', notionId: '', templateId: '',
+  };
+  const plan = planDuplicateCardCleanup([base, { ...base, id: 'b', folderId: 'f2' }], {
+    f1: { files: 1, photos: 1 }, f2: { files: 2, photos: 2 },
+  });
+  assert.deepEqual(plan.deleteIds, []);
+  assert.equal(plan.skippedGroups, 1);
 });
