@@ -88,8 +88,40 @@ export function searchRangeForMonths(months: number, today = todayKey()): { from
 
 /** '주간 보고' 카드인지 (공백 차이 허용) */
 export function isWeeklyReportTitle(title: string): boolean {
-  const t = title.replace(/\s+/g, '');
-  return t === '주간보고' || t === '주간작업' || t.includes('주간보고') || t.includes('주간작업');
+  const t = title.replace(/\s+/g, '').replace(/\.[a-z0-9]+$/i, '');
+  return /주간(보고|작업|업무보고)/.test(t);
+}
+
+/** NAS 폴더/파일 이름에서 주간 카드 제목만 뽑는다 (날짜 접두사·확장자 제거) */
+export function weeklyTitleFromNodeName(name: string): string {
+  return name.trim()
+    .replace(/^\d{4}[-./_]\d{1,2}[-./_]\d{1,2}[\s_-]*/, '')
+    .replace(/^\d{1,2}일[\s_-]*/, '')
+    .replace(/\.[a-z0-9]+$/i, '')
+    .trim();
+}
+
+/**
+ * NAS 노드(폴더/파일)에서 주간 원본 날짜를 추정한다.
+ * - 이름에 전체 날짜가 있으면 그 날짜
+ * - 상위 월 폴더(2026년 12월 등) + 이름 앞 '31일'이면 그 날짜
+ * - 그 외에는 만든 날짜(createdAtKey)
+ */
+export function weeklyDateFromNodePath(names: string[], createdAtKey: string): string {
+  const joined = names.join(' ');
+  const full = /(\d{4})[-./년]\s*(\d{1,2})[-./월]\s*(\d{1,2})일?/.exec(joined);
+  if (full) {
+    const key = `${full[1]}-${full[2].padStart(2,'0')}-${full[3].padStart(2,'0')}`;
+    if (parseDateKey(key)) return key;
+  }
+  const month = /(\d{4})\s*년\s*(\d{1,2})\s*월|(\d{4})[-./_](\d{1,2})(?![-./_]\d)/.exec(joined);
+  const day = /(?:^|[\s/_-])(\d{1,2})일(?=$|[^0-9])/.exec(names[names.length-1] ?? '');
+  if (month && day) {
+    const y = month[1] ?? month[3]; const m = month[2] ?? month[4];
+    const key = `${y}-${m.padStart(2,'0')}-${day[1].padStart(2,'0')}`;
+    if (parseDateKey(key)) return key;
+  }
+  return createdAtKey;
 }
 
 /** 주간 보고 다음 주 날짜 */

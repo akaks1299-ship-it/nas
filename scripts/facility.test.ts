@@ -242,7 +242,7 @@ test('연도별 통계: 월별·분류별·사용청 횟수/금액 순위, 입�
   assert.equal(isTeamFundingRow(expRows[0]), true);
 });
 
-import { addMonthsKey, searchRangeForMonths, isWeeklyReportTitle, weeklyReportNextDate, NOTION_TEMPLATE_CYCLES } from '../src/lib/facility.ts';
+import { addMonthsKey, searchRangeForMonths, isWeeklyReportTitle, weeklyReportNextDate, weeklyTitleFromNodeName, weeklyDateFromNodePath, NOTION_TEMPLATE_CYCLES } from '../src/lib/facility.ts';
 
 test('검색 기간 버튼 범위', () => {
   assert.deepEqual(searchRangeForMonths(1, '2026-12-31'), { from: '2026-12-01', to: '2026-12-31' });
@@ -257,6 +257,11 @@ test('주간 보고 다음 주', () => {
   assert.equal(isWeeklyReportTitle('주간 계획'), false);
   assert.equal(isWeeklyReportTitle('주간작업'), true);
   assert.equal(weeklyReportNextDate('2026-12-31'), '2027-01-07');
+  assert.equal(isWeeklyReportTitle('31일 주간작업.xlsx'), true);
+  assert.equal(isWeeklyReportTitle('주간업무보고'), true);
+  assert.equal(weeklyTitleFromNodeName('31일 주간작업.xlsx'), '주간작업');
+  assert.equal(weeklyDateFromNodePath(['일일작업','2026년 12월','31일 주간작업'], '2026-12-31'), '2026-12-31');
+  assert.equal(weeklyDateFromNodePath(['주간작업'], '2026-12-30'), '2026-12-30');
 });
 
 test('4일마다 템플릿 주기 (당직)', () => {
