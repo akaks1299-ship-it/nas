@@ -30,3 +30,28 @@ export function parseHtmlTables(html:string): string[][][] {
 export function decodeTextBuffer(buf:ArrayBuffer):string{
   try{return new TextDecoder('utf-8',{fatal:true}).decode(buf);}catch{return new TextDecoder('euc-kr').decode(buf);}
 }
+
+/** SheetJS 시트 객체에서 직접 행 추출. 시트/셀이 null·undefined여도 죽지 않음. */
+export function extractSheetRows(sheet: unknown): string[][] {
+  if (!sheet || typeof sheet !== 'object') return [];
+  const cells = sheet as Record<string, unknown>;
+  let maxR = -1, maxC = -1;
+  const parsed: Array<{r:number;c:number;text:string}> = [];
+  for (const addr of Object.keys(cells)) {
+    if (addr.startsWith('!')) continue;
+    const m = /^([A-Z]+)([0-9]+)$/.exec(addr);
+    if (!m) continue;
+    let c = 0; for (const ch of m[1]) c = c * 26 + (ch.charCodeAt(0) - 64);
+    c -= 1; const r = parseInt(m[2], 10) - 1;
+    if (r < 0 || c < 0) continue;
+    const cell = cells[addr] as { w?: unknown; v?: unknown } | null | undefined;
+    const raw = cell && typeof cell === 'object' ? (cell.w ?? cell.v ?? '') : (cell ?? '');
+    const text = raw instanceof Date ? raw.toLocaleDateString('ko-KR') : String(raw ?? '');
+    parsed.push({ r, c, text });
+    if (text !== '') { maxR = Math.max(maxR, r); maxC = Math.max(maxC, c); }
+  }
+  if (maxR < 0) return [];
+  const rows: string[][] = Array.from({ length: maxR + 1 }, () => Array(maxC + 1).fill(''));
+  for (const p of parsed) if (p.r <= maxR && p.c <= maxC) rows[p.r][p.c] = p.text;
+  return rows;
+}

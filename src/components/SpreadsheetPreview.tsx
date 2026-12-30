@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Loader2, TriangleAlert } from 'lucide-react';
-import { sniffSpreadsheetKind, parseHtmlTables, decodeTextBuffer } from '../lib/spreadsheetParse';
+import { sniffSpreadsheetKind, parseHtmlTables, decodeTextBuffer, extractSheetRows } from '../lib/spreadsheetParse';
 
 /** 엑셀/CSV 미리보기로 열 수 있는 확장자인지 확인합니다. */
 export function isSpreadsheetPreviewable(mimeType: string, name: string): boolean {
@@ -60,15 +60,21 @@ export function SpreadsheetPreview({ blob, fileName }: SpreadsheetPreviewProps) 
             return;
           }
         }
-        let workbook;
-        try {
-          workbook = XLSX.read(buffer, { type: 'array', ...(isCsv ? { codepage: 949 } : {}) });
-        } catch {
-          // 구형 .xls 코드페이지/밀집 모드로 재시도
-          workbook = XLSX.read(buffer, { type: 'array', codepage: 949, cellDates: true } as never);
+        // 양식 파일마다 깨지는 지점이 달라 읽기 옵션을 바꿔가며 재시도합니다.
+        const readVariants: Array<Record<string, unknown>> = [
+          { type: 'array', ...(isCsv ? { codepage: 949 } : {}) },
+          { type: 'array', codepage: 949, cellDates: true },
+          { type: 'array', codepage: 949, cellFormula: false, cellHTML: false, cellStyles: false },
+          { type: 'array', dense: true, codepage: 949 },
+        ];
+        let workbook: any = null; let lastErr: unknown = null;
+        for (const opts of readVariants) {
+          try { const wb:any = XLSX.read(buffer, opts as never); if (wb && Array.isArray(wb.SheetNames)) { workbook = wb; break; } }
+          catch (err) { lastErr = err; }
         }
-        const parsed: SheetData[] = workbook.SheetNames.map((sheetName) => {
-          const sheet = workbook.Sheets[sheetName];
+        if (!workbook) throw lastErr instanceof Error ? lastErr : new Error('워크북을 읽지 못했습니다.');
+        const parsed: SheetData[] = (workbook.SheetNames as string[]).map((sheetName) => {
+          const sheet = (workbook.Sheets ?? {})[sheetName] ?? {};
           // 일부 양식 파일은 시트 범위(!ref)가 실제 데이터보다 작게(A1 등) 적혀 있어
           // 그대로 읽으면 빈 시트로 보입니다. 실제 셀 주소 기준으로 범위를 다시 잡습니다.
           const cellAddrs = Object.keys(sheet).filter((k) => !k.startsWith('!'));
@@ -82,28 +88,31 @@ export function SpreadsheetPreview({ blob, fileName }: SpreadsheetPreviewProps) 
             }
             range = XLSX.utils.encode_range({ s: { r: minR, c: minC }, e: { r: maxR, c: maxC } });
           }
-          // raw: false → 숫자·날짜를 엑셀 표시 형식(formatted text) 그대로 가져옵니다.
-          let allRows = XLSX.utils.sheet_to_json<unknown[]>(sheet, {
-            header: 1,
-            raw: false,
-            defval: '',
-            ...(range ? { range } : {}),
-          });
-          // 수식 셀에 저장된 표시값이 없으면 raw:false가 빈칸을 줍니다. 원본값으로 다시 읽습니다.
-          const hasText = allRows.some((row) => row.some((cell) => String(cell ?? '').trim() !== ''));
-          if (!hasText && cellAddrs.length > 0) {
+          let allRows: unknown[][] = [];
+          try {
+            // raw: false → 숫자·날짜를 엑셀 표시 형식(formatted text) 그대로 가져옵니다.
             allRows = XLSX.utils.sheet_to_json<unknown[]>(sheet, {
-              header: 1,
-              raw: true,
-              defval: '',
-              ...(range ? { range } : {}),
-            });
+              header: 1, raw: false, defval: '', ...(range ? { range } : {}),
+            }) ?? [];
+            const hasText = allRows.some((row) => (row ?? []).some((cell) => String(cell ?? '').trim() !== ''));
+            if (!hasText && cellAddrs.length > 0) {
+              allRows = XLSX.utils.sheet_to_json<unknown[]>(sheet, {
+                header: 1, raw: true, defval: '', ...(range ? { range } : {}),
+              }) ?? [];
+            }
+          } catch {
+            // 병합/범위 정보가 깨진 양식은 sheet_to_json이 null 객체 오류로 죽습니다. 셀을 직접 읽습니다.
+            allRows = extractSheetRows(sheet);
+          }
+          if (!allRows.some((row) => (row ?? []).some((cell) => String(cell ?? '').trim() !== ''))) {
+            const manual = extractSheetRows(sheet);
+            if (manual.length) allRows = manual;
           }
           const totalRows = allRows.length;
-          const totalCols = allRows.reduce((max, row) => Math.max(max, row.length), 0);
+          const totalCols = allRows.reduce((max, row) => Math.max(max, (row ?? []).length), 0);
           const rows = allRows
             .slice(0, MAX_ROWS)
-            .map((row) => row.slice(0, MAX_COLS).map((cell) => String(cell ?? '')));
+            .map((row) => (row ?? []).slice(0, MAX_COLS).map((cell) => String(cell ?? '')));
           return { name: sheetName, rows, totalRows, totalCols };
         });
         if (!active) return;
