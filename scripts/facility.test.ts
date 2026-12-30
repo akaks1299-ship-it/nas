@@ -78,3 +78,31 @@ test('작업 폴더 날짜 판정·제목', () => {
   assert.equal(isWorkFolderForDate('전기점검', '2026-12-30'), false);
   assert.equal(cardTitleFromFolder('30일 전기점검', '2026-12-30'), '전기점검');
 });
+
+import { normalizeCategory, normalizeKind, templateDueOn } from '../src/lib/facility.ts';
+import { FACILITY_SEED } from '../src/lib/facilitySeed.ts';
+
+test('분류 정규화: 1차 아이콘 분류 / 2차 색 분류', () => {
+  assert.equal(normalizeCategory('전기'), '전기');
+  assert.equal(normalizeCategory('설비'), '기타');
+  assert.equal(normalizeKind('일일'), '일일');
+  assert.equal(normalizeKind('정기점검'), '기타');
+});
+
+test('템플릿 자동화 주기', () => {
+  const base = { enabled: true, cycleDay: 1 };
+  assert.equal(templateDueOn({ ...base, cycle: 'daily' }, '2026-12-30'), true);
+  assert.equal(templateDueOn({ ...base, cycle: 'weekly', cycleDay: 3 }, '2026-12-30'), true); // 수
+  assert.equal(templateDueOn({ ...base, cycle: 'weekly', cycleDay: 1 }, '2026-12-30'), false);
+  assert.equal(templateDueOn({ ...base, cycle: 'monthly', cycleDay: 31 }, '2027-02-28'), true);
+  assert.equal(templateDueOn({ ...base, cycle: 'none' }, '2026-12-30'), false);
+  assert.equal(templateDueOn({ cycle: 'daily', cycleDay: 1, enabled: false }, '2026-12-30'), false);
+});
+
+test('노션 시드: 12월 카드와 템플릿, ID 중복 없음', () => {
+  assert.equal(FACILITY_SEED.cards.length, 153);
+  assert.equal(FACILITY_SEED.templates.length, 32);
+  const ids = [...FACILITY_SEED.cards, ...FACILITY_SEED.templates].map((x) => x.id);
+  assert.equal(new Set(ids).size, ids.length);
+  assert.ok(FACILITY_SEED.cards.every((c) => c.date.startsWith('2026-12')));
+});

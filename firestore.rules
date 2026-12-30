@@ -456,7 +456,8 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
-    // 시설관리 카드 (facilityCards/{cardId}) — 카드 하나 = 폴더 하나
+    // 시설관리 카드 (facilityCards/{cardId}) — 카드 만들 때 폴더는 만들지 않음
+    // 1차 분류 category(기계·소방·전기·영선·기타), 2차 분류 kind(일일·클린데이·민원·추가·공사·정기·기타)
     function isValidFacilityCard(data) {
       return data.keys().hasAll([
           'date', 'title', 'folderId', 'text', 'done', 'order', 'source',
@@ -464,6 +465,7 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'date', 'title', 'folderId', 'text', 'done', 'order', 'source',
+          'category', 'kind', 'notionId', 'templateId',
           'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
         ]) &&
         data.date is string && data.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
@@ -472,7 +474,37 @@ service cloud.firestore {
         data.text is string && data.text.size() <= 20000 &&
         data.done is bool &&
         (data.order is int || data.order is float) &&
-        data.source in ['manual', 'workPhoto', 'plan'] &&
+        data.source in ['manual', 'workPhoto', 'plan', 'notion', 'template'] &&
+        (!('category' in data) || data.category in ['기계', '소방', '전기', '영선', '기타']) &&
+        (!('kind' in data) || data.kind in ['일일', '클린데이', '민원', '추가', '공사', '정기', '기타']) &&
+        (!('notionId' in data) || (data.notionId is string && data.notionId.size() <= 100)) &&
+        (!('templateId' in data) || (data.templateId is string && data.templateId.size() <= 200)) &&
+        data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 50 &&
+        data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 50 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // 시설관리 템플릿 (facilityTemplates/{templateId}) — 여러 개, 켜기/끄기 + 자동화 주기
+    function isValidFacilityTemplate(data) {
+      return data.keys().hasAll([
+          'title', 'text', 'category', 'kind', 'cycle', 'cycleDay', 'enabled', 'order',
+          'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'title', 'text', 'category', 'kind', 'cycle', 'cycleDay', 'enabled', 'order', 'notionId',
+          'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+        data.text is string && data.text.size() <= 20000 &&
+        data.category in ['기계', '소방', '전기', '영선', '기타'] &&
+        data.kind in ['일일', '클린데이', '민원', '추가', '공사', '정기', '기타'] &&
+        data.cycle in ['none', 'daily', 'weekly', 'monthly', 'yearly'] &&
+        (data.cycleDay is int || data.cycleDay is float) &&
+        data.cycleDay >= 0 && data.cycleDay <= 31 &&
+        data.enabled is bool &&
+        (data.order is int || data.order is float) &&
+        (!('notionId' in data) || (data.notionId is string && data.notionId.size() <= 100)) &&
         data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 50 &&
         data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 50 &&
         data.createdAt is timestamp &&
@@ -944,6 +976,26 @@ service cloud.firestore {
           (isWorkspaceEditor(workspaceId) || isAppAdmin());
         allow update: if workspaceId != 'bam_personal_chadobeom' && isVerified() && isValidId(workspaceId) &&
           isValidFacilityCard(incoming()) &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().updatedAt == request.time &&
+          (isWorkspaceEditor(workspaceId) || isAppAdmin());
+        allow delete: if workspaceId != 'bam_personal_chadobeom' && isVerified() && isValidId(workspaceId) &&
+          (isWorkspaceEditor(workspaceId) || isAppAdmin());
+      }
+
+      match /facilityTemplates/{templateId} {
+        allow get: if workspaceId != 'bam_personal_chadobeom' && isSignedIn() && isValidId(workspaceId) &&
+          (isWorkspaceMember(workspaceId) || isAppAdmin());
+        allow list: if workspaceId != 'bam_personal_chadobeom' && isSignedIn() && isValidId(workspaceId) &&
+          (isWorkspaceMember(workspaceId) || isAppAdmin());
+        allow create: if workspaceId != 'bam_personal_chadobeom' && isVerified() && isValidId(workspaceId) &&
+          isValidFacilityTemplate(incoming()) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          (isWorkspaceEditor(workspaceId) || isAppAdmin());
+        allow update: if workspaceId != 'bam_personal_chadobeom' && isVerified() && isValidId(workspaceId) &&
+          isValidFacilityTemplate(incoming()) &&
           incoming().createdAt == existing().createdAt &&
           incoming().createdBy == existing().createdBy &&
           incoming().updatedAt == request.time &&

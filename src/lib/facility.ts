@@ -153,14 +153,12 @@ export function calendarCells(year: number, monthIndex: number): (string | null)
  *     source:'manual'|'workPhoto'|'plan', createdBy, updatedBy,
  *     createdAt, updatedAt }
  *
- * - folderId 가 비어 있으면 그 날짜를 열 때
- *   「일일작업/{연}년 {월}월/{일}일 {title}」 폴더를 만들어 연결한다.
- *   (주간 계획서를 보고 Muse가 카드 문서만 추가해도 폴더가 생긴다)
+ * - 카드 만들 때 폴더는 만들지 않는다. folderId 는 기존 폴더를 골라 연결할 때만 채운다.
  * - 오늘 작업사진 폴더(일일작업/월/{일}일 …)는 카드 문서가 없어도
  *   카드로 자동 표시되고, 완료/순서/글을 건드리면 그때 문서가 생긴다.
  * - 정렬: 미완료 먼저(order 오름차순), 완료는 아래로.
  */
-export type FacilityCardSource = 'manual' | 'workPhoto' | 'plan';
+export type FacilityCardSource = 'manual' | 'workPhoto' | 'plan' | 'notion' | 'template';
 
 export interface FacilityCard {
   id: string;
@@ -171,6 +169,10 @@ export interface FacilityCard {
   done: boolean;
   order: number;
   source: FacilityCardSource;
+  category?: FacilityCategory;
+  kind?: FacilityKind;
+  notionId?: string;
+  templateId?: string;
   /** 폴더에서 자동 표시된 카드(아직 문서 없음) */
   auto?: boolean;
 }
@@ -197,4 +199,40 @@ export function cardTitleFromFolder(name: string, dateKey: string): string {
   if (!date) return name;
   const stripped = name.trim().replace(new RegExp(`^${date.getDate()}일[\\s_\\-]*`), '').trim();
   return stripped || name;
+}
+
+/** 1차 분류(제목 앞 아이콘) / 2차 분류(색, 일일=빨간 테두리) */
+export const FACILITY_CATEGORIES = ['기계', '소방', '전기', '영선', '기타'] as const;
+export const FACILITY_KINDS = ['일일', '클린데이', '민원', '추가', '공사', '정기', '기타'] as const;
+export type FacilityCategory = (typeof FACILITY_CATEGORIES)[number];
+export type FacilityKind = (typeof FACILITY_KINDS)[number];
+export const CATEGORY_ICONS: Record<FacilityCategory, string> = {
+  기계: '⚙️', 소방: '🧯', 전기: '⚡', 영선: '🔧', 기타: '📌',
+};
+export function normalizeCategory(v: unknown): FacilityCategory {
+  return (FACILITY_CATEGORIES as readonly string[]).includes(v as string) ? (v as FacilityCategory) : '기타';
+}
+export function normalizeKind(v: unknown): FacilityKind {
+  return (FACILITY_KINDS as readonly string[]).includes(v as string) ? (v as FacilityKind) : '기타';
+}
+
+export type FacilityCycle = 'none' | 'daily' | 'weekly' | 'monthly' | 'yearly';
+export interface FacilityTemplate {
+  id: string; title: string; text: string;
+  category: FacilityCategory; kind: FacilityKind;
+  cycle: FacilityCycle; cycleDay: number; // weekly: 요일 0-6, monthly/yearly: 일
+  enabled: boolean; order: number; notionId?: string;
+}
+/** 템플릿 자동화 주기가 해당 날짜에 걸리는지 */
+export function templateDueOn(t: Pick<FacilityTemplate, 'cycle' | 'cycleDay' | 'enabled'>, dateKey: string): boolean {
+  if (!t.enabled || t.cycle === 'none') return false;
+  const d = parseDateKey(dateKey);
+  if (!d) return false;
+  if (t.cycle === 'daily') return true;
+  if (t.cycle === 'weekly') return d.getDay() === ((t.cycleDay % 7) + 7) % 7;
+  if (t.cycle === 'monthly' || t.cycle === 'yearly') {
+    const last = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
+    return d.getDate() === Math.min(Math.max(1, t.cycleDay), last);
+  }
+  return false;
 }
