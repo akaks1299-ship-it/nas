@@ -169,7 +169,7 @@ test('달력 토·일 숨기기 / 월요일 판정 (v56)', () => {
   assert.equal(isMondayKey('2026-12-30'), false);
 });
 
-import { chosungOf, expenseMonthTotals, expenseSuggestions, type FacilityExpense } from '../src/lib/facility.ts';
+import { chosungOf, dedupeTeamFunding, duplicateAutoFundingIds, expenseMonthTotals, expenseSuggestions, latestExpenseForVendor, type FacilityExpense } from '../src/lib/facility.ts';
 import { FACILITY_EXPENSE_SEED } from '../src/lib/facilityExpenseSeed.ts';
 
 const expRows: FacilityExpense[] = [
@@ -179,12 +179,31 @@ const expRows: FacilityExpense[] = [
   { id: 'd', date: '2026-12-03', vendor: '동화유통', item: '생수', purpose: '직원 및 내방객 음료', amount: 59400, category: '기타', note: '', source: 'manual' },
 ];
 
-test('지출 월 합계·남은돈', () => {
+test('지출 월 합계·남은돈·이월·기타 분리', () => {
   const t = expenseMonthTotals(expRows, '2026-12');
   assert.equal(t.count, 3);
   assert.equal(t.spend, 39250 + 59400);
   assert.equal(t.byCategory['팀운영비'], -175000 + 39250);
-  assert.equal(t.remaining, 175000 - 39250);
+  // 11월 팀운영비 30,000 지출 → 이월 145,000, 추가된 팀운영비 320,000
+  assert.equal(t.carryover, 145000);
+  assert.equal(t.teamBudget, 320000);
+  assert.equal(t.remaining, 320000 - 39250);
+  assert.equal(t.otherSpend, 59400);
+  // 해가 바뀌면 이월 없음
+  assert.equal(expenseMonthTotals(expRows, '2027-01').carryover, 0);
+  assert.equal(expenseMonthTotals(expRows, '2027-01').teamBudget, 175000);
+});
+
+test('팀운영비 중복(시드+자동) 정리와 가게 최근 기록', () => {
+  const dup: FacilityExpense[] = [
+    ...expRows,
+    { id: 'expense-team-2026-12', date: '2026-12-01', vendor: '매월 1일 팀운영비', item: '', purpose: '', amount: -175000, category: '팀운영비', note: '', source: 'auto' },
+    { id: 'notion-team', date: '2026-12-01', vendor: '매월 1일 팀운영비', item: '', purpose: '', amount: -175000, category: '팀운영비', note: '', source: 'notion' },
+  ];
+  assert.deepEqual(duplicateAutoFundingIds(dup).sort(), ['a', 'expense-team-2026-12']);
+  assert.equal(dedupeTeamFunding(dup).filter((r) => r.amount === -175000).length, 1);
+  assert.equal(latestExpenseForVendor(expRows, '세현유통')?.date, '2026-12-02');
+  assert.equal(latestExpenseForVendor(expRows, '없는가게'), null);
 });
 
 test('초성 자동완성: 초성만 쳐도 후보, 자주 쓴 순', () => {

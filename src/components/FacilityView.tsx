@@ -80,6 +80,9 @@ import {
   TEAM_MONTHLY_AMOUNT,
   expenseMonthTotals,
   expenseSuggestions,
+  dedupeTeamFunding,
+  duplicateAutoFundingIds,
+  latestExpenseForVendor,
   normalizeExpenseCategory,
   type ExpenseCategory,
   type ExpenseSuggestion,
@@ -1466,8 +1469,22 @@ function ExpenseView({ workspaceId, nickname, canEdit, onToast }: {
     })().catch(() => autoRef.current.delete(id));
   }, [canEdit, loadedRows, rows, ym, workspaceId, nickname]);
 
-  const monthRows = rows.filter((r) => r.date.startsWith(ym));
+  // 시드 행과 자동 행이 겹친 중복 팀운영비는 자동 행을 지워 정리
+  const cleanupRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (!canEdit || !loadedRows) return;
+    for (const id of duplicateAutoFundingIds(rows)) {
+      if (cleanupRef.current.has(id)) continue;
+      cleanupRef.current.add(id);
+      void deleteDoc(doc(db, 'workspaces', workspaceId, 'facilityExpenses', id))
+        .catch(() => cleanupRef.current.delete(id));
+    }
+  }, [canEdit, loadedRows, rows, workspaceId]);
+
+  const monthRows = dedupeTeamFunding(rows).filter((r) => r.date.startsWith(ym));
   const totals = expenseMonthTotals(rows, ym);
+  const teamRows = monthRows.filter((r) => r.category === '팀운영비');
+  const otherRows = monthRows.filter((r) => r.category !== '팀운영비');
   const pick = (sug: ExpenseSuggestion) => {
     setVendor(sug.vendor); setItem(sug.item); setPurpose(sug.purpose); setCategory(sug.category);
   };
@@ -1482,9 +1499,11 @@ function ExpenseView({ workspaceId, nickname, canEdit, onToast }: {
     }
     setBusy(true);
     try {
+      const editing = editId ? rows.find((r) => r.id === editId) : undefined;
+      const signedAmt = editing && editing.amount < 0 ? -Math.abs(Math.trunc(amt)) : Math.trunc(amt);
       const data = {
         date, vendor: vendor.trim(), item: item.trim(), purpose: purpose.trim(),
-        amount: Math.trunc(amt), category, note: '',
+        amount: signedAmt, category, note: '',
         updatedBy: nickname || '팀원', updatedAt: serverTimestamp(),
       };
       if (editId) {
@@ -1503,11 +1522,11 @@ function ExpenseView({ workspaceId, nickname, canEdit, onToast }: {
   };
   const startEdit = (r: FacilityExpense) => {
     setEditId(r.id); setDate(r.date); setVendor(r.vendor); setItem(r.item);
-    setPurpose(r.purpose); setAmount(String(r.amount)); setCategory(r.category);
+    setPurpose(r.purpose); setAmount(String(r.amount < 0 ? -r.amount : r.amount)); setCategory(r.category);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
   const remove = async (r: FacilityExpense) => {
-    if (!window.confirm(`${r.date} ${r.vendor} ${r.amount.toLocaleString()}원을 지울까요?`)) return;
+    if (!window.confirm(`${r.date} ${r.vendor} ${(r.amount < 0 ? -r.amount : r.amount).toLocaleString()}원을 지울까요?`)) return;
     try { await deleteDoc(doc(db, 'workspaces', workspaceId, 'facilityExpenses', r.id)); }
     catch { onToast('삭제에 실패했습니다.', 'error'); }
   };
@@ -1526,14 +1545,25 @@ function ExpenseView({ workspaceId, nickname, canEdit, onToast }: {
           onClick={() => { const t = new Date(); setCursor({ year: t.getFullYear(), month: t.getMonth() }); }}
           className="ml-auto h-10 px-3.5 rounded-lg text-sm font-bold bg-blue-50 text-blue-700 hover:bg-blue-100">이번 달로</button>
       </div>
-      <p className="text-sm sm:text-base text-slate-700">
-        지출 합계 <b className="text-slate-900">{totals.spend.toLocaleString()}원</b>
-        {' · '}남은돈 <b className={totals.remaining < 0 ? 'text-red-600' : 'text-blue-700'}>{totals.remaining.toLocaleString()}원</b>
-        <span className="text-slate-400"> (팀운영비 {TEAM_MONTHLY_AMOUNT.toLocaleString()}원 기준)</span>
-      </p>
-      <p className="text-xs sm:text-sm text-slate-500">
-        {EXPENSE_CATEGORIES.map((c) => `${c} ${totals.byCategory[c].toLocaleString()}원`).join(' · ')} · {totals.count}건
-      </p>
+      <div className="grid sm:grid-cols-2 gap-2">
+        <p className="text-sm sm:text-base text-slate-700 bg-blue-50 rounded-xl px-3 py-2.5">
+          <b className="text-blue-800">팀운영비</b>{' '}
+          추가된 팀운영비 <b className="text-slate-900">{totals.teamBudget.toLocaleString()}원</b>
+          <span className="text-slate-500"> ({TEAM_MONTHLY_AMOUNT.toLocaleString()}원
+            {totals.carryover !== 0 ? ` + 이월 ${totals.carryover.toLocaleString()}원` : ''})</span>
+          <br />지출 {totals.teamSpend.toLocaleString()}원 · 남은돈{' '}
+          <b className={totals.remaining < 0 ? 'text-red-600' : 'text-blue-700'}>{totals.remaining.toLocaleString()}원</b>
+        </p>
+        <p className="text-sm sm:text-base text-slate-700 bg-slate-50 rounded-xl px-3 py-2.5">
+          <b className="text-slate-800">기타</b>{' '}
+          지출 <b className="text-slate-900">{totals.otherSpend.toLocaleString()}원</b>
+          <span className="text-slate-400"> (한도·차감 없음)</span>
+          <br /><span className="text-slate-500">
+            기타 {Math.max(0, totals.byCategory['기타']).toLocaleString()}원 ·
+            명절 식비 {Math.max(0, totals.byCategory['명절 식비']).toLocaleString()}원
+          </span>
+        </p>
+      </div>
 
       {canEdit && (
         <div className="border border-slate-200 rounded-2xl p-3 space-y-2 bg-slate-50">
@@ -1545,7 +1575,12 @@ function ExpenseView({ workspaceId, nickname, canEdit, onToast }: {
               <input type="date" value={date} onChange={(e) => setDate(e.target.value)}
                 className="mt-1 block w-full h-12 px-3 rounded-xl border border-slate-200 bg-white text-base text-slate-900" />
             </label>
-            <SuggestInput label="사용청" value={vendor} onChange={setVendor} onPick={pick}
+            <SuggestInput label="사용청" value={vendor}
+              onChange={(v) => {
+                setVendor(v);
+                const last = latestExpenseForVendor(rows, v);
+                if (last) { setItem(last.item); setPurpose(last.purpose); setCategory(last.category); }
+              }} onPick={pick}
               placeholder="예: ㅅㅎㅇㅌ" suggestions={expenseSuggestions(rows, 'vendor', vendor)} />
             <SuggestInput label="사용품목" value={item} onChange={setItem} onPick={pick}
               placeholder="예: ㄱㅅ" suggestions={expenseSuggestions(rows, 'item', item)} />
@@ -1601,13 +1636,21 @@ function ExpenseView({ workspaceId, nickname, canEdit, onToast }: {
               </tr>
             </thead>
             <tbody>
-              {monthRows.map((r) => (
+              {[...teamRows, ...otherRows].map((r, idx, arr) => (
+                <Fragment key={r.id}>
+                  {(idx === 0 || (arr[idx - 1].category === '팀운영비') !== (r.category === '팀운영비')) && (
+                    <tr key={`sec-${r.category}`} className="bg-slate-50">
+                      <td colSpan={canEdit ? 7 : 6} className="py-2 px-2 font-black text-slate-700">
+                        {r.category === '팀운영비' ? '팀운영비' : '기타 (한도·차감 없음)'}
+                      </td>
+                    </tr>
+                  )}
                 <tr key={r.id} className={`border-b border-slate-50 ${r.amount < 0 ? 'text-blue-700 font-bold' : 'text-slate-800'}`}>
                   <td className="py-2 pr-2 whitespace-nowrap">{r.date.slice(5)}</td>
                   <td className="py-2 pr-2 font-bold">{r.vendor}</td>
                   <td className="py-2 pr-2">{r.item}</td>
                   <td className="py-2 pr-2">{r.purpose}</td>
-                  <td className="py-2 pr-2 text-right whitespace-nowrap">{r.amount.toLocaleString()}원</td>
+                  <td className="py-2 pr-2 text-right whitespace-nowrap">{(r.amount < 0 ? -r.amount : r.amount).toLocaleString()}원</td>
                   <td className="py-2 pr-2 whitespace-nowrap">{r.category}</td>
                   {canEdit && (
                     <td className="py-2 whitespace-nowrap text-right">
@@ -1618,6 +1661,7 @@ function ExpenseView({ workspaceId, nickname, canEdit, onToast }: {
                     </td>
                   )}
                 </tr>
+                </Fragment>
               ))}
             </tbody>
           </table>

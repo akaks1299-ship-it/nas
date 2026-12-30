@@ -425,14 +425,68 @@ export interface FacilityExpense {
 export function normalizeExpenseCategory(v: unknown): ExpenseCategory {
   return (EXPENSE_CATEGORIES as readonly string[]).includes(v as string) ? (v as ExpenseCategory) : '기타';
 }
-/** 그달(yyyy-mm) 합계: 지출 합(양수만), 분류별 합, 남은돈 */
-export function expenseMonthTotals(rows: FacilityExpense[], ym: string) {
+export function isTeamFundingRow(r: FacilityExpense): boolean {
+  return r.category === '팀운영비' && r.amount < 0 && r.vendor.includes('팀운영비');
+}
+/** 같은 달 팀운영비 입금이 중복이면 자동 행을 빼고 하나만 남긴다 (시드+자동 중복 정리) */
+export function dedupeTeamFunding(rows: FacilityExpense[]): FacilityExpense[] {
+  const byMonth = new Map<string, FacilityExpense[]>();
+  for (const r of rows) if (isTeamFundingRow(r)) {
+    const ym = r.date.slice(0, 7);
+    byMonth.set(ym, [...(byMonth.get(ym) ?? []), r]);
+  }
+  const drop = new Set<string>();
+  for (const list of byMonth.values()) {
+    if (list.length < 2) continue;
+    const keep = list.find((r) => r.source !== 'auto') ?? list[0];
+    for (const r of list) if (r.id !== keep.id && r.source === 'auto') drop.add(r.id);
+  }
+  return rows.filter((r) => !drop.has(r.id));
+}
+/** 중복이라 지워야 할 자동 팀운영비 행 id 목록 */
+export function duplicateAutoFundingIds(rows: FacilityExpense[]): string[] {
+  const kept = new Set(dedupeTeamFunding(rows).map((r) => r.id));
+  return rows.filter((r) => !kept.has(r.id)).map((r) => r.id);
+}
+/**
+ * 그달(yyyy-mm) 합계.
+ * - 팀운영비: 매월 175,000원 + 같은 해 전월 이월 = 추가된 팀운영비, 남은돈 = 그 금액 - 팀운영비 지출.
+ *   해가 바뀌면 이월 없음 (1월 이월 0).
+ * - 기타(기타·명절 식비): 한도/차감 없이 합계만 따로.
+ */
+export function expenseMonthTotals(rowsIn: FacilityExpense[], ym: string) {
+  const rows = dedupeTeamFunding(rowsIn);
   const month = rows.filter((r) => r.date.startsWith(ym));
   const byCategory = Object.fromEntries(
     EXPENSE_CATEGORIES.map((c) => [c, month.filter((r) => r.category === c).reduce((s, r) => s + r.amount, 0)])
   ) as Record<ExpenseCategory, number>;
   const spend = month.filter((r) => r.amount > 0).reduce((s, r) => s + r.amount, 0);
-  return { count: month.length, spend, byCategory, remaining: -byCategory['팀운영비'] };
+  const teamSpend = month.filter((r) => r.category === '팀운영비' && r.amount > 0).reduce((s, r) => s + r.amount, 0);
+  const otherSpend = month.filter((r) => r.category !== '팀운영비' && r.amount > 0).reduce((s, r) => s + r.amount, 0);
+  const year = ym.slice(0, 4);
+  const curMonth = Number(ym.slice(5, 7));
+  let carryover = 0;
+  for (let m = 1; m < curMonth; m += 1) {
+    const prevYm = `${year}-${String(m).padStart(2, '0')}`;
+    const prev = rows.filter((r) => r.date.startsWith(prevYm));
+    if (prev.length === 0) continue;
+    const prevTeamSpend = prev.filter((r) => r.category === '팀운영비' && r.amount > 0).reduce((s, r) => s + r.amount, 0);
+    carryover += TEAM_MONTHLY_AMOUNT - prevTeamSpend;
+  }
+  const teamBudget = TEAM_MONTHLY_AMOUNT + carryover;
+  return {
+    count: month.length, spend, byCategory,
+    teamSpend, otherSpend, carryover, teamBudget,
+    remaining: teamBudget - teamSpend,
+  };
+}
+/** 가게이름이 정확히 같으면 가장 최근 기록 (품목·목적 그대로 가져오기용) */
+export function latestExpenseForVendor(rows: FacilityExpense[], vendor: string): FacilityExpense | null {
+  const v = vendor.trim();
+  if (!v) return null;
+  const matches = rows.filter((r) => r.vendor === v && r.amount > 0);
+  if (matches.length === 0) return null;
+  return [...matches].sort((a, b) => b.date.localeCompare(a.date))[0];
 }
 
 const CHOSUNG = ['ㄱ','ㄲ','ㄴ','ㄷ','ㄸ','ㄹ','ㅁ','ㅂ','ㅃ','ㅅ','ㅆ','ㅇ','ㅈ','ㅉ','ㅊ','ㅋ','ㅌ','ㅍ','ㅎ'];
