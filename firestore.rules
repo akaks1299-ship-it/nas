@@ -485,6 +485,19 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    // 시설관리 물 입고 (facilityWater/{rowId}) — 매주 월요일 수량, 개당 6600원
+    function isValidFacilityWater(data) {
+      return data.keys().hasAll(['date','qty','note','createdBy','updatedBy','createdAt','updatedAt']) &&
+        data.keys().hasOnly(['date','qty','note','notionId','createdBy','updatedBy','createdAt','updatedAt']) &&
+        data.date is string && data.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+        (data.qty is int || data.qty is float) && data.qty >= -100 && data.qty <= 100 &&
+        data.note is string && data.note.size() <= 500 &&
+        (!('notionId' in data) || (data.notionId is string && data.notionId.size() <= 100)) &&
+        data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 50 &&
+        data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 50 &&
+        data.createdAt is timestamp && data.updatedAt is timestamp;
+    }
+
     // 시설관리 템플릿 (facilityTemplates/{templateId}) — 여러 개, 켜기/끄기 + 자동화 주기
     function isValidFacilityTemplate(data) {
       return data.keys().hasAll([
@@ -979,6 +992,22 @@ service cloud.firestore {
           incoming().createdAt == existing().createdAt &&
           incoming().createdBy == existing().createdBy &&
           incoming().updatedAt == request.time &&
+          (isWorkspaceEditor(workspaceId) || isAppAdmin());
+        allow delete: if workspaceId != 'bam_personal_chadobeom' && isVerified() && isValidId(workspaceId) &&
+          (isWorkspaceEditor(workspaceId) || isAppAdmin());
+      }
+
+      match /facilityWater/{rowId} {
+        allow get: if workspaceId != 'bam_personal_chadobeom' && isSignedIn() && isValidId(workspaceId) &&
+          (isWorkspaceMember(workspaceId) || isAppAdmin());
+        allow list: if workspaceId != 'bam_personal_chadobeom' && isSignedIn() && isValidId(workspaceId) &&
+          (isWorkspaceMember(workspaceId) || isAppAdmin());
+        allow create: if workspaceId != 'bam_personal_chadobeom' && isVerified() && isValidId(workspaceId) &&
+          isValidFacilityWater(incoming()) && incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time && (isWorkspaceEditor(workspaceId) || isAppAdmin());
+        allow update: if workspaceId != 'bam_personal_chadobeom' && isVerified() && isValidId(workspaceId) &&
+          isValidFacilityWater(incoming()) && incoming().createdAt == existing().createdAt &&
+          incoming().createdBy == existing().createdBy && incoming().updatedAt == request.time &&
           (isWorkspaceEditor(workspaceId) || isAppAdmin());
         allow delete: if workspaceId != 'bam_personal_chadobeom' && isVerified() && isValidId(workspaceId) &&
           (isWorkspaceEditor(workspaceId) || isAppAdmin());

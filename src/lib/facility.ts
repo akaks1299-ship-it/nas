@@ -236,3 +236,34 @@ export function templateDueOn(t: Pick<FacilityTemplate, 'cycle' | 'cycleDay' | '
   }
   return false;
 }
+
+/** 물 입고 (v53): 매주 월요일, 수량만 적고 가격은 개당 고정. 계산은 2달마다(2026-12~2027-01 구간 기준) */
+export const WATER_UNIT_PRICE = 6600;
+export interface WaterRow { id: string; date: string; qty: number; note: string; notionId?: string }
+export function clampWaterQty(q: number): number { return Math.min(2, Math.max(0, Math.trunc(q))); }
+export function isWaterSettlement(r: Pick<WaterRow,'qty'|'note'>): boolean {
+  return r.qty < 0 || /정산|계산/.test(r.note);
+}
+/** 2달 계산 구간: 2026-12-01 시작, [시작, 끝) */
+export function waterPeriod(dateKey: string): { start: string; end: string; label: string } {
+  const d = parseDateKey(dateKey) ?? new Date();
+  const months = (d.getFullYear() - 2026) * 12 + (d.getMonth() - 11);
+  const idx = Math.floor(months / 2);
+  const start = new Date(2026, 11 + idx * 2, 1);
+  const end = new Date(2026, 11 + idx * 2 + 2, 1);
+  const last = new Date(end.getFullYear(), end.getMonth(), 0);
+  return { start: toDateKey(start), end: toDateKey(end),
+    label: `${start.getFullYear()}년 ${start.getMonth()+1}월~${last.getMonth()+1}월 (계산 ${last.getMonth()+1}월 말)` };
+}
+export function waterTotals(rows: WaterRow[], dateKey: string, price = WATER_UNIT_PRICE) {
+  const p = waterPeriod(dateKey);
+  const inPeriod = rows.filter((r) => r.date >= p.start && r.date < p.end && !isWaterSettlement(r));
+  const qty = inPeriod.reduce((s, r) => s + r.qty, 0);
+  return { ...p, qty, amount: qty * price, count: inPeriod.length };
+}
+/** 해당 날짜가 속한 주의 월요일 */
+export function mondayOf(dateKey: string): string {
+  const d = parseDateKey(dateKey) ?? new Date();
+  const diff = (d.getDay() + 6) % 7;
+  return addDaysKey(dateKey, -diff);
+}

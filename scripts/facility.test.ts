@@ -99,10 +99,28 @@ test('템플릿 자동화 주기', () => {
   assert.equal(templateDueOn({ cycle: 'daily', cycleDay: 1, enabled: false }, '2026-12-30'), false);
 });
 
-test('노션 시드: 12월 카드와 템플릿, ID 중복 없음', () => {
-  assert.equal(FACILITY_SEED.cards.length, 153);
+test('노션 시드: 2026년 카드와 템플릿, ID 중복 없음', () => {
+  assert.equal(FACILITY_SEED.cards.length, 2113);
   assert.equal(FACILITY_SEED.templates.length, 32);
-  const ids = [...FACILITY_SEED.cards, ...FACILITY_SEED.templates].map((x) => x.id);
+  const ids = [...FACILITY_SEED.cards.map((x) => x.id), ...FACILITY_SEED.templates.map((x) => x.id)];
   assert.equal(new Set(ids).size, ids.length);
-  assert.ok(FACILITY_SEED.cards.every((c) => c.date.startsWith('2026-12')));
+  assert.ok(FACILITY_SEED.cards.every((c) => c.date.startsWith('2026-')));
+});
+
+import { clampWaterQty, mondayOf, waterPeriod, waterTotals } from '../src/lib/facility.ts';
+test('물 입고: 수량 0~2, 월요일, 2달 구간 합계', () => {
+  assert.equal(clampWaterQty(5), 2); assert.equal(clampWaterQty(-1), 0);
+  assert.equal(mondayOf('2026-12-30'), '2026-12-28');
+  assert.equal(waterPeriod('2026-12-30').start, '2026-12-01');
+  assert.equal(waterPeriod('2027-01-15').start, '2026-12-01');
+  assert.equal(waterPeriod('2027-02-01').start, '2027-02-01');
+  const rows = [
+    { id:'a', date:'2026-12-07', qty:1, note:'' },
+    { id:'b', date:'2026-12-28', qty:1, note:'' },
+    { id:'c', date:'2026-12-28', qty:-9, note:'물값 정산' },
+    { id:'d', date:'2026-11-30', qty:1, note:'' },
+  ];
+  const t = waterTotals(rows, '2026-12-30');
+  assert.equal(t.qty, 2); assert.equal(t.amount, 13200);
+  assert.equal(FACILITY_SEED.water.length, 49);
 });

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
 import {
   addDoc,
@@ -6,6 +6,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocs,
   limit,
   onSnapshot,
   query,
@@ -53,6 +54,12 @@ import {
   sortCards,
   templateDueOn,
   todayKey,
+  WATER_UNIT_PRICE,
+  clampWaterQty,
+  isWaterSettlement,
+  mondayOf,
+  waterTotals,
+  type WaterRow,
   type FacilityCard,
   type FacilityCategory,
   type FacilityCycle,
@@ -194,13 +201,16 @@ export function FacilityView({
   // 노션 시드: 없는 문서만 넣는다 (결정적 ID, 사용자 수정 덮지 않음)
   useEffect(() => {
     if (!canEdit || seededRef.current) return;
-    if (localStorage.getItem(`facility-seed-v52-${workspaceId}`)) return;
+    if (localStorage.getItem(`facility-seed-v53-${workspaceId}`)) return;
     seededRef.current = true;
     void (async () => {
       try {
+        const existingCards = new Set((await getDocs(collection(db, 'workspaces', workspaceId, 'facilityCards'))).docs.map((d) => d.id));
+        const existingTemplates = new Set((await getDocs(collection(db, 'workspaces', workspaceId, 'facilityTemplates'))).docs.map((d) => d.id));
+        const existingWater = new Set((await getDocs(collection(db, 'workspaces', workspaceId, 'facilityWater'))).docs.map((d) => d.id));
         for (const c of FACILITY_SEED.cards) {
           const ref = doc(db, 'workspaces', workspaceId, 'facilityCards', c.id);
-          if (!(await getDoc(ref)).exists()) {
+          if (!existingCards.has(c.id)) {
             await setDoc(ref, {
               date: c.date, title: c.title, folderId: '', text: c.text, done: c.done,
               order: c.order, source: 'notion', category: c.category, kind: c.kind,
@@ -212,7 +222,7 @@ export function FacilityView({
         }
         for (const t of FACILITY_SEED.templates) {
           const ref = doc(db, 'workspaces', workspaceId, 'facilityTemplates', t.id);
-          if (!(await getDoc(ref)).exists()) {
+          if (!existingTemplates.has(t.id)) {
             await setDoc(ref, {
               title: t.title, text: t.text, category: t.category, kind: t.kind,
               cycle: t.cycle, cycleDay: t.cycleDay, enabled: t.enabled, order: t.order,
@@ -222,7 +232,17 @@ export function FacilityView({
             });
           }
         }
-        localStorage.setItem(`facility-seed-v52-${workspaceId}`, '1');
+        for (const w of FACILITY_SEED.water) {
+          const ref = doc(db, 'workspaces', workspaceId, 'facilityWater', w.id);
+          if (!existingWater.has(w.id)) {
+            await setDoc(ref, {
+              date: w.date, qty: w.qty, note: w.note, notionId: w.notionId,
+              createdBy: nickname || '팀원', updatedBy: nickname || '팀원',
+              createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+            });
+          }
+        }
+        localStorage.setItem(`facility-seed-v53-${workspaceId}`, '1');
       } catch { seededRef.current = false; }
     })();
   }, [canEdit, workspaceId, nickname]);
@@ -411,6 +431,8 @@ export function FacilityView({
               </div>
             </section>
 
+            <WaterCard workspaceId={workspaceId} nickname={nickname} canEdit={canEdit}
+              selected={selected} onToast={onToast} />
             <section className="flex gap-2">
               <input value={search} onChange={(e) => setSearch(e.target.value)}
                 onKeyDown={(e) => { if (e.key === 'Enter') void runSearch(); }}
@@ -914,5 +936,99 @@ function TemplateTextEditor({ template, canEdit, onSave }: {
         timer.current = window.setTimeout(() => onSave(e.target.value), 700);
       }}
       className="w-full resize-y rounded-xl border border-slate-200 px-3 py-2.5 text-sm leading-relaxed read-only:bg-slate-50" />
+  );
+}
+
+function WaterCard({ workspaceId, nickname, canEdit, selected, onToast }: {
+  workspaceId: string; nickname: string; canEdit: boolean; selected: string;
+  onToast: (m: string, k?: 'default' | 'error') => void;
+}) {
+  const [rows, setRows] = useState<WaterRow[]>([]);
+  const [open, setOpen] = useState(false);
+  useEffect(() => onSnapshot(
+    query(collection(db, 'workspaces', workspaceId, 'facilityWater'), limit(500)),
+    (snap) => {
+      const next: WaterRow[] = [];
+      snap.forEach((d) => {
+        const data = d.data();
+        if (typeof data.date === 'string' && typeof data.qty === 'number') {
+          next.push({ id: d.id, date: data.date, qty: data.qty,
+            note: typeof data.note === 'string' ? data.note : '',
+            notionId: typeof data.notionId === 'string' ? data.notionId : '' });
+        }
+      });
+      setRows(next.sort((a, b) => b.date.localeCompare(a.date)));
+    }, () => undefined), [workspaceId]);
+  const totals = waterTotals(rows, selected);
+  const monday = mondayOf(selected);
+  const mondayRow = rows.find((r) => r.date === monday && !isWaterSettlement(r));
+  const setQty = async (row: WaterRow | undefined, date: string, qty: number) => {
+    if (!canEdit) return;
+    const q = clampWaterQty(qty);
+    try {
+      if (row) {
+        await updateDoc(doc(db, 'workspaces', workspaceId, 'facilityWater', row.id),
+          { qty: q, updatedBy: nickname || '팀원', updatedAt: serverTimestamp() });
+      } else {
+        await setDoc(doc(db, 'workspaces', workspaceId, 'facilityWater', `water-${date}`), {
+          date, qty: q, note: '', notionId: '',
+          createdBy: nickname || '팀원', updatedBy: nickname || '팀원',
+          createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+        });
+      }
+    } catch { onToast('물 수량을 저장하지 못했습니다.', 'error'); }
+  };
+  const qtyControl = (row: WaterRow | undefined, date: string) => {
+    const qty = row ? row.qty : 1;
+    return (
+      <span className="flex items-center gap-1">
+        <button type="button" disabled={!canEdit || qty <= 0} aria-label="수량 줄이기"
+          onClick={() => void setQty(row, date, qty - 1)}
+          className="w-7 h-7 rounded-lg bg-slate-100 font-bold disabled:opacity-40">-</button>
+        <span className="w-8 text-center text-sm font-bold">{row ? qty : '1?'}</span>
+        <button type="button" disabled={!canEdit || qty >= 2} aria-label="수량 늘리기"
+          onClick={() => void setQty(row, date, qty + 1)}
+          className="w-7 h-7 rounded-lg bg-slate-100 font-bold disabled:opacity-40">+</button>
+      </span>
+    );
+  };
+  return (
+    <section className="bg-white border-2 border-sky-300 rounded-2xl overflow-hidden">
+      <button type="button" className="w-full text-left px-3 py-3" onClick={() => setOpen(!open)}>
+        <p className="text-sm font-bold text-slate-900">💧 물 입고</p>
+        <p className="text-[11px] text-slate-500 mt-0.5">
+          매주 월요일 · 개당 {WATER_UNIT_PRICE.toLocaleString()}원 · {totals.label} 합계 {totals.qty}개 · {totals.amount.toLocaleString()}원
+        </p>
+      </button>
+      {open && (
+        <div className="border-t border-slate-100 px-3 py-3 space-y-2">
+          <div className="flex items-center justify-between gap-2 bg-sky-50 rounded-xl px-3 py-2">
+            <span className="text-xs font-bold text-slate-800">
+              이번 주 월요일 {formatDateLabel(monday)} {mondayRow ? '' : '(아직 체크 안 함, 기본 1개)'}
+            </span>
+            {qtyControl(mondayRow, monday)}
+          </div>
+          <div className="grid grid-cols-[1fr_auto_auto] gap-x-3 gap-y-1 text-xs items-center">
+            <span className="font-bold text-slate-400">날짜</span>
+            <span className="font-bold text-slate-400">수량</span>
+            <span className="font-bold text-slate-400">가격</span>
+            {rows.slice(0, 30).map((r) => (
+              <Fragment key={r.id}>
+                <span key={`${r.id}-d`} className="text-slate-700">{r.date}{r.note ? ` · ${r.note}` : ''}</span>
+                {isWaterSettlement(r)
+                  ? <span key={`${r.id}-q`} className="text-slate-400">{r.qty}개 정산</span>
+                  : qtyControl(r, r.date)}
+                <span key={`${r.id}-p`} className="text-right text-slate-700">
+                  {(r.qty * WATER_UNIT_PRICE).toLocaleString()}원
+                </span>
+              </Fragment>
+            ))}
+          </div>
+          <p className="text-xs font-bold text-slate-900">
+            {totals.label}: 총 {totals.qty}개 · {totals.amount.toLocaleString()}원
+          </p>
+        </div>
+      )}
+    </section>
   );
 }
