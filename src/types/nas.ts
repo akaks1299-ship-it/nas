@@ -18,6 +18,7 @@ export type ActivityAction =
   | 'join_team';
 
 export type NavSection =
+  | 'facility'
   | 'drive'
   | 'recent'
   | 'starred'

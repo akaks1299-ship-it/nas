@@ -55,24 +55,6 @@ interface HwpPreviewProps {
 }
 
 /**
- * 마우스로 내용을 끌었을 때 함께 스크롤할 가장 가까운 스크롤 부모를 찾습니다.
- * (상세 패널 본문의 단일 스크롤 컨테이너, 전체화면의 overflow-auto 컨테이너)
- */
-function findScrollableAncestor(start: HTMLElement | null): HTMLElement | null {
-  let el = start?.parentElement ?? null;
-  while (el && el !== document.body) {
-    const cs = getComputedStyle(el);
-    const scrollY =
-      (cs.overflowY === 'auto' || cs.overflowY === 'scroll') && el.scrollHeight > el.clientHeight + 1;
-    const scrollX =
-      (cs.overflowX === 'auto' || cs.overflowX === 'scroll') && el.scrollWidth > el.clientWidth + 1;
-    if (scrollY || scrollX) return el;
-    el = el.parentElement;
-  }
-  return null;
-}
-
-/**
  * 한글(.hwp/.hwpx) 미리보기.
  * 페이지를 SVG로 그려 흰 배경 카드로 보여줍니다. 처음 20페이지까지만 그리고
  * 나머지는 "더보기"로 이어서 그립니다(페이지 많은 문서에서 멈춤 방지).
@@ -84,77 +66,6 @@ export function HwpPreview({ blob, fileName }: HwpPreviewProps) {
   const [error, setError] = useState<string | null>(null);
   const [renderingMore, setRenderingMore] = useState(false);
   const docRef = useRef<HwpDocHandle | null>(null);
-  // 데스크톱 마우스 드래그(끌어서 스크롤). 터치 스크롤은 브라우저 기본 동작을 그대로 둡니다.
-  const panRef = useRef<{
-    el: HTMLElement;
-    captureEl: HTMLElement;
-    startX: number;
-    startY: number;
-    scrollLeft: number;
-    scrollTop: number;
-    pointerId: number;
-    moved: boolean;
-    captured: boolean;
-  } | null>(null);
-  const [panning, setPanning] = useState(false);
-
-  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (e.pointerType !== 'mouse' || e.button !== 0) return;
-    // 전체화면 뷰어 안에서는 FullscreenViewer가 마우스 드래그 스크롤을 처리합니다.
-    if ((e.target as Element | null)?.closest('[data-fullscreen-viewer]')) return;
-    const scroller = findScrollableAncestor(e.currentTarget);
-    if (!scroller) return;
-    panRef.current = {
-      el: scroller,
-      captureEl: e.currentTarget,
-      startX: e.clientX,
-      startY: e.clientY,
-      scrollLeft: scroller.scrollLeft,
-      scrollTop: scroller.scrollTop,
-      pointerId: e.pointerId,
-      moved: false,
-      captured: false,
-    };
-  };
-
-  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    const pan = panRef.current;
-    if (!pan || pan.pointerId !== e.pointerId) return;
-    const dx = e.clientX - pan.startX;
-    const dy = e.clientY - pan.startY;
-    // 실제로 4px 넘게 끌었을 때만 드래그 스크롤·포인터 캡처를 시작합니다.
-    // (클릭·마우스 휠·텍스트 선택을 전혀 방해하지 않습니다.)
-    if (!pan.moved) {
-      if (Math.hypot(dx, dy) <= 4) return;
-      pan.moved = true;
-      // 끌기 전 첫 몇 px 사이에 생긴 텍스트 선택을 정리합니다(드래그 스크롤 중 선택 방해 방지).
-      window.getSelection()?.removeAllRanges();
-      setPanning(true);
-      try {
-        pan.captureEl.setPointerCapture(pan.pointerId);
-        pan.captured = true;
-      } catch {
-        // 포인터 캡처를 지원하지 않는 환경은 그냥 진행합니다.
-      }
-    }
-    pan.el.scrollTop = pan.scrollTop - dy;
-    pan.el.scrollLeft = pan.scrollLeft - dx;
-    e.preventDefault();
-  };
-
-  const handlePointerEnd = (e: React.PointerEvent<HTMLDivElement>) => {
-    const pan = panRef.current;
-    if (!pan || pan.pointerId !== e.pointerId) return;
-    panRef.current = null;
-    if (pan.moved) setPanning(false);
-    if (pan.captured) {
-      try {
-        pan.captureEl.releasePointerCapture(pan.pointerId);
-      } catch {
-        // 이미 해제됐거나 미지원이면 무시합니다.
-      }
-    }
-  };
 
   useEffect(() => {
     let active = true;
@@ -250,15 +161,7 @@ export function HwpPreview({ blob, fileName }: HwpPreviewProps) {
   }
 
   return (
-    <div
-      data-hwp-preview=""
-      className={`space-y-3 rounded-lg ${panning ? 'cursor-grabbing select-none' : 'cursor-grab'}`}
-      style={{ touchAction: 'pan-x pan-y' }}
-      onPointerDown={handlePointerDown}
-      onPointerMove={handlePointerMove}
-      onPointerUp={handlePointerEnd}
-      onPointerCancel={handlePointerEnd}
-    >
+    <div className="space-y-3">
       {pages.map((svg, i) => (
         <div key={i} className="rounded-lg border border-slate-200 bg-white shadow-sm overflow-hidden">
           <div

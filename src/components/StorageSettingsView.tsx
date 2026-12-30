@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import type { User } from 'firebase/auth';
 import {
   CheckCircle2,
@@ -10,7 +10,6 @@ import {
   HardDrive,
   Lock,
   RefreshCw,
-  Search,
   ShieldAlert,
   Unlink,
 } from 'lucide-react';
@@ -108,10 +107,6 @@ export function StorageSettingsView({
   const [testing, setTesting] = useState(false);
   const [saving, setSaving] = useState(false);
   const [migratingAll, setMigratingAll] = useState(false);
-  // 활동 로그 표시: 최근 200건(서버 구독 한도)까지 두고, 처음 50건만 보여 준 뒤 '더 보기'로 50건씩 펼칩니다.
-  const [activityLimit, setActivityLimit] = useState(50);
-  const [activityQuery, setActivityQuery] = useState('');
-  const ACTIVITY_PAGE_SIZE = 50;
   const [testResult, setTestResult] = useState<{
     ok: boolean;
     message: string;
@@ -133,16 +128,6 @@ export function StorageSettingsView({
   const githubFiles = activeFiles.filter((n) => n.storageProvider === 'github');
   const inlineFiles = activeFiles.filter((n) => n.storageProvider === 'firebase_inline');
   const externalFiles = activeFiles.filter((n) => n.storageProvider === 'external_link');
-
-  // 활동 로그 검색(파일명·내용·사용자 이름/호칭) — 입력한 검색어로 걸러 최신순 그대로 보여 줍니다.
-  const filteredActivities = useMemo(() => {
-    const q = activityQuery.trim().toLowerCase();
-    if (!q) return activities;
-    return activities.filter((act) =>
-      [act.targetName, act.details, act.actorName].some((v) => (v || '').toLowerCase().includes(q))
-    );
-  }, [activities, activityQuery]);
-  const visibleActivities = filteredActivities.slice(0, activityLimit);
 
   useEffect(() => {
     if (githubConfig && isR2StorageConfig(githubConfig)) {
@@ -1155,98 +1140,41 @@ export function StorageSettingsView({
 
         {/* Workspace Audit Activity Log */}
         <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-          <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h2 className="text-sm font-semibold text-slate-900">최근 사내 NAS 활동 로그</h2>
-              <p className="text-[11px] text-slate-500 mt-0.5">
-                최신순으로 최대 {activities.length}건까지 표시합니다.
-                {activityQuery.trim() ? ` 검색 결과 ${filteredActivities.length}건` : ''}
-              </p>
-            </div>
-            <div className="flex items-center gap-2">
-              <div className="relative">
-                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type="search"
-                  value={activityQuery}
-                  onChange={(e) => {
-                    setActivityQuery(e.target.value);
-                    setActivityLimit(ACTIVITY_PAGE_SIZE);
-                  }}
-                  placeholder="파일명·내용·사용자 검색"
-                  aria-label="활동 로그 검색"
-                  className="w-48 sm:w-56 pl-8 pr-2.5 py-1.5 text-xs border border-slate-300 rounded-lg focus:outline-none focus:border-blue-600"
-                />
-              </div>
-              <span className="text-xs font-mono tabular-nums text-slate-500 whitespace-nowrap">
-                {visibleActivities.length} / {filteredActivities.length}건
-              </span>
-            </div>
+          <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
+            <h2 className="text-sm font-semibold text-slate-900">최근 사내 NAS 활동 로그</h2>
+            <span className="text-xs font-mono tabular-nums text-slate-500">최근 {activities.length}건</span>
           </div>
-          {filteredActivities.length === 0 ? (
-            <div className="p-8 text-center text-xs text-slate-500">
-              {activityQuery.trim() ? '검색어와 일치하는 활동이 없습니다.' : '아직 기록된 활동이 없습니다.'}
-            </div>
+          {activities.length === 0 ? (
+            <div className="p-8 text-center text-xs text-slate-500">아직 기록된 활동이 없습니다.</div>
           ) : (
-            <>
-              {/* 데스크톱: 표 */}
-              <div className="hidden md:block overflow-x-auto">
-                <table className="w-full text-left border-collapse text-xs">
-                  <thead>
-                    <tr className="bg-slate-50/80 border-b border-slate-200 text-slate-500 font-medium">
-                      <th className="py-2.5 px-4">일시</th>
-                      <th className="py-2.5 px-4">사용자</th>
-                      <th className="py-2.5 px-4">대상</th>
-                      <th className="py-2.5 px-4">내용</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {visibleActivities.map((act) => (
-                      <tr key={act.id} className="hover:bg-slate-50">
-                        <td className="py-2.5 px-4 font-mono tabular-nums text-slate-500 whitespace-nowrap">
-                          {formatTimestamp(act.createdAt)}
-                        </td>
-                        <td className="py-2.5 px-4 font-medium text-slate-900 whitespace-nowrap">
-                          {act.actorName}
-                        </td>
-                        <td className="py-2.5 px-4 text-slate-800 max-w-[220px] truncate">
-                          {act.targetName}
-                        </td>
-                        <td className="py-2.5 px-4 text-slate-600">{act.details}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-              {/* 모바일: 카드 목록 */}
-              <ul className="md:hidden divide-y divide-slate-100">
-                {visibleActivities.map((act) => (
-                  <li key={act.id} className="px-4 py-3">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-semibold text-slate-900 truncate">{act.actorName}</span>
-                      <span className="text-[11px] font-mono tabular-nums text-slate-500 whitespace-nowrap">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="bg-slate-50/80 border-b border-slate-200 text-slate-500 font-medium">
+                    <th className="py-2.5 px-4">일시</th>
+                    <th className="py-2.5 px-4">사용자</th>
+                    <th className="py-2.5 px-4">대상</th>
+                    <th className="py-2.5 px-4">내용</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {activities.slice(0, 20).map((act) => (
+                    <tr key={act.id} className="hover:bg-slate-50">
+                      <td className="py-2.5 px-4 font-mono tabular-nums text-slate-500 whitespace-nowrap">
                         {formatTimestamp(act.createdAt)}
-                      </span>
-                    </div>
-                    <p className="text-xs font-medium text-slate-800 mt-1 break-all">{act.targetName}</p>
-                    <p className="text-[11px] text-slate-500 mt-0.5 break-words">{act.details}</p>
-                  </li>
-                ))}
-              </ul>
-              {filteredActivities.length > visibleActivities.length && (
-                <div className="px-4 py-3 border-t border-slate-200 flex justify-center">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setActivityLimit((prev) => Math.min(prev + ACTIVITY_PAGE_SIZE, activities.length))
-                    }
-                    className="px-4 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors"
-                  >
-                    더 보기 ({Math.min(ACTIVITY_PAGE_SIZE, filteredActivities.length - visibleActivities.length)}건)
-                  </button>
-                </div>
-              )}
-            </>
+                      </td>
+                      <td className="py-2.5 px-4 font-medium text-slate-900 whitespace-nowrap">
+                        {act.actorName}
+                      </td>
+                      <td className="py-2.5 px-4 text-slate-800 max-w-[220px] truncate">
+                        {act.targetName}
+                      </td>
+                      <td className="py-2.5 px-4 text-slate-600">{act.details}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           )}
         </div>
       </div>

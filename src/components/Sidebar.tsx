@@ -1,6 +1,7 @@
 import type { User } from 'firebase/auth';
 import {
   ChevronDown,
+  ClipboardList,
   Clock,
   FolderOpen,
   GitBranch,
@@ -17,7 +18,7 @@ import {
 import { useState } from 'react';
 import type { NavSection, StorageEngine, UserMembershipRef, Workspace, WorkspaceRole } from '../types/nas';
 import type { OneDriveQuota } from '../lib/onedriveStorage';
-import { canAdminWorkspace, formatBytes, getRoleLabel } from '../lib/validation';
+import { formatBytes, getRoleLabel } from '../lib/validation';
 import { InstallAppButton } from './InstallAppButton';
 import { PushNotificationToggle } from './PushNotificationToggle';
 
@@ -90,6 +91,7 @@ export function Sidebar({
           : '빠른 저장 모드';
 
   const driveItems: { id: NavSection; label: string; icon: typeof FolderOpen; count?: number }[] = [
+    { id: 'facility', label: '시설관리', icon: ClipboardList },
     { id: 'drive', label: '전체 파일', icon: FolderOpen, count: counts.allFiles },
     { id: 'recent', label: '최근 파일', icon: Clock },
     { id: 'starred', label: '중요 파일', icon: Star, count: counts.starred },
@@ -97,11 +99,9 @@ export function Sidebar({
     { id: 'trash', label: '휴지통', icon: Trash2, count: counts.trash },
   ];
 
-  // '저장소 연동'은 관리자(owner/admin)에게만 보입니다. (비관리자에게는 숨김)
-  const isAdmin = canAdminWorkspace(currentRole);
   const adminItems: { id: NavSection; label: string; icon: typeof Users; count?: number }[] = [
     { id: 'team', label: '팀원 및 권한', icon: Users, count: counts.members },
-    ...(isAdmin ? [{ id: 'storage' as NavSection, label: '저장소 연동', icon: GitBranch }] : []),
+    { id: 'storage', label: '저장소 연동', icon: GitBranch },
   ];
 
   const content = (
@@ -319,7 +319,7 @@ export function Sidebar({
                   ? `GitHub · ${activeWorkspace.githubRepoLabel}`
                   : 'Firebase 빠른 저장소 · 파일당 500KB'}
           </p>
-          {!activeWorkspace.githubConnected && isAdmin && (
+          {!activeWorkspace.githubConnected && (
             <button
               type="button"
               onClick={() => {

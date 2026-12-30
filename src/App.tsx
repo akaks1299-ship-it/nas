@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   collection,
@@ -6,7 +6,6 @@ import {
   getDoc,
   limit,
   onSnapshot,
-  orderBy,
   query,
   where,
 } from 'firebase/firestore';
@@ -77,6 +76,7 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { InstallAppButton } from './components/InstallAppButton';
 import { DownloadProgressOverlay, type DownloadJobState } from './components/DownloadProgressOverlay';
 import { MultiDownloadChoiceModal } from './components/MultiDownloadChoiceModal';
+import { FacilityView } from './components/FacilityView';
 import { FileExplorer } from './components/FileExplorer';
 import { FileInspectorDrawer } from './components/FileInspectorDrawer';
 import { LoginView } from './components/LoginView';
@@ -381,15 +381,12 @@ function NasWorkspaceApp() {
       }
     );
 
-    // 활동 로그는 workspaces/{id}/activities 하위 컬렉션이라 이미 워크스페이스로 범위가 한정됩니다.
-    // 규칙(list)도 컬렉션 단위로 멤버에게 허용하므로 where('workspaceId') 없이 createdAt 내림차순
-    // 단일 필드 인덱스만으로 최신 200건을 가져옵니다(복합 인덱스 불필요).
     const actPath = `workspaces/${activeWorkspaceId}/activities`;
     const unsubAct = onSnapshot(
       query(
         collection(db, 'workspaces', activeWorkspaceId, 'activities'),
-        orderBy('createdAt', 'desc'),
-        limit(200)
+        where('workspaceId', '==', activeWorkspaceId),
+        limit(50)
       ),
       (snap) => {
         const list = snap.docs
@@ -418,54 +415,6 @@ function NasWorkspaceApp() {
     const found = members.find((m) => m.uid === uid);
     return found?.role ?? null;
   }, [members, uid]);
-
-  // '저장소 연동'은 관리자(owner/admin) 전용 메뉴입니다. 권한이 확인된 비관리자가
-  // 이전 화면 상태 등으로 남아 있으면 전체 파일 화면으로 돌려보냅니다.
-  useEffect(() => {
-    if (activeNav === 'storage' && currentRole !== null && !canAdminWorkspace(currentRole)) {
-      setActiveNav('drive');
-    }
-  }, [activeNav, currentRole]);
-
-  // 상세 패널(파일/폴더 상세) 닫기: Esc 키
-  // 캡처 단계에서 먼저 처리해, 목록의 키보드 포커스만 지우고 끝나는 일(두 번 눌러야 닫힘)을 막습니다.
-  // 전체화면 미리보기·모달·우클릭 메뉴·입력칸이 열려 있으면 그쪽이 먼저 Esc를 처리합니다.
-  useEffect(() => {
-    if (!selectedNodeId) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || e.isComposing) return;
-      if (document.querySelector('[data-fullscreen-viewer], [role="dialog"], [role="menu"]')) return;
-      if (nicknameEditOpen || quickMemoOpen || drawerMoveTargets || multiDownloadChoice || downloadJob) return;
-      const target = e.target as HTMLElement | null;
-      if (
-        target &&
-        typeof target.closest === 'function' &&
-        target.closest('input, textarea, select, [contenteditable="true"]')
-      ) {
-        return;
-      }
-      e.preventDefault();
-      setSelectedNodeId(null);
-    };
-    window.addEventListener('keydown', onKeyDown, true);
-    return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [selectedNodeId, nicknameEditOpen, quickMemoOpen, drawerMoveTargets, multiDownloadChoice, downloadJob]);
-
-  // 상세 패널 바깥(목록 배경 등)을 누르면 상세 패널을 닫습니다.
-  // 파일·폴더 행/카드(data-node-id)나 버튼·입력·메뉴 같은 조작 요소는 그대로 동작시킵니다.
-  const handleWorkspaceBackgroundClick = (e: ReactMouseEvent<HTMLDivElement>) => {
-    if (!selectedNodeId) return;
-    const target = e.target as HTMLElement | null;
-    if (!target) return;
-    if (
-      target.closest(
-        '[data-file-inspector], [data-node-id], button, a, input, textarea, select, label, [role="dialog"], [role="menu"], [data-context-menu]'
-      )
-    ) {
-      return;
-    }
-    setSelectedNodeId(null);
-  };
 
   // 현재 워크스페이스에서 내가 정한 호칭 (회원 문서의 department 필드)
   const myMember = useMemo(
@@ -1451,7 +1400,7 @@ function NasWorkspaceApp() {
         )}
 
         {/* Main Workspace Split (Content + Inspector Drawer) */}
-        <div className="flex-1 flex min-h-0 overflow-hidden" onClick={handleWorkspaceBackgroundClick}>
+        <div className="flex-1 flex min-h-0 overflow-hidden">
           {workspace ? (
             <>
               {(activeNav === 'drive' ||
@@ -1547,9 +1496,19 @@ function NasWorkspaceApp() {
                   onBulkTrashOrRestore={handleBulkTrashOrRestore}
                   onBulkPermanentDelete={handleBulkPermanentDelete}
                   onMoveNodes={handleMoveNodes}
-                  onOpenStorageSetup={() => {
-                    if (canAdminWorkspace(currentRole)) setActiveNav('storage');
-                  }}
+                  onOpenStorageSetup={() => setActiveNav('storage')}
+                />
+              )}
+
+              {activeNav === 'facility' && (
+                <FacilityView
+                  workspaceId={workspace.id}
+                  user={user}
+                  nickname={myNickname || user.displayName || '팀원'}
+                  canEdit={canEditWorkspace(currentRole)}
+                  githubConfig={githubConfig}
+                  nodes={nodes}
+                  onToast={showToast}
                 />
               )}
 
@@ -1575,7 +1534,7 @@ function NasWorkspaceApp() {
                 />
               )}
 
-              {activeNav === 'storage' && canAdminWorkspace(currentRole) && (
+              {activeNav === 'storage' && (
                 <StorageSettingsView
                   workspace={workspace}
                   user={user}

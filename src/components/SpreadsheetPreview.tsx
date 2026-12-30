@@ -130,8 +130,7 @@ export function SpreadsheetPreview({ blob, fileName }: SpreadsheetPreviewProps) 
           ))}
         </div>
       )}
-      {/* 넓은 표는 2D 스크롤이 필요해 상자를 유지하되, 끝에 닿으면 상세 패널로 휠이 이어지게 합니다. */}
-      <div className="max-h-[65vh] overflow-auto" style={{ overscrollBehaviorY: 'auto' }}>
+      <div className="max-h-[65vh] overflow-auto">
         {sheet.rows.length === 0 ? (
           <p className="p-6 text-center text-xs text-slate-500">빈 시트입니다.</p>
         ) : (

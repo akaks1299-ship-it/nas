@@ -200,20 +200,6 @@ export function isPdfPreviewable(mimeType: string, name: string): boolean {
   return (mimeType || '').toLowerCase().includes('pdf') || name.toLowerCase().endsWith('.pdf');
 }
 
-/** 오디오 미리보기 최대 파일 크기 (50MB) */
-export const AUDIO_PREVIEW_MAX_BYTES = 50 * 1024 * 1024;
-
-/**
- * 브라우저 <audio>로 바로 재생할 수 있는 오디오 파일인지 확인합니다.
- * .webm은 MIME이 audio/webm일 때만 오디오로 보고, video/webm은 동영상 미리보기로 둡니다.
- */
-export function isAudioPreviewable(mimeType: string, name: string): boolean {
-  const lowerMime = (mimeType || '').toLowerCase();
-  const ext = (name.split('.').pop() || '').toLowerCase();
-  if (lowerMime.startsWith('audio/')) return true;
-  return ['mp3', 'wav', 'm4a', 'ogg', 'aac', 'flac'].includes(ext);
-}
-
 export function getRoleLabel(role: WorkspaceRole): string {
   switch (role) {
     case 'owner':

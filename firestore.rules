@@ -416,6 +416,46 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    // 시설관리 일일업무 (facilityDaily/{yyyy-mm-dd}, facilitySettings/main)
+    // 멤버 전원이 읽고, editor 이상만 쓴다. 날짜 문서 ID가 하루 하나를 보장한다.
+    function isValidFacilityDay(data, dateId) {
+      return data.keys().hasAll([
+          'date', 'text', 'photos', 'duty', 'createdBy', 'updatedBy',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'date', 'text', 'photos', 'duty', 'createdBy', 'updatedBy',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.date == dateId &&
+        dateId.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+        data.text is string && data.text.size() <= 20000 &&
+        data.photos is list && data.photos.size() <= 50 &&
+        data.duty is string && data.duty.size() <= 50 &&
+        data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 50 &&
+        data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 50 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidFacilitySettings(data) {
+      return data.keys().hasAll([
+          'template', 'dutyNames', 'dutyBaseDate', 'dutyBaseIndex',
+          'updatedBy', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'template', 'dutyNames', 'dutyBaseDate', 'dutyBaseIndex',
+          'updatedBy', 'updatedAt'
+        ]) &&
+        data.template is string && data.template.size() <= 10000 &&
+        data.dutyNames is list && data.dutyNames.size() >= 1 && data.dutyNames.size() <= 12 &&
+        data.dutyBaseDate is string &&
+        data.dutyBaseDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+        data.dutyBaseIndex is int && data.dutyBaseIndex >= 0 && data.dutyBaseIndex <= 11 &&
+        data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 50 &&
+        data.updatedAt is timestamp;
+    }
+
     // =========================================================================
     // 1. Admins Collection
     // =========================================================================
@@ -842,6 +882,46 @@ service cloud.firestore {
           incoming().updatedAt == request.time &&
           (isWorkspaceEditor(workspaceId) || isAppAdmin());
         allow delete: if workspaceId != 'bam_personal_chadobeom' && isVerified() && isValidId(workspaceId) && memoId == 'main' &&
+          (isWorkspaceEditor(workspaceId) || isAppAdmin());
+      }
+
+      // 3j. 시설관리 일일업무 (날짜별 기록 + 템플릿/당직 설정)
+      // 읽기: 멤버 전원. 쓰기: editor 이상만 (열람자는 읽기 전용).
+      match /facilityDaily/{dateId} {
+        allow get: if workspaceId != 'bam_personal_chadobeom' && isSignedIn() && isValidId(workspaceId) &&
+          dateId.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+          (isWorkspaceMember(workspaceId) || isAppAdmin());
+        allow list: if workspaceId != 'bam_personal_chadobeom' && isSignedIn() && isValidId(workspaceId) &&
+          (isWorkspaceMember(workspaceId) || isAppAdmin());
+        allow create: if workspaceId != 'bam_personal_chadobeom' && isVerified() && isValidId(workspaceId) &&
+          isValidFacilityDay(incoming(), dateId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          (isWorkspaceEditor(workspaceId) || isAppAdmin());
+        allow update: if workspaceId != 'bam_personal_chadobeom' && isVerified() && isValidId(workspaceId) &&
+          isValidFacilityDay(incoming(), dateId) &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().updatedAt == request.time &&
+          (isWorkspaceEditor(workspaceId) || isAppAdmin());
+        allow delete: if workspaceId != 'bam_personal_chadobeom' && isVerified() && isValidId(workspaceId) &&
+          (isWorkspaceEditor(workspaceId) || isAppAdmin());
+      }
+
+      match /facilitySettings/{settingsId} {
+        allow get: if workspaceId != 'bam_personal_chadobeom' && isSignedIn() && isValidId(workspaceId) && settingsId == 'main' &&
+          (isWorkspaceMember(workspaceId) || isAppAdmin());
+        allow list: if workspaceId != 'bam_personal_chadobeom' && isSignedIn() && isValidId(workspaceId) &&
+          (isWorkspaceMember(workspaceId) || isAppAdmin());
+        allow create: if workspaceId != 'bam_personal_chadobeom' && isVerified() && isValidId(workspaceId) && settingsId == 'main' &&
+          isValidFacilitySettings(incoming()) &&
+          incoming().updatedAt == request.time &&
+          (isWorkspaceEditor(workspaceId) || isAppAdmin());
+        allow update: if workspaceId != 'bam_personal_chadobeom' && isVerified() && isValidId(workspaceId) && settingsId == 'main' &&
+          isValidFacilitySettings(incoming()) &&
+          incoming().updatedAt == request.time &&
+          (isWorkspaceEditor(workspaceId) || isAppAdmin());
+        allow delete: if workspaceId != 'bam_personal_chadobeom' && isVerified() && isValidId(workspaceId) && settingsId == 'main' &&
           (isWorkspaceEditor(workspaceId) || isAppAdmin());
       }
     }

@@ -20,7 +20,6 @@ import {
   List,
   MoreVertical,
   Pencil,
-  RefreshCw,
   RotateCcw,
   Search,
   Star,
@@ -44,13 +43,6 @@ import { isVideoFile } from '../lib/videoPreview';
 import { buildFolderStats, folderSizeShort, folderSizeText, folderSizeTitle } from '../lib/folderSize';
 import { trashDaysLeftBadge, trashDaysLeftText } from '../lib/trashRetention';
 import { APP_VERSION } from '../lib/version';
-import { refreshLatestVersion } from '../lib/appRefresh';
-import {
-  PULL_REFRESH_THRESHOLD,
-  classifyPullGesture,
-  dampedPullDistance,
-  shouldTriggerPullRefresh,
-} from '../lib/pullToRefresh';
 import {
   DAILY_WORK_FOLDER_DEFAULT,
   buildWorkFolderTitle,
@@ -290,15 +282,6 @@ export function FileExplorer({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const photoInputRef = useRef<HTMLInputElement | null>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
-  // 메인 목록 스크롤 컨테이너 — 당겨서 새로고침(v51)은 이 컨테이너가 맨 위일 때만 동작합니다.
-  const scrollRef = useRef<HTMLDivElement | null>(null);
-  // 버전 배지 옆 새로고침 아이콘의 회전 상태
-  const [manualRefreshing, setManualRefreshing] = useState(false);
-  // 당겨서 새로고침 인디케이터 상태
-  const [pullDistance, setPullDistance] = useState(0);
-  const [pullRefreshing, setPullRefreshing] = useState(false);
-  const pullStartRef = useRef<{ startX: number; startY: number } | null>(null);
-  const pullDistanceRef = useRef(0);
   // webkitdirectory 폴더 선택을 지원하지 않는 환경(일부 모바일 브라우저)에서는 버튼을 숨깁니다.
   const [folderUploadSupported] = useState(
     () => typeof document !== 'undefined' && 'webkitdirectory' in document.createElement('input')
@@ -400,119 +383,6 @@ export function FileExplorer({
 
   const canEdit = canEditWorkspace(currentRole);
   const isAdmin = canAdminWorkspace(currentRole);
-
-  // 당겨서 새로고침은 파일 미리보기(상세 패널)·모달·선택 모드·드래그 중에는 발동하지 않습니다.
-  const pullRefreshBlocked =
-    Boolean(selectedNodeId) ||
-    selectionMode ||
-    loading ||
-    pullRefreshing ||
-    Boolean(pendingPhotoFiles) ||
-    textModalOpen ||
-    newFolderOpen ||
-    linkModalOpen ||
-    Boolean(editNode) ||
-    emptyTrashOpen ||
-    bulkDeleteOpen ||
-    Boolean(moveTargets) ||
-    Boolean(contextMenu) ||
-    draggingIds.length > 0 ||
-    Boolean(touchDrag);
-  const pullBlockedRef = useRef(pullRefreshBlocked);
-  pullBlockedRef.current = pullRefreshBlocked;
-
-  const handleRefreshApp = () => {
-    if (manualRefreshing) return;
-    setManualRefreshing(true);
-    void refreshLatestVersion();
-  };
-
-  // 메인 목록에서만 동작하는 당겨서 새로고침 (파일 보기·미리보기·모달·드래그·가로 스와이프에는 발동하지 않음)
-  useEffect(() => {
-    const scroller = scrollRef.current;
-    if (!scroller) return;
-
-    const resetPull = () => {
-      pullStartRef.current = null;
-      pullDistanceRef.current = 0;
-      setPullDistance(0);
-    };
-
-    // 길게 눌러 선택·핸들 드래그처럼 실제로 드래그 중인 제스처가 있으면 양보합니다.
-    const hasActiveDragGesture = () => {
-      const g = touchGestureRef.current;
-      return Boolean(g && (g.armed || g.dragging || g.fromHandle));
-    };
-
-    const onTouchStart = (e: TouchEvent) => {
-      if (e.touches.length !== 1) {
-        resetPull();
-        return;
-      }
-      if (pullBlockedRef.current || hasActiveDragGesture() || scroller.scrollTop > 0) return;
-      const target = e.target as Element | null;
-      if (
-        target &&
-        typeof target.closest === 'function' &&
-        target.closest(
-          'button, a, input, textarea, select, [contenteditable="true"], .nas-drag-handle, [data-drag-handle], [data-no-pull-refresh]'
-        )
-      ) {
-        return;
-      }
-      const touch = e.touches[0];
-      pullStartRef.current = { startX: touch.clientX, startY: touch.clientY };
-      pullDistanceRef.current = 0;
-      setPullDistance(0);
-    };
-
-    const onTouchMove = (e: TouchEvent) => {
-      const start = pullStartRef.current;
-      if (!start) return;
-      if (e.touches.length !== 1 || pullBlockedRef.current || hasActiveDragGesture() || scroller.scrollTop > 0) {
-        resetPull();
-        return;
-      }
-      const touch = e.touches[0];
-      const dx = touch.clientX - start.startX;
-      const dy = touch.clientY - start.startY;
-      const kind = classifyPullGesture(dx, dy);
-      if (kind === 'cancel') {
-        resetPull();
-        return;
-      }
-      if (kind === 'pull') {
-        const next = dampedPullDistance(dy);
-        pullDistanceRef.current = next;
-        setPullDistance(next);
-      }
-    };
-
-    const onTouchEnd = () => {
-      if (!pullStartRef.current) return;
-      const distance = pullDistanceRef.current;
-      pullStartRef.current = null;
-      pullDistanceRef.current = 0;
-      if (shouldTriggerPullRefresh(distance) && !pullBlockedRef.current) {
-        setPullDistance(0);
-        setPullRefreshing(true);
-        void refreshLatestVersion();
-        return;
-      }
-      setPullDistance(0);
-    };
-
-    scroller.addEventListener('touchstart', onTouchStart, { passive: true });
-    scroller.addEventListener('touchmove', onTouchMove, { passive: true });
-    scroller.addEventListener('touchend', onTouchEnd, { passive: true });
-    scroller.addEventListener('touchcancel', onTouchEnd, { passive: true });
-    return () => {
-      scroller.removeEventListener('touchstart', onTouchStart);
-      scroller.removeEventListener('touchmove', onTouchMove);
-      scroller.removeEventListener('touchend', onTouchEnd);
-      scroller.removeEventListener('touchcancel', onTouchEnd);
-    };
-  }, []);
 
   // 텍스트 파일 최종 이름: 확장자를 쓰지 않았으면 .txt를 붙이고, 끝의 점·공백은 정리합니다.
   const textFileBaseName = textFileName.trim().replace(/[. ]+$/g, '');
@@ -2201,7 +2071,7 @@ export function FileExplorer({
 
   return (
     <div
-      className="flex-1 flex flex-col min-w-0 relative overflow-x-hidden"
+      className="flex-1 flex flex-col min-w-0 relative"
       onDragOver={(e) => {
         if (!canEdit || mode === 'trash') return;
         if (isInternalNodeDrag(e)) return; // 내부 이동 드래그는 폴더·뒤로 가기·경로에서만 받습니다
@@ -2284,8 +2154,8 @@ export function FileExplorer({
       )}
 
       {/* Action & Breadcrumb Header */}
-      <div className="px-4 sm:px-6 py-3 sm:py-4 bg-white border-b border-slate-200 flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-2 sm:gap-4 min-w-0">
-        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 min-w-0 text-sm">
+      <div className="px-4 sm:px-6 py-3 sm:py-4 bg-white border-b border-slate-200 flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-2 sm:gap-4">
+        <div className="flex items-center gap-1.5 min-w-0 text-sm">
           <button
             type="button"
             onClick={() => mode === 'drive' && enterFolder('root')}
@@ -2338,22 +2208,10 @@ export function FileExplorer({
           >
             {APP_VERSION}
           </button>
-          {/* 버전 배지 바로 옆: 최신 버전 새로고침 아이콘 버튼 */}
-          <button
-            type="button"
-            data-refresh-app=""
-            onClick={handleRefreshApp}
-            disabled={manualRefreshing}
-            aria-label="새로고침"
-            title="최신 버전 새로고침"
-            className="ml-0.5 shrink-0 inline-flex items-center justify-center h-7 w-7 rounded-full border border-slate-200 bg-white text-slate-500 hover:text-slate-900 hover:bg-slate-50 active:bg-slate-100 disabled:opacity-60 transition-colors select-none cursor-pointer"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${manualRefreshing ? 'animate-spin' : ''}`} />
-          </button>
         </div>
 
         {mode !== 'trash' && canEdit && (
-          <div className="grid w-full gap-1.5 grid-cols-2 sm:flex sm:w-auto sm:flex-wrap sm:items-center sm:justify-end sm:gap-2 sm:min-w-0 sm:max-w-full">
+          <div className="grid w-full gap-1.5 grid-cols-2 sm:flex sm:w-auto sm:flex-nowrap sm:items-center sm:justify-end sm:gap-2 sm:shrink-0">
             {mode === 'drive' && (
               <button
                 type="button"
@@ -2433,7 +2291,7 @@ export function FileExplorer({
 
       {/* Upload Quality Option: 기본은 사진 자동 압축, 체크 시에만 원본 화질 업로드 */}
       {mode !== 'trash' && canEdit && (
-        <div className="px-4 sm:px-6 py-2 bg-white border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-[11px] sm:text-xs min-w-0">
+        <div className="px-4 sm:px-6 py-2 bg-white border-b border-slate-200 flex items-center justify-between gap-2 text-[11px] sm:text-xs whitespace-nowrap min-w-0">
           <label
             className="inline-flex items-center gap-1.5 cursor-pointer select-none text-slate-800 min-w-0"
             title="체크하면 사진 자동 압축 없이 원본 그대로 업로드합니다"
@@ -2504,7 +2362,7 @@ export function FileExplorer({
           모바일(sm 미만): 1줄 = 검색창 + [목록|격자], 2줄 = 필터 탭 전체 너비
           데스크톱(sm 이상): 검색창 + 필터 탭 + [목록|격자] 한 줄 정렬 (min-w-0으로 겹침 방지) */}
       <div className="px-4 sm:px-6 py-3 bg-white border-b border-slate-200 flex flex-wrap items-center gap-2 sm:gap-3">
-        <div className="relative flex-1 min-w-0 sm:max-w-xs sm:min-w-[110px]">
+        <div className="relative flex-1 min-w-0 sm:max-w-xs">
           <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
           <input
             type="text"
@@ -2515,7 +2373,7 @@ export function FileExplorer({
           />
         </div>
 
-        <div className="order-3 sm:order-none w-full sm:w-auto min-w-0 flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg">
+        <div className="order-3 sm:order-none w-full sm:w-auto sm:flex-1 min-w-0 flex items-center gap-1 p-1 bg-slate-100 rounded-lg overflow-x-auto no-scrollbar">
           {CATEGORY_TABS.map((tab) => (
             <button
               key={tab.id}
@@ -2662,41 +2520,7 @@ export function FileExplorer({
 
       {/* Main Content Area */}
       {/* 모바일은 좌우 여백을 px-4(상단 툴바와 같은 선)로 줄여 이름 칸 폭을 더 확보합니다. */}
-      <div
-        ref={scrollRef}
-        data-main-scroll=""
-        className="relative flex-1 overflow-y-auto overscroll-y-none p-4 sm:p-6"
-      >
-        {/* 메인 목록 맨 위에서만 보이는 당겨서 새로고침 인디케이터 */}
-        {(pullDistance > 0 || pullRefreshing) && (
-          <div
-            data-pull-indicator=""
-            role="status"
-            aria-live="polite"
-            className="pointer-events-none absolute left-1/2 z-20 -translate-x-1/2 inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3 py-1.5 text-[11px] font-semibold text-slate-600 shadow-md select-none"
-            style={{ top: pullRefreshing ? 10 : Math.max(10, pullDistance - 26) }}
-          >
-            <RefreshCw
-              className={`w-3.5 h-3.5 text-blue-600 ${pullRefreshing ? 'animate-spin' : ''}`}
-              style={
-                pullRefreshing
-                  ? undefined
-                  : {
-                      transform: `rotate(${Math.round(
-                        Math.min(1, pullDistance / PULL_REFRESH_THRESHOLD) * 180
-                      )}deg)`,
-                    }
-              }
-            />
-            <span>
-              {pullRefreshing
-                ? '새로고침 중...'
-                : shouldTriggerPullRefresh(pullDistance)
-                  ? '놓으면 새로고침'
-                  : '당겨서 새로고침'}
-            </span>
-          </div>
-        )}
+      <div className="flex-1 overflow-y-auto p-4 sm:p-6">
         {loading ? (
           <div className="bg-white border border-slate-200 rounded-xl overflow-hidden divide-y divide-slate-100">
             {[1, 2, 3, 4, 5].map((i) => (
@@ -2865,7 +2689,7 @@ export function FileExplorer({
                   <th
                     className={`py-2.5 pl-1 pr-2 sm:pr-3 text-right ${
                       mode === 'trash' ? 'w-[5.25rem] sm:w-36' : 'w-[9.75rem] sm:w-36'
-                    } sm:@max-[340px]:w-10 sm:@max-[340px]:pr-1`}
+                    }`}
                   >
                     작업
                   </th>
@@ -3057,7 +2881,7 @@ export function FileExplorer({
                                     title={node.isStarred ? '즐겨찾기 해제' : '즐겨찾기'}
                                     aria-label={node.isStarred ? `${node.name} 즐겨찾기 해제` : `${node.name} 즐겨찾기`}
                                     aria-pressed={node.isStarred}
-                                    className="@max-[340px]:hidden inline-flex p-1 sm:p-1.5 text-slate-400 hover:text-amber-500 rounded-md transition-colors"
+                                    className="inline-flex p-1 sm:p-1.5 text-slate-400 hover:text-amber-500 rounded-md transition-colors"
                                   >
                                     <Star
                                       className={`w-3.5 h-3.5 ${
@@ -3073,7 +2897,7 @@ export function FileExplorer({
                                     onClick={() => onDownloadNode(node)}
                                     title={node.type === 'folder' ? '폴더 통째로 ZIP 다운로드' : '다운로드'}
                                     aria-label={node.type === 'folder' ? `${node.name} 폴더 통째로 ZIP 다운로드` : `${node.name} 다운로드`}
-                                    className="@max-[340px]:hidden inline-flex p-1 sm:p-1.5 text-slate-400 hover:text-slate-900 rounded-md transition-colors"
+                                    className="inline-flex p-1 sm:p-1.5 text-slate-400 hover:text-slate-900 rounded-md transition-colors"
                                   >
                                     <Download className="w-3.5 h-3.5" />
                                   </button>
@@ -3090,7 +2914,7 @@ export function FileExplorer({
                                     }}
                                     title="이름 변경 / 이동"
                                     aria-label={`${node.name} 이름 변경 / 이동`}
-                                    className="@max-[340px]:hidden inline-flex p-1 sm:p-1.5 text-slate-400 hover:text-slate-900 rounded-md transition-colors"
+                                    className="inline-flex p-1 sm:p-1.5 text-slate-400 hover:text-slate-900 rounded-md transition-colors"
                                   >
                                     <Pencil className="w-3.5 h-3.5" />
                                   </button>
@@ -3102,7 +2926,7 @@ export function FileExplorer({
                                     onClick={() => onTrashOrRestore(node, true)}
                                     title="휴지통으로 이동"
                                     aria-label={`${node.name} 휴지통으로 이동`}
-                                    className="@max-[340px]:hidden inline-flex p-1 sm:p-1.5 text-slate-400 hover:text-red-600 rounded-md transition-colors"
+                                    className="inline-flex p-1 sm:p-1.5 text-slate-400 hover:text-red-600 rounded-md transition-colors"
                                   >
                                     <Trash2 className="w-3.5 h-3.5" />
                                   </button>
@@ -3117,7 +2941,7 @@ export function FileExplorer({
                                     onClick={() => onTrashOrRestore(node, false)}
                                     title="복원"
                                     aria-label={`${node.name} 복원`}
-                                    className="@max-[340px]:hidden inline-flex items-center gap-1 p-1 sm:p-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 rounded-md"
+                                    className="inline-flex items-center gap-1 p-1 sm:p-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 rounded-md"
                                   >
                                     <RotateCcw className="w-3.5 h-3.5" />
                                     <span className="hidden sm:inline">복원</span>
@@ -3130,7 +2954,7 @@ export function FileExplorer({
                                     onClick={() => onPermanentDelete(node)}
                                     title="영구 삭제"
                                     aria-label={`${node.name} 영구 삭제`}
-                                    className="@max-[340px]:hidden inline-flex items-center gap-1 p-1 sm:p-1.5 text-xs font-medium text-red-600 hover:bg-red-50 rounded-md"
+                                    className="inline-flex items-center gap-1 p-1 sm:p-1.5 text-xs font-medium text-red-600 hover:bg-red-50 rounded-md"
                                   >
                                     <Trash2 className="w-3.5 h-3.5" />
                                     <span className="hidden sm:inline">영구 삭제</span>
@@ -3188,7 +3012,6 @@ export function FileExplorer({
               const isChecked = selectionMode && selectedIds.has(node.id);
               const sourceFolder = sourceFolderLabel(node);
               const canDeleteThis = isAdmin || (canEdit && node.createdBy === currentUserId);
-              const isImageCard = isImageThumbnailNode(node);
               return (
                 <div
                   key={node.id}
@@ -3222,9 +3045,7 @@ export function FileExplorer({
                   style={
                     draggingIds.includes(node.id) ? { touchAction: 'none' } : undefined
                   }
-                  className={`bg-white rounded-xl border transition-colors cursor-pointer flex flex-col overflow-hidden ${
-                    isImageCard ? '' : 'p-4 justify-between gap-3'
-                  } ${
+                  className={`p-4 bg-white rounded-xl border transition-colors cursor-pointer flex flex-col justify-between gap-3 ${
                     mode === 'drive' && canEdit ? 'nas-drag-item' : ''
                   } ${
                     dragOverKey === node.id
@@ -3238,125 +3059,94 @@ export function FileExplorer({
                             : 'border-slate-200 hover:border-slate-300'
                   } ${draggingIds.includes(node.id) ? 'opacity-60' : ''}`}
                 >
-                  {isImageCard ? (
-                    /* 이미지 카드: 썸네일을 카드 상단·좌우 끝까지 꽉 채우고, 핸들·체크박스·별표만 사진 위에 띄웁니다. */
-                    <div className="relative w-full">
-                      <NodeThumbnail
-                        workspaceId={workspaceId}
-                        node={node}
-                        githubConfig={githubConfig}
-                        variant="grid"
-                      />
-                      <div className="absolute top-1.5 left-1.5 flex items-center gap-1">
-                        {mode === 'drive' && canEdit && (
-                          <button
-                            type="button"
-                            data-drag-handle={node.id}
-                            draggable={false}
-                            onPointerDown={(e) => handleDragHandlePointerDown(e, node)}
-                            aria-label={`${node.name} 끌어서 이동`}
-                            title="잡아서 폴더로 끌어 이동"
-                            onTouchStart={(e) => handleDragHandleTouchStart(e, node)}
-                            onClick={handleDragHandleClick}
-                            onContextMenu={(e) => e.preventDefault()}
-                            style={{ touchAction: 'none' }}
-                            className="nas-drag-handle inline-flex shrink-0 items-center justify-center p-1.5 bg-white/90 border border-slate-200 text-slate-500 hover:text-slate-900 rounded-md shadow-xs cursor-grab active:cursor-grabbing"
-                          >
-                            <GripVertical className="w-3.5 h-3.5" />
-                          </button>
-                        )}
-                        {selectionMode && (
-                          <input
-                            type="checkbox"
-                            checked={isChecked}
-                            onClick={(e) => e.stopPropagation()}
-                            onChange={() => {
-                              toggleSelected(node.id);
-                              lastAnchorIdRef.current = node.id;
-                            }}
-                            aria-label={`${node.name} 선택`}
-                            className="h-4 w-4 shrink-0 rounded border-slate-300 accent-blue-600 cursor-pointer shadow-xs"
-                          />
-                        )}
-                      </div>
-                      {mode !== 'trash' && canEdit && !selectionMode && (
-                        <button
-                          type="button"
-                          data-action="star"
-                          aria-label={node.isStarred ? `${node.name} 즐겨찾기 해제` : `${node.name} 즐겨찾기`}
-                          aria-pressed={node.isStarred}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onToggleStar(node);
+                  <div className="flex items-start gap-1.5">
+                    {mode === 'drive' && canEdit && (
+                      // 끌기 핸들(⋮⋮)은 카드 맨 앞(왼쪽 위)에 둡니다. 드래그 이동은 이 핸들에서만 시작합니다.
+                      <button
+                        type="button"
+                        data-drag-handle={node.id}
+                        draggable={false}
+                        onPointerDown={(e) => handleDragHandlePointerDown(e, node)}
+                        aria-label={`${node.name} 끌어서 이동`}
+                        title="잡아서 폴더로 끌어 이동"
+                        onTouchStart={(e) => handleDragHandleTouchStart(e, node)}
+                        onClick={handleDragHandleClick}
+                        onContextMenu={(e) => e.preventDefault()}
+                        style={{ touchAction: 'none' }}
+                        className="nas-drag-handle -ml-1 inline-flex shrink-0 items-center justify-center p-1 sm:p-1.5 text-slate-400 hover:text-slate-900 rounded-md cursor-grab active:cursor-grabbing"
+                      >
+                        <GripVertical className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                    <div className="flex items-start justify-between gap-2 min-w-0 flex-1">
+                      {selectionMode && (
+                        <input
+                          type="checkbox"
+                          checked={isChecked}
+                          onClick={(e) => e.stopPropagation()}
+                          onChange={() => {
+                            toggleSelected(node.id);
+                            lastAnchorIdRef.current = node.id;
                           }}
-                          className="absolute top-1.5 right-1.5 p-1 bg-white/90 border border-slate-200 text-slate-500 hover:text-amber-500 rounded-md shadow-xs"
-                        >
-                          <Star
-                            className={`w-3.5 h-3.5 ${
-                              node.isStarred ? 'fill-amber-400 text-amber-500' : ''
-                            }`}
+                          aria-label={`${node.name} 선택`}
+                          className="mt-0.5 h-4 w-4 shrink-0 rounded border-slate-300 accent-blue-600 cursor-pointer"
+                        />
+                      )}
+                      {isImageThumbnailNode(node) ? (
+                        <div className="relative w-full min-w-0">
+                          <NodeThumbnail
+                            workspaceId={workspaceId}
+                            node={node}
+                            githubConfig={githubConfig}
+                            variant="grid"
                           />
-                        </button>
+                          {mode !== 'trash' && canEdit && !selectionMode && (
+                            <button
+                              type="button"
+                              data-action="star"
+                              aria-label={node.isStarred ? `${node.name} 즐겨찾기 해제` : `${node.name} 즐겨찾기`}
+                              aria-pressed={node.isStarred}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onToggleStar(node);
+                              }}
+                              className="absolute top-1.5 right-1.5 p-1 bg-white/90 border border-slate-200 text-slate-500 hover:text-amber-500 rounded-md shadow-xs"
+                            >
+                              <Star
+                                className={`w-3.5 h-3.5 ${
+                                  node.isStarred ? 'fill-amber-400 text-amber-500' : ''
+                                }`}
+                              />
+                            </button>
+                          )}
+                        </div>
+                      ) : (
+                        <>
+                          <NodeIcon node={node} className="w-5 h-5 shrink-0 mt-0.5" />
+                          {mode !== 'trash' && canEdit && !selectionMode && (
+                            <button
+                              type="button"
+                              data-action="star"
+                              aria-label={node.isStarred ? `${node.name} 즐겨찾기 해제` : `${node.name} 즐겨찾기`}
+                              aria-pressed={node.isStarred}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onToggleStar(node);
+                              }}
+                              className="p-1 text-slate-400 hover:text-amber-500 rounded"
+                            >
+                              <Star
+                                className={`w-3.5 h-3.5 ${
+                                  node.isStarred ? 'fill-amber-400 text-amber-500' : ''
+                                }`}
+                              />
+                            </button>
+                          )}
+                        </>
                       )}
                     </div>
-                  ) : (
-                    <div className="flex items-start gap-1.5">
-                      {mode === 'drive' && canEdit && (
-                        // 끌기 핸들(⋮⋮)은 카드 맨 앞(왼쪽 위)에 둡니다. 드래그 이동은 이 핸들에서만 시작합니다.
-                        <button
-                          type="button"
-                          data-drag-handle={node.id}
-                          draggable={false}
-                          onPointerDown={(e) => handleDragHandlePointerDown(e, node)}
-                          aria-label={`${node.name} 끌어서 이동`}
-                          title="잡아서 폴더로 끌어 이동"
-                          onTouchStart={(e) => handleDragHandleTouchStart(e, node)}
-                          onClick={handleDragHandleClick}
-                          onContextMenu={(e) => e.preventDefault()}
-                          style={{ touchAction: 'none' }}
-                          className="nas-drag-handle -ml-1 inline-flex shrink-0 items-center justify-center p-1 sm:p-1.5 text-slate-400 hover:text-slate-900 rounded-md cursor-grab active:cursor-grabbing"
-                        >
-                          <GripVertical className="w-3.5 h-3.5" />
-                        </button>
-                      )}
-                      <div className="flex items-start justify-between gap-2 min-w-0 flex-1">
-                        {selectionMode && (
-                          <input
-                            type="checkbox"
-                            checked={isChecked}
-                            onClick={(e) => e.stopPropagation()}
-                            onChange={() => {
-                              toggleSelected(node.id);
-                              lastAnchorIdRef.current = node.id;
-                            }}
-                            aria-label={`${node.name} 선택`}
-                            className="mt-0.5 h-4 w-4 shrink-0 rounded border-slate-300 accent-blue-600 cursor-pointer"
-                          />
-                        )}
-                        <NodeIcon node={node} className="w-5 h-5 shrink-0 mt-0.5" />
-                        {mode !== 'trash' && canEdit && !selectionMode && (
-                          <button
-                            type="button"
-                            data-action="star"
-                            aria-label={node.isStarred ? `${node.name} 즐겨찾기 해제` : `${node.name} 즐겨찾기`}
-                            aria-pressed={node.isStarred}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onToggleStar(node);
-                            }}
-                            className="p-1 text-slate-400 hover:text-amber-500 rounded"
-                          >
-                            <Star
-                              className={`w-3.5 h-3.5 ${
-                                node.isStarred ? 'fill-amber-400 text-amber-500' : ''
-                              }`}
-                            />
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  )}
-                  <div className={`min-w-0 ${isImageCard ? 'px-2.5 py-2' : ''}`}>
+                  </div>
+                  <div className="min-w-0">
                     <p className="text-sm font-medium text-slate-900 truncate" title={node.name}>
                       {node.name}
                     </p>
@@ -3381,7 +3171,7 @@ export function FileExplorer({
                     )}
                   </div>
                   {!selectionMode && (
-                    <div className={`flex items-center justify-end gap-0.5 sm:gap-1 ${isImageCard ? 'px-2.5 pb-2.5 pt-1' : '-mx-0.5 sm:mx-0'}`}>
+                    <div className="-mx-0.5 flex items-center justify-end gap-0.5 sm:mx-0 sm:gap-1">
                       {mode !== 'trash' ? (
                         <>
                           {canEdit && (
