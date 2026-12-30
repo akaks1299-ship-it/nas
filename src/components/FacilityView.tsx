@@ -24,6 +24,11 @@ import {
   ChevronRight,
   ChevronUp,
   ClipboardList,
+  Copy,
+  Lock,
+  LockOpen,
+  Trash2,
+  CalendarClock,
   FileUp,
   FolderOpen,
   LayoutTemplate,
@@ -268,6 +273,9 @@ export function FacilityView({
   const [monthCards, setMonthCards] = useState<FacilityCard[]>([]);
   const [showWeekend, setShowWeekend] = useState<boolean>(() => { const v = localStorage.getItem('facility-show-weekend-v69'); return v === null ? window.innerWidth >= 640 : v === '1'; });
   const [privateOnly, setPrivateOnly] = useState(false);
+  const [cardMenu, setCardMenu] = useState<{ card: FacilityCard; x: number; y: number } | null>(null);
+  const longPressRef = useRef<{ timer: number; x: number; y: number } | null>(null);
+  const suppressCardClickRef = useRef(0);
   const [modalCard, setModalCard] = useState<FacilityCard | null>(null);
   const [modalWaterDate, setModalWaterDate] = useState<string | null>(null);
   const [dayListDate, setDayListDate] = useState<string | null>(null);
@@ -281,7 +289,7 @@ export function FacilityView({
   const openEditCard = (card: FacilityCard) => { setEditCard(card); setEditTitle(card.title); setEditDate(card.date); setEditCategory(card.category ?? '기타'); setEditKind(card.kind ?? '기타'); };
   const saveEditCard = async () => { if (!editCard || !editTitle.trim() || !parseDateKey(editDate)) return; const patch = { title: editTitle.trim(), date: editDate, category: editCategory, kind: editKind }; await patchCard(editCard, patch); if (modalCard?.id === editCard.id) setModalCard({ ...modalCard, ...patch }); setEditCard(null); onToast('카드를 수정했습니다.'); };
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') closeModal(); };
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') { setCardMenu(null); closeModal(); } };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, []);
@@ -798,6 +806,126 @@ export function FacilityView({
     }
   };
 
+
+  const cardPayload = (card: FacilityCard, isPrivate: boolean) => ({
+    date: card.date, title: card.title.slice(0, 200), folderId: card.folderId,
+    text: card.text.slice(0, MAX_TEXT_LENGTH), done: card.done, order: card.order,
+    source: card.source === 'workPhoto' ? 'workPhoto' as const : 'manual' as const,
+    category: card.category ?? '기타', kind: card.kind ?? '추가',
+    notionId: '', templateId: '',
+    companyStatus: card.companyStatus ?? '', materialDone: card.materialDone ?? false,
+    paymentDone: card.paymentDone ?? false, companyUploadedDate: card.companyUploadedDate ?? '',
+    ...(isPrivate ? { ownerUid: user.uid } : {}),
+    createdBy: nickname || '팀원', updatedBy: nickname || '팀원',
+    createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+  });
+
+  const duplicateCard = async (card: FacilityCard) => {
+    if (!canEdit) return;
+    try {
+      const isPrivate = card.isPrivate === true;
+      const title = `${card.title} (복제)`.slice(0, 200);
+      const ref = await addDoc(collection(db, 'workspaces', workspaceId,
+        isPrivate ? 'facilityPrivateCards' : 'facilityCards'), {
+        ...cardPayload({ ...card, title, folderId: '', done: false }, isPrivate),
+        order: card.order + 0.5,
+      });
+      if (isPrivate) {
+        setPrivateCards((prev) => prev.some((c) => c.id === ref.id) ? prev
+          : [...prev, { ...card, id: ref.id, title, folderId: '', done: false, auto: false, order: card.order + 0.5 }]);
+      }
+      onToast(`'${title}' 카드를 복제했습니다. 연결 폴더는 복제하지 않았습니다.`);
+    } catch { onToast('카드를 복제하지 못했습니다.', 'error'); }
+  };
+
+  const addCardAsTemplate = async (card: FacilityCard) => {
+    if (!canEdit) return;
+    try {
+      const d = parseDateKey(card.date) ?? new Date();
+      await addDoc(collection(db, 'workspaces', workspaceId, 'facilityTemplates'), {
+        title: card.title.slice(0, 200), text: card.text.slice(0, MAX_TEXT_LENGTH),
+        category: card.category ?? '기타', kind: card.kind ?? '추가',
+        cycle: 'weekly', cycleDay: d.getDay(), cycleBaseDate: '',
+        enabled: false, order: templates.length, notionId: '',
+        createdBy: nickname || '팀원', updatedBy: nickname || '팀원',
+        createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+      });
+      onToast(`'${card.title}'을(를) 템플릿으로 추가했습니다. 템플릿에서 주기를 켜세요.`);
+    } catch { onToast('템플릿으로 추가하지 못했습니다.', 'error'); }
+  };
+
+  /** 공유 카드 ↔ 개인 카드 전환. 새 저장소에 복사한 뒤 옛 문서를 지운다. */
+  const togglePrivateCard = async (card: FacilityCard) => {
+    if (!canEdit) return;
+    const toPrivate = !card.isPrivate;
+    const msg = toPrivate
+      ? `'${card.title}' 카드를 개인 카드로 바꿀까요? 다른 사람은 볼 수 없게 됩니다.`
+      : `'${card.title}' 개인 카드를 해제할까요? 다른 사람도 볼 수 있게 됩니다.`;
+    if (!window.confirm(msg)) return;
+    let createdRef: ReturnType<typeof doc> | null = null;
+    try {
+      createdRef = doc(collection(db, 'workspaces', workspaceId,
+        toPrivate ? 'facilityPrivateCards' : 'facilityCards'));
+      await setDoc(createdRef, cardPayload(card, toPrivate));
+      if (!card.auto) {
+        await deleteDoc(doc(db, 'workspaces', workspaceId,
+          card.isPrivate ? 'facilityPrivateCards' : 'facilityCards', card.id));
+      }
+      const moved: FacilityCard = { ...card, id: createdRef.id, isPrivate: toPrivate, auto: false,
+        ownerUid: toPrivate ? user.uid : '' };
+      setPrivateCards((prev) => {
+        const without = prev.filter((c) => c.id !== card.id && c.id !== moved.id);
+        return toPrivate ? [...without, moved] : without;
+      });
+      setSearchResults((prev) => prev?.map((c) => (c.id === card.id ? moved : c)) ?? prev);
+      if (openId === card.id) setOpenId(moved.id);
+      if (modalCard?.id === card.id) setModalCard(moved);
+      onToast(toPrivate ? '개인 카드로 바꿨습니다. 나만 볼 수 있습니다.' : '개인 카드를 해제했습니다.');
+    } catch {
+      if (createdRef) { try { await deleteDoc(createdRef); } catch { /* 복사본 정리 실패 시 중복 가능 */ } }
+      onToast('개인 카드 변경에 실패했습니다.', 'error');
+    }
+  };
+
+  const openCardMenu = (card: FacilityCard, x: number, y: number) => {
+    const menuW = 248; const menuH = 460;
+    setCardMenu({ card,
+      x: Math.max(8, Math.min(x, window.innerWidth - menuW - 8)),
+      y: Math.max(8, Math.min(y, window.innerHeight - menuH - 8)) });
+  };
+  const clearLongPress = () => {
+    if (longPressRef.current) { window.clearTimeout(longPressRef.current.timer); longPressRef.current = null; }
+  };
+  /** 우클릭 + 모바일 길게 누르기 메뉴 핸들러 */
+  const cardMenuHandlers = (card: FacilityCard) => ({
+    onContextMenu: (e: React.MouseEvent) => {
+      if ((e.target as HTMLElement).closest('textarea, input, select')) return;
+      e.preventDefault(); e.stopPropagation();
+      openCardMenu(card, e.clientX, e.clientY);
+    },
+    onPointerDown: (e: React.PointerEvent) => {
+      if (e.pointerType === 'mouse' || (e.target as HTMLElement).closest('textarea, input, select')) return;
+      clearLongPress();
+      const { clientX: x, clientY: y } = e;
+      const timer = window.setTimeout(() => {
+        longPressRef.current = null;
+        suppressCardClickRef.current = Date.now();
+        suppressChipClickRef.current = Date.now();
+        if (navigator.vibrate) navigator.vibrate(15);
+        openCardMenu(card, x, y);
+      }, 550);
+      longPressRef.current = { timer, x, y };
+    },
+    onPointerMove: (e: React.PointerEvent) => {
+      const lp = longPressRef.current;
+      if (lp && Math.abs(e.clientX - lp.x) + Math.abs(e.clientY - lp.y) > 12) clearLongPress();
+    },
+    onPointerUp: clearLongPress,
+    onPointerCancel: clearLongPress,
+    onPointerLeave: clearLongPress,
+  });
+  const menuClickSuppressed = () => Date.now() - suppressCardClickRef.current < 500;
+
   const addCard = async (date: string, titleRaw: string, category: FacilityCategory, kind: FacilityKind, text = '', asTemplateCycle: FacilityCycle | null = null, companyWaiting = false, isPrivate = false): Promise<boolean> => {
     const title = titleRaw.trim();
     if (!title || busy) return false;
@@ -993,9 +1121,9 @@ export function FacilityView({
                 {showUnregistered && (
                   <div className="border-t border-slate-100 divide-y divide-slate-100">
                     {allWaitingCards.map((c) => (
-                      <div key={c.id} className="flex items-center gap-2 px-4 py-3">
+                      <div key={c.id} {...cardMenuHandlers(c)} className="flex items-center gap-2 px-4 py-3 select-none [-webkit-touch-callout:none]">
                         <button type="button" className="flex-1 min-w-0 text-left"
-                          onClick={() => { setSelected(c.date); setModalCard(c); }}>
+                          onClick={() => { if (menuClickSuppressed()) return; setSelected(c.date); setModalCard(c); }}>
                           <span className="block text-base font-bold text-slate-900 break-words">{CATEGORY_ICONS[c.category ?? '기타']} {c.title}</span>
                           <span className="block text-xs sm:text-sm text-slate-500 mt-0.5">{c.date}</span>
                         </button>
@@ -1079,8 +1207,8 @@ export function FacilityView({
                   const photos = kids.filter((n) => n.type === 'file' && (n.mimeType ?? '').startsWith('image/'));
                   const open = openId === card.id;
                   return (
-                    <section key={card.id}
-                      className={`rounded-2xl overflow-hidden shadow-sm ${
+                    <section key={card.id} {...cardMenuHandlers(card)}
+                      className={`rounded-2xl overflow-hidden shadow-sm select-none [-webkit-touch-callout:none] ${
                         card.kind === '일일' ? 'bg-yellow-50' : 'bg-white'}`}>
                       <div className="flex items-center gap-2 px-3 py-3">
                         <button type="button" disabled={!canEdit} aria-label="완료 체크"
@@ -1090,7 +1218,7 @@ export function FacilityView({
                           <Check className="w-4 h-4" />
                         </button>
                         <button type="button" className="flex-1 min-w-0 text-left"
-                          onClick={() => setOpenId(open ? null : card.id)}>
+                          onClick={() => { if (menuClickSuppressed()) return; setOpenId(open ? null : card.id); }}>
                           <p className="text-base sm:text-lg leading-snug font-bold break-words text-slate-900">
                             {card.done && <Check className="inline w-4 h-4 mr-1 text-blue-600" aria-label="완료" />}
                             {CATEGORY_ICONS[card.category ?? '기타']} {card.title}
@@ -1308,9 +1436,11 @@ export function FacilityView({
                       )}
                       {dayCards.map((c) => (
                         <button key={c.id} type="button"
-                          title="끌어서 다른 날짜로 옮길 수 있습니다"
+                          title="끌어서 다른 날짜로 옮길 수 있습니다. 우클릭·길게 누르면 메뉴가 열립니다."
+                          onContextMenu={cardMenuHandlers(c).onContextMenu}
                           onPointerDown={(e) => {
-                            if (!canEdit || e.pointerType === 'touch') return;
+                            if (e.pointerType === 'touch') { cardMenuHandlers(c).onPointerDown(e); return; }
+                            if (!canEdit) return;
                             const startX = e.clientX; const startY = e.clientY; let moved = false;
                             const move = (ev: PointerEvent) => {
                               if (Math.abs(ev.clientX - startX) + Math.abs(ev.clientY - startY) > 12) moved = true;
@@ -1331,8 +1461,12 @@ export function FacilityView({
                             window.addEventListener('pointermove', move);
                             window.addEventListener('pointerup', up);
                           }}
+                          onPointerMove={cardMenuHandlers(c).onPointerMove}
+                          onPointerUp={clearLongPress}
+                          onPointerCancel={clearLongPress}
+                          onPointerLeave={clearLongPress}
                           onClick={(e) => { e.stopPropagation(); if (Date.now() - suppressChipClickRef.current < 400) return; setSelected(key); setModalCard(c); }}
-                          className={`block w-full text-left text-[11px] sm:text-[13px] leading-snug rounded px-1.5 py-0.5 mt-1 break-words select-none cursor-grab active:cursor-grabbing ${CALENDAR_STYLE[c.kind ?? '기타']} ${c.kind === '일일' ? 'font-bold' : ''}`}>
+                          className={`block w-full text-left text-[11px] sm:text-[13px] leading-snug rounded px-1.5 py-0.5 mt-1 break-words select-none [-webkit-touch-callout:none] cursor-grab active:cursor-grabbing ${CALENDAR_STYLE[c.kind ?? '기타']} ${c.kind === '일일' ? 'font-bold' : ''}`}>
                           {isCompanyWaiting(c) && <span className="px-1 rounded bg-red-500 text-white font-bold" aria-label="미등록">미등록</span> }
                           {c.isPrivate && <span aria-label="개인 카드">🔒 </span>}
                           {c.title}
@@ -1424,9 +1558,9 @@ export function FacilityView({
                   </button>
                 )}
                 {sortCards([...monthCards, ...privateCards].filter((c) => c.date === dayListDate)).map((c) => (
-                  <div key={c.id} className="flex gap-2">
+                  <div key={c.id} {...cardMenuHandlers(c)} className="flex gap-2 select-none [-webkit-touch-callout:none]">
                   <button type="button"
-                    onClick={() => { setSelected(dayListDate); setModalCard(c); setDayListDate(null); }}
+                    onClick={() => { if (menuClickSuppressed()) return; setSelected(dayListDate); setModalCard(c); setDayListDate(null); }}
                     className={`flex-1 min-w-0 text-left rounded px-4 py-3 ${CALENDAR_STYLE[c.kind ?? '기타']}`}>
                     <span className="text-lg sm:text-xl font-bold text-slate-900">
                       {CATEGORY_ICONS[c.category ?? '기타']} {c.title}
@@ -1523,6 +1657,54 @@ export function FacilityView({
                 </div>
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {cardMenu && (
+        <div className="fixed inset-0 z-[70]" role="menu" aria-label="카드 메뉴"
+          onClick={() => setCardMenu(null)}
+          onContextMenu={(e) => { e.preventDefault(); setCardMenu(null); }}>
+          <div className="fixed w-[248px] max-h-[92vh] overflow-y-auto rounded-2xl bg-white shadow-2xl border border-slate-200 py-1.5"
+            style={{ left: cardMenu.x, top: cardMenu.y }}
+            onClick={(e) => e.stopPropagation()}>
+            <p className="px-4 pt-2 pb-1.5 text-sm font-bold text-slate-900 break-words">
+              {cardMenu.card.isPrivate ? '🔒 ' : ''}{cardMenu.card.title}
+              <span className="block text-xs font-medium text-slate-400 mt-0.5">{cardMenu.card.date} · {cardMenu.card.category ?? '기타'} · {cardMenu.card.kind ?? '기타'}</span>
+            </p>
+            {(() => {
+              const c = cardMenu.card;
+              const item = (label: string, Icon: typeof Copy, action: () => void, danger = false, disabled = false) => (
+                <button key={label} type="button" role="menuitem" disabled={disabled}
+                  onClick={() => { setCardMenu(null); action(); }}
+                  className={`w-full flex items-center gap-2.5 px-4 h-11 text-left text-[15px] font-bold disabled:opacity-40 ${
+                    danger ? 'text-red-600 hover:bg-red-50' : 'text-slate-800 hover:bg-slate-50'}`}>
+                  <Icon className="w-4.5 h-4.5 shrink-0" />{label}
+                </button>
+              );
+              return (
+                <>
+                  {item('열기', FolderOpen, () => { setSelected(c.date); setModalCard(c); })}
+                  {canEdit && item('수정', Pencil, () => { setModalCard(null); setDayListDate(null); openEditCard(c); })}
+                  {canEdit && item('복제', Copy, () => void duplicateCard(c))}
+                  {canEdit && item(c.done ? '완료 취소' : '완료 체크', Check,
+                    () => void patchCard(c, { done: !c.done }))}
+                  {canEdit && item(isCompanyWaiting(c) ? '미등록 해제' : '미등록 체크', ClipboardList,
+                    () => void patchCard(c, { companyStatus: isCompanyWaiting(c) ? '' : 'waiting' }))}
+                  {canEdit && item('날짜 옮기기', CalendarClock, () => {
+                    setModalCard(null); setDayListDate(null);
+                    if (tab === 'calendar') setMoveModeCard(c); else openEditCard(c);
+                  })}
+                  {canEdit && item(c.isPrivate ? '개인 카드 해제' : '개인 카드로 변경',
+                    c.isPrivate ? LockOpen : Lock, () => void togglePrivateCard(c))}
+                  {canEdit && item('템플릿으로 추가', LayoutTemplate, () => void addCardAsTemplate(c))}
+                  {c.folderId && onOpenFolder && item('NAS 폴더에서 열기', FolderOpen,
+                    () => onOpenFolder(c.folderId))}
+                  {canEdit && <div className="my-1 border-t border-slate-100" />}
+                  {canEdit && item('삭제', Trash2, () => void deleteCard(c), true)}
+                </>
+              );
+            })()}
           </div>
         </div>
       )}
