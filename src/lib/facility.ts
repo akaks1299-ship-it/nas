@@ -221,9 +221,11 @@ export interface FacilityCard {
   auto?: boolean;
 }
 
-export function sortCards<T extends Pick<FacilityCard, 'done' | 'order' | 'title'>>(cards: T[]): T[] {
+export function sortCards<T extends Pick<FacilityCard, 'done' | 'order' | 'title' | 'kind'>>(cards: T[]): T[] {
+  const kindRank = (k?: string) => (k === '일일' ? 0 : k === '클린데이' ? 1 : 2);
   return [...cards].sort((a, b) => {
     if (a.done !== b.done) return a.done ? 1 : -1; // 완료는 아래로
+    if (kindRank(a.kind) !== kindRank(b.kind)) return kindRank(a.kind) - kindRank(b.kind); // 일일·클린데이 위로
     if (a.order !== b.order) return a.order - b.order;
     return a.title.localeCompare(b.title, 'ko');
   });

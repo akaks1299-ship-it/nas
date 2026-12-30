@@ -201,7 +201,7 @@ export function FacilityView({
   const [newCompanyWaiting, setNewCompanyWaiting] = useState(false);
   const [waitingCards, setWaitingCards] = useState<FacilityCard[]>([]);
   const [showUnregistered, setShowUnregistered] = useState(false);
-  const [dragCard, setDragCard] = useState<FacilityCard | null>(null);
+  const suppressChipClickRef = useRef(0);
   const [dragOverDate, setDragOverDate] = useState<string | null>(null);
   const [moveModeCard, setMoveModeCard] = useState<FacilityCard | null>(null);
   const [newCycle, setNewCycle] = useState<FacilityCycle>('weekly');
@@ -581,9 +581,45 @@ export function FacilityView({
           createdBy: nickname || '팀원', updatedBy: nickname || '팀원',
           createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
         });
-      })().catch(() => weeklyRef.current.delete(id));
+      })().catch(() => { weeklyRef.current.delete(id); onToast('주간작업 다음 주 카드를 만들지 못했습니다.', 'error'); });
     }
   }, [stored, nodes, selected, canEdit, loaded, workspaceId, nickname]);
+
+  // 주간작업: 원본 날짜를 열지 않아도 최근 3주 카드를 훑어 다음 주 카드를 만든다
+  const weeklyScanRef = useRef(false);
+  useEffect(() => {
+    if (!canEdit || weeklyScanRef.current) return;
+    weeklyScanRef.current = true;
+    void (async () => {
+      const today = todayKey();
+      const snap = await getDocs(query(
+        collection(db, 'workspaces', workspaceId, 'facilityCards'),
+        where('date', '>=', addDaysKey(today, -21)), where('date', '<', addDaysKey(today, 14)), limit(600)));
+      const weekly: FacilityCard[] = [];
+      snap.forEach((d) => { const c = parseCard(d.id, d.data()); if (c && isWeeklyReportTitle(c.title)) weekly.push(c); });
+      for (const c of weekly) {
+        const nextDate = weeklyReportNextDate(c.date);
+        if (nextDate < addDaysKey(today, -7) || nextDate > addDaysKey(today, 14)) continue;
+        if (weekly.some((w) => w.date === nextDate)) continue;
+        const id = `weekly-report-${nextDate}`;
+        if (weeklyRef.current.has(id)) continue;
+        weeklyRef.current.add(id);
+        const ref = doc(db, 'workspaces', workspaceId, 'facilityCards', id);
+        if ((await getDoc(ref)).exists()) continue;
+        await setDoc(ref, {
+          date: nextDate, title: c.title, folderId: '', text: c.text,
+          done: false, order: c.order, source: 'manual',
+          category: c.category ?? '기타', kind: '일일',
+          notionId: '', templateId: '',
+          companyStatus: '', materialDone: false, paymentDone: false, companyUploadedDate: '',
+          createdBy: nickname || '팀원', updatedBy: nickname || '팀원',
+          createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+        });
+        onToast(`다음 주 주간작업 카드(${nextDate})를 추가했습니다.`);
+      }
+    })().catch(() => { weeklyScanRef.current = false; onToast('주간작업 다음 주 카드를 만들지 못했습니다.', 'error'); });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [canEdit, workspaceId, nickname]);
 
   const nodeById = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes]);
 
@@ -805,18 +841,18 @@ export function FacilityView({
         {tab === 'cards' && (
           <>
             <section className="bg-white border border-slate-200 rounded-2xl px-4 py-3">
-              <div className="flex items-center gap-1.5 flex-wrap">
+              <div className="flex items-center gap-1.5 flex-nowrap">
                 <button type="button" aria-label="전날"
                   onClick={() => { setSelected(addDaysKey(selected, -1)); setOpenId(null); }}
-                  className="p-1.5 text-slate-500 hover:text-slate-900 rounded-md">
+                  className="shrink-0 w-9 h-9 flex items-center justify-center text-slate-500 hover:text-slate-900 rounded-md">
                   <ChevronLeft className="w-5 h-5" />
                 </button>
-                <div className="min-w-0">
-                  <p className="text-base sm:text-lg font-bold text-slate-900">
+                <div className="flex-1 min-w-0">
+                  <p className="text-base sm:text-lg font-bold text-slate-900 truncate">
                     {formatDateLabel(selected)}
                     {isToday && <span className="ml-1.5 text-xs text-blue-600">오늘</span>}
                   </p>
-                  <p className="text-xs sm:text-sm text-slate-500">
+                  <p className="text-xs sm:text-sm text-slate-500 truncate">
                       {selected} · 당직 <span className={`px-1.5 py-0.5 rounded font-bold ${dutyColorClass(gunchimDutyFor(selected))}`}>{gunchimDutyFor(selected)}</span>
                       {holidayFor(selected) && <span className="text-red-600 font-bold"> · {holidayFor(selected)}</span>}
                       {(leaves[selected] ?? []).map((l) => (
@@ -828,18 +864,17 @@ export function FacilityView({
                 </div>
                 <button type="button" aria-label="다음날"
                   onClick={() => { setSelected(addDaysKey(selected, 1)); setOpenId(null); }}
-                  className="p-1.5 text-slate-500 hover:text-slate-900 rounded-md">
+                  className="shrink-0 w-9 h-9 flex items-center justify-center text-slate-500 hover:text-slate-900 rounded-md">
                   <ChevronRight className="w-5 h-5" />
                 </button>
                 <input type="date" value={selected} aria-label="날짜 선택"
                   onChange={(e) => { if (parseDateKey(e.target.value)) { setSelected(e.target.value); setOpenId(null); } }}
-                  className="ml-auto h-9 px-2 rounded-lg border border-slate-200 text-xs text-slate-700" />
-                {!isToday && (
-                  <button type="button" onClick={() => { setSelected(todayKey()); setOpenId(null); }}
-                    className="h-9 px-3 rounded-lg bg-blue-50 text-blue-700 text-xs font-bold hover:bg-blue-100">
-                    오늘로
-                  </button>
-                )}
+                  className="shrink-0 w-[132px] h-9 px-2 rounded-lg border border-slate-200 text-xs text-slate-700" />
+                <button type="button" onClick={() => { setSelected(todayKey()); setOpenId(null); }}
+                  aria-hidden={isToday} tabIndex={isToday ? -1 : 0}
+                  className={`shrink-0 w-16 h-9 rounded-lg bg-blue-50 text-blue-700 text-xs font-bold hover:bg-blue-100 ${isToday ? 'invisible pointer-events-none' : ''}`}>
+                  오늘로
+                </button>
               </div>
             </section>
 
@@ -1104,7 +1139,17 @@ export function FacilityView({
             <div className={`grid ${showWeekend ? 'grid-cols-7' : 'grid-cols-5'} gap-1 text-center text-sm font-bold text-slate-400`}>
               {(showWeekend ? ['일', '월', '화', '수', '목', '금', '토'] : ['월', '화', '수', '목', '금']).map((w) => <div key={w} className="py-1">{w}</div>)}
             </div>
-            <div className={`grid ${showWeekend ? 'grid-cols-7' : 'grid-cols-5'} gap-1`}>
+            <div className={`grid ${showWeekend ? 'grid-cols-7' : 'grid-cols-5'} gap-1`}
+              onClickCapture={(e) => {
+                if (!moveModeCard) return;
+                const cell = (e.target as HTMLElement).closest('[data-cal-date]');
+                const target = cell?.getAttribute('data-cal-date');
+                if (!target) return;
+                e.preventDefault(); e.stopPropagation();
+                const card = moveModeCard; setMoveModeCard(null);
+                if (card.date !== target && canEdit) { void patchCard(card, { date: target }); onToast(`'${card.title}' 날짜를 ${target}로 옮겼습니다.`); }
+                setSelected(target);
+              }}>
               {visibleCalendarCells(calendarCells(calCursor.year, calCursor.month), showWeekend).map((key, i) => {
                 if (key === null) return <div key={`empty-${i}`} />;
                 const dayCards = sortCards(monthCards.filter((c) => c.date === key));
@@ -1121,17 +1166,6 @@ export function FacilityView({
                         setSelected(key); return;
                       }
                       setSelected(key); setOpenId(null); setTab('cards');
-                    }}
-                    onDragOver={(e) => { if (dragCard && dragCard.date !== key) { e.preventDefault(); setDragOverDate(key); } }}
-                    onDragLeave={() => setDragOverDate((v) => (v === key ? null : v))}
-                    onDrop={(e) => {
-                      e.preventDefault();
-                      const card = dragCard;
-                      setDragCard(null); setDragOverDate(null);
-                      if (card && card.date !== key && canEdit) {
-                        void patchCard(card, { date: key });
-                        onToast(`'${card.title}' 날짜를 ${key}로 옮겼습니다.`);
-                      }
                     }}
                     className={`relative rounded-lg border px-1.5 py-1.5 text-left min-h-[92px] sm:min-h-[148px] cursor-pointer transition-colors overflow-hidden ${
                       dragOverDate === key ? 'border-amber-500 bg-amber-50 ring-2 ring-amber-300'
@@ -1177,11 +1211,9 @@ export function FacilityView({
                       )}
                       {dayCards.slice(0, 5).map((c) => (
                         <button key={c.id} type="button"
-                          draggable={canEdit}
                           title="끌어서 다른 날짜로 옮길 수 있습니다"
-                          onDragStart={(e) => { e.stopPropagation(); setDragCard(c); e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', c.id); }}
                           onPointerDown={(e) => {
-                            if (!canEdit || e.pointerType === 'mouse') return;
+                            if (!canEdit) return;
                             const startX = e.clientX; const startY = e.clientY; let moved = false;
                             const move = (ev: PointerEvent) => {
                               if (Math.abs(ev.clientX - startX) + Math.abs(ev.clientY - startY) > 12) moved = true;
@@ -1194,6 +1226,7 @@ export function FacilityView({
                               window.removeEventListener('pointerup', up);
                               setDragOverDate(null);
                               if (!moved) return;
+                              suppressChipClickRef.current = Date.now();
                               const el = document.elementFromPoint(ev.clientX, ev.clientY)?.closest('[data-cal-date]');
                               const target = el?.getAttribute('data-cal-date');
                               if (target && target !== key) { void patchCard(c, { date: target }); onToast(`'${c.title}' 날짜를 ${target}로 옮겼습니다.`); }
@@ -1201,12 +1234,10 @@ export function FacilityView({
                             window.addEventListener('pointermove', move);
                             window.addEventListener('pointerup', up);
                           }}
-                          onDragEnd={() => { setDragCard(null); setDragOverDate(null); }}
-                          onClick={(e) => { e.stopPropagation(); setSelected(key); setModalCard(c); }}
-                          className={`block w-full text-left text-[13px] leading-snug rounded px-1.5 py-0.5 mt-0.5 truncate touch-none cursor-grab ${
+                          onClick={(e) => { e.stopPropagation(); if (Date.now() - suppressChipClickRef.current < 400) return; setSelected(key); setModalCard(c); }}
+                          className={`block w-full text-left text-[13px] leading-snug rounded px-1.5 py-0.5 mt-0.5 truncate touch-none select-none cursor-grab active:cursor-grabbing ${
                             c.kind === '일일' ? 'bg-red-50 text-slate-800 font-bold border border-red-400'
                             : 'bg-blue-100 text-blue-800'}`}>
-                          {c.done && <Check className="inline w-3.5 h-3.5 mr-0.5 text-blue-600" aria-label="완료" />}
                           {isCompanyWaiting(c) && <span className="px-1 rounded bg-amber-100 text-amber-800 font-bold" aria-label="미등록">미등록</span> }
                           {c.title}
                         </button>
@@ -1309,7 +1340,6 @@ export function FacilityView({
                       c.kind === '일일' ? 'border-red-500 bg-red-50'
                       : 'border-slate-200'}`}>
                     <span className="text-lg sm:text-xl font-bold text-slate-900">
-                      {c.done && <Check className="inline w-4 h-4 mr-1 text-blue-600" aria-label="완료" />}
                       {CATEGORY_ICONS[c.category ?? '기타']} {c.title}
                     </span>
                     <span className="block text-xs sm:text-sm text-slate-500 mt-0.5">

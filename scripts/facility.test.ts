@@ -69,6 +69,12 @@ test('카드 정렬: 완료는 아래로, 그 안에서는 order 순', () => {
     { title: 'd', done: true, order: 1 },
   ];
   assert.deepEqual(sortCards(cards).map((c) => c.title), ['c', 'a', 'b', 'd']);
+  const kinds = [
+    { title: '추가작업', done: false, order: 0, kind: '추가' as const },
+    { title: '클린', done: false, order: 1, kind: '클린데이' as const },
+    { title: '일일작업', done: false, order: 2, kind: '일일' as const },
+  ];
+  assert.deepEqual(sortCards(kinds).map((c) => c.title), ['일일작업', '클린', '추가작업']);
 });
 
 test('작업 폴더 날짜 판정·제목', () => {
