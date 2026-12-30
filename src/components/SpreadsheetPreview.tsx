@@ -233,10 +233,12 @@ export function SpreadsheetPreview({ blob, fileName }: SpreadsheetPreviewProps) 
                 const theme = themeXml ? parseThemeColors(themeXml) : [];
                 const styles = stylesXml ? parseStylesXml(stylesXml, theme) : [];
                 const sharedRich = sharedFile ? parseSharedRichStrings(await sharedFile.async('string'), theme) : undefined;
+                const date1904 = /<workbookPr[^>]*date1904="(?:1|true)"/.test(wbXml ?? '');
                 const styled = parseWorksheetStyled(await file.async('string'), shared, styles, (r, c) => {
                   const cell = wsObj?.[XLSX.utils.encode_cell({ r, c })];
-                  return cell ? String(cell.w ?? cell.v ?? '') : undefined;
-                }, MAX_ROWS, MAX_COLS, sharedRich);
+                  if (!cell) return undefined;
+                  try { return XLSX.utils.format_cell(cell); } catch { return String(cell.w ?? cell.v ?? ''); }
+                }, MAX_ROWS, MAX_COLS, sharedRich, { date1904 });
                 if (styled.cells.some((row) => row.some((cell) => cell.text.trim() !== ''))) sheetData.styled = styled;
               }
             } else if (best?.wb) {
@@ -356,7 +358,7 @@ export function SpreadsheetPreview({ blob, fileName }: SpreadsheetPreviewProps) 
               styled.hiddenCols[i] ? 0 : (styled.colWidthsPx[i] ?? 72));
             const totalWidth = widths.reduce((a, b) => a + b, 0);
             return (
-              <table className="border-collapse text-xs" style={{ tableLayout: 'fixed', width: totalWidth, minWidth: '100%' }}>
+              <table className="border-collapse text-xs" style={{ tableLayout: 'fixed', width: totalWidth }}>
                 <colgroup>{widths.map((w, i) => <col key={i} style={{ width: w }} />)}</colgroup>
                 <tbody>
                   {styled.cells.map((row, rowIdx) => (

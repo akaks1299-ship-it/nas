@@ -64,3 +64,25 @@ test('full styles: font, pattern fill, diagonal, indent, rotation, rich runs',()
  assert.equal(sh.cells[0][0].runs?.length,2);
  assert.ok((sh.colWidthsPx[0]??0)>80); assert.equal(sh.rowHeightsPx[0],27);
 });
+
+import { formatExcelNumber } from '../src/lib/spreadsheetParse.ts';
+test('number formats: date serial, currency, percent, accounting',()=>{
+ assert.equal(formatExcelNumber(46023,'yyyy-mm-dd'),'2026-01-01');
+ assert.equal(formatExcelNumber(46023,'yyyy"년" m"월" d"일"'),'2026년 1월 1일');
+ assert.equal(formatExcelNumber(59400,'#,##0'),'59,400');
+ assert.equal(formatExcelNumber(59400,'₩#,##0'),'₩59,400');
+ assert.equal(formatExcelNumber(59400,'[$$-409]#,##0'),'$59,400');
+ assert.equal(formatExcelNumber(0.125,'0.0%'),'12.5%');
+ assert.equal(formatExcelNumber(-1234,'#,##0;(#,##0)'),'(1,234)');
+ assert.equal(formatExcelNumber(0,'#,##0;-#,##0;"-"'),'-');
+ assert.equal(formatExcelNumber(46023.5,'m/d h:mm'),'1/1 12:00');
+ assert.equal(formatExcelNumber(44927,'yyyy-mm-dd',true),'2027-01-02');
+});
+test('styled sheet applies numFmt and font-size based col width',()=>{
+ const styles=parseStylesXml('<styleSheet><numFmts count="1"><numFmt numFmtId="164" formatCode="yyyy-mm-dd"/></numFmts><fonts count="1"><font><sz val="10"/><name val="맑은 고딕"/></font></fonts><fills count="1"><fill><patternFill patternType="none"/></fill></fills><borders count="1"><border/></borders><cellXfs count="2"><xf fontId="0" fillId="0" borderId="0"/><xf fontId="0" fillId="0" borderId="0" numFmtId="164" applyNumberFormat="1"/></cellXfs></styleSheet>');
+ const xml='<worksheet><cols><col min="1" max="1" width="20" customWidth="1"/><col min="2" max="2" width="30" customWidth="0"/></cols><sheetData><row r="1"><c r="A1" s="1"><v>46023</v></c><c r="B1"><v>59400</v></c></row></sheetData></worksheet>';
+ const sh=parseWorksheetStyled(xml,[],styles,()=> '46023');
+ assert.equal(sh.cells[0][0].text,'2026-01-01');
+ assert.equal(sh.colWidthsPx[0],125); // 10pt 기본 글꼴 MDW 6: 20*6+5
+ assert.ok((sh.colWidthsPx[1]??0)<70); // customWidth=0이면 기본 너비
+});

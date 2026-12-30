@@ -223,6 +223,7 @@ export interface CellStyleInfo {
   fillColor?: string; fillPattern?: string; fillBgColor?: string;
   border?: { left?: CellBorderSide; right?: CellBorderSide; top?: CellBorderSide; bottom?: CellBorderSide; diagonal?: CellBorderSide; diagonalUp?: boolean; diagonalDown?: boolean };
   alignH?: string; alignV?: string; wrap?: boolean; indent?: number; rotation?: number; shrink?: boolean;
+  numFmtId?: number; numFmt?: string;
 }
 export interface RichRun { text: string; style?: CellStyleInfo }
 export interface StyledCell { text: string; style?: CellStyleInfo; runs?: RichRun[]; colSpan?: number; rowSpan?: number; covered?: boolean }
@@ -281,6 +282,119 @@ function sectionItems(xml: string, section: string, item: string): string[] {
   return out;
 }
 
+const BUILTIN_NUM_FMTS: Record<number, string> = {
+  1: '0', 2: '0.00', 3: '#,##0', 4: '#,##0.00', 9: '0%', 10: '0.00%',
+  11: '0.00E+00', 12: '# ?/?', 13: '# ??/??', 14: 'mm-dd-yy', 15: 'd-mmm-yy',
+  16: 'd-mmm', 17: 'mmm-yy', 18: 'h:mm AM/PM', 19: 'h:mm:ss AM/PM', 20: 'h:mm',
+  21: 'h:mm:ss', 22: 'm/d/yy h:mm', 37: '#,##0 ;(#,##0)', 38: '#,##0 ;[Red](#,##0)',
+  39: '#,##0.00;(#,##0.00)', 40: '#,##0.00;[Red](#,##0.00)', 44: '_("$"* #,##0.00_);_("$"* \\(#,##0.00\\);_("$"* "-"??_);_(@_)',
+  45: 'mm:ss', 46: '[h]:mm:ss', 47: 'mmss.0', 48: '##0.0E+0', 49: '@',
+  27: 'yyyy-mm-dd', 30: 'm/d/yy', 36: 'yyyy-mm-dd', 50: 'yyyy-mm-dd', 57: 'yyyy-mm-dd',
+};
+
+function splitFormatSections(fmt: string): string[] {
+  const out: string[] = []; let cur = '', quoted = false;
+  for (let i = 0; i < fmt.length; i++) {
+    const ch = fmt[i];
+    if (ch === '"') quoted = !quoted;
+    if (ch === ';' && !quoted) { out.push(cur); cur = ''; } else cur += ch;
+  }
+  out.push(cur);
+  return out;
+}
+
+/** 엑셀 숫자 표시 형식(날짜·통화·백분율·회계 등)을 표시 문자열로 변환. */
+export function formatExcelNumber(value: number, fmt?: string, date1904 = false): string {
+  if (!isFinite(value)) return String(value);
+  if (!fmt || /^(general|@)$/i.test(fmt.trim())) return String(value);
+  const sections = splitFormatSections(fmt);
+  let section = sections[0];
+  if (sections.length > 1) {
+    if (value < 0) section = sections[1];
+    else if (value === 0 && sections.length > 2) section = sections[2];
+  }
+  const negative = value < 0 && sections.length === 1;
+  const abs = Math.abs(value);
+  // 색상·로케일·조건 태그 제거, 채움(* )·여백(_x) 정리
+  let f = section.replace(/\[(?:red|blue|green|black|white|yellow|magenta|cyan|color\s*\d+)\]/gi, '')
+    .replace(/\[\$[^\]]*\]/g, (m) => { const cur = /\[\$([^\]-]*)/.exec(m)?.[1] ?? ''; return cur ? `"${cur}"` : ''; })
+    .replace(/\[[<>=][^\]]*\]/g, '')
+    .replace(/_\([^)]*\)/g, '').replace(/_./g, ' ').replace(/\*./g, '');
+  const unquoted = f.replace(/"[^"]*"/g, '').replace(/\\./g, '');
+  const isDate = /[ymdhs]/i.test(unquoted.replace(/\[h\]|\[m\]|\[s\]/gi, 'h')) &&
+    !/[#0?]{2,}/.test(unquoted.replace(/yyyy|yy|mm|dd|hh|ss/gi, '')) &&
+    /(y|d|h|s|am\/pm|a\/p)/i.test(unquoted);
+  if (isDate) {
+    const epoch = date1904 ? Date.UTC(1904, 0, 1) : Date.UTC(1899, 11, 30);
+    const dt = new Date(epoch + Math.round(value * 86400000));
+    const Y = dt.getUTCFullYear(), Mo = dt.getUTCMonth() + 1, D = dt.getUTCDate();
+    const H = dt.getUTCHours(), Mi = dt.getUTCMinutes(), S = dt.getUTCSeconds();
+    const ampm = /am\/pm|a\/p/i.test(f);
+    const h12 = H % 12 === 0 ? 12 : H % 12;
+    const weekdays = ['일요일', '월요일', '화요일', '수요일', '목요일', '금요일', '토요일'];
+    const weekdaysShort = ['일', '월', '화', '수', '목', '금', '토'];
+    const monthsEn = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    let out = '', i = 0;
+    while (i < f.length) {
+      if (f[i] === '"') { const j = f.indexOf('"', i + 1); out += j < 0 ? '' : f.slice(i + 1, j); i = j < 0 ? f.length : j + 1; continue; }
+      if (f[i] === '\\') { out += f[i + 1] ?? ''; i += 2; continue; }
+      const rest = f.slice(i);
+      const token = /^(yyyy|yy|mmmm|mmm|mm|m|dddd|ddd|dd|d|aaaa|aaa|hh|h|ss|s|am\/pm|a\/p|\[h\]|\[m\]|\[s\])/i.exec(rest)?.[1];
+      if (!token) { out += f[i]; i++; continue; }
+      const t = token.toLowerCase();
+      // m/mm은 앞뒤가 h·ss이면 분, 아니면 월
+      const isMinute = (t === 'm' || t === 'mm') && /(h|\[h\])[^ymdhs]*$/i.test(f.slice(0, i).replace(/"[^"]*"/g, ''));
+      if (t === 'yyyy') out += String(Y);
+      else if (t === 'yy') out += String(Y % 100).padStart(2, '0');
+      else if (t === 'mmmm') out += Mo + '월';
+      else if (t === 'mmm') out += monthsEn[Mo - 1];
+      else if (t === 'mm') out += String(isMinute ? Mi : Mo).padStart(2, '0');
+      else if (t === 'm') out += String(isMinute ? Mi : Mo);
+      else if (t === 'dddd' || t === 'aaaa') out += weekdays[dt.getUTCDay()];
+      else if (t === 'ddd' || t === 'aaa') out += weekdaysShort[dt.getUTCDay()];
+      else if (t === 'dd') out += String(D).padStart(2, '0');
+      else if (t === 'd') out += String(D);
+      else if (t === 'hh') out += String(ampm ? h12 : H).padStart(2, '0');
+      else if (t === 'h') out += String(ampm ? h12 : H);
+      else if (t === 'ss') out += String(S).padStart(2, '0');
+      else if (t === 's') out += String(S);
+      else if (t === 'am/pm' || t === 'a/p') out += H < 12 ? '오전' : '오후';
+      else if (t === '[h]') out += String(Math.floor(value * 24));
+      else if (t === '[m]') out += String(Math.floor(value * 1440));
+      else if (t === '[s]') out += String(Math.floor(value * 86400));
+      i += token.length;
+    }
+    return out.trim();
+  }
+  // 숫자 형식: 자리표시자 구간을 실제 숫자로 교체하고 앞뒤 리터럴(₩, 원 등) 유지
+  const percent = unquoted.includes('%');
+  const num = percent ? abs * 100 : abs;
+  const placeholder = /[#0?][#0?,.]*[#0?]?/.exec(f);
+  if (!placeholder) {
+    const literal = f.replace(/"([^"]*)"/g, '$1').replace(/\\(.)/g, '$1').trim();
+    return literal || String(value);
+  }
+  const ph = placeholder[0];
+  const decimals = /\.([0#?]+)/.exec(ph)?.[1].length ?? 0;
+  const thousands = ph.includes(',');
+  // 천 단위 축소 (#,##0, = 천으로 나눠 표시)
+  const scale = (ph.match(/,(?=[^0-9#?]*$)/g) ?? []).length && /,\s*$/.test(ph) ? 1000 : 1;
+  let numText: string;
+  if (/e\+/i.test(f.slice(placeholder.index))) {
+    numText = num.toExponential(decimals).replace('e+', 'E+');
+  } else {
+    numText = (num / scale).toLocaleString('en-US', {
+      minimumFractionDigits: decimals, maximumFractionDigits: decimals, useGrouping: thousands,
+    });
+    if (!thousands) numText = numText.replace(/,/g, '');
+  }
+  const before = f.slice(0, placeholder.index).replace(/"([^"]*)"/g, '$1').replace(/\\(.)/g, '$1');
+  const after = f.slice(placeholder.index + ph.length)
+    .replace(/e\+0+/i, '').replace(/"([^"]*)"/g, '$1').replace(/\\(.)/g, '$1');
+  const body = (before + numText + after).replace(/\s+/g, ' ').trim();
+  return negative && !body.startsWith('-') && !body.startsWith('(') ? '-' + body : body;
+}
+
 /** xl/styles.xml → 셀 서식(xf)별 스타일 배열 */
 export function parseStylesXml(xml: string, theme: string[] = []): CellStyleInfo[] {
   const fonts = sectionItems(xml, 'fonts', 'font').map((raw) => {
@@ -323,8 +437,16 @@ export function parseStylesXml(xml: string, theme: string[] = []): CellStyleInfo
     return { left: side('left'), right: side('right'), top: side('top'), bottom: side('bottom'), diagonal: side('diagonal'),
       diagonalUp: /\bdiagonalUp="(?:1|true)"/.test(borderAttrs), diagonalDown: /\bdiagonalDown="(?:1|true)"/.test(borderAttrs) };
   });
+  const numFmts = new Map<number, string>();
+  for (const raw of sectionItems(xml, 'numFmts', 'numFmt')) {
+    const attrs = raw.split('\u0001')[0] ?? '';
+    const id = parseInt(/\bnumFmtId="([0-9]+)"/.exec(attrs)?.[1] ?? '', 10);
+    const code = /\bformatCode="([^"]*)"/.exec(attrs)?.[1];
+    if (isFinite(id) && code) numFmts.set(id, xmlUnescape(code));
+  }
   return sectionItems(xml, 'cellXfs', 'xf').map((raw) => {
     const [attrs, inner] = raw.split('\u0001');
+    const numFmtId = parseInt(/\bnumFmtId="([0-9]+)"/.exec(attrs)?.[1] ?? '', 10);
     const font = fonts[parseInt(/\bfontId="([0-9]+)"/.exec(attrs)?.[1] ?? '0', 10)] ?? {};
     const fill = fills[parseInt(/\bfillId="([0-9]+)"/.exec(attrs)?.[1] ?? '0', 10)];
     const border = borders[parseInt(/\bborderId="([0-9]+)"/.exec(attrs)?.[1] ?? '0', 10)];
@@ -339,6 +461,7 @@ export function parseStylesXml(xml: string, theme: string[] = []): CellStyleInfo
       indent: parseInt(/\bindent="([0-9]+)"/.exec(alignAttrs)?.[1] ?? '', 10) || undefined,
       rotation: parseInt(/\btextRotation="([0-9]+)"/.exec(alignAttrs)?.[1] ?? '', 10) || undefined,
       shrink: /\bshrinkToFit="(?:1|true)"/.test(alignAttrs),
+      ...(isFinite(numFmtId) ? { numFmtId, numFmt: numFmts.get(numFmtId) ?? BUILTIN_NUM_FMTS[numFmtId] } : {}),
     } as CellStyleInfo;
   });
 }
@@ -353,21 +476,29 @@ export function parseWorksheetStyled(
   xml: string, shared: string[], styles: CellStyleInfo[],
   formattedText?: (r: number, c: number) => string | undefined,
   maxRows = 500, maxCols = 50, sharedRich?: RichRun[][],
+  opts?: { date1904?: boolean },
 ): StyledSheet {
+  const num = (s?: string) => parseFloat((s ?? '').replace(',', '.'));
   const fmtAttrs = /<sheetFormatPr(\s[^>]*?)\/>/.exec(xml)?.[1] ?? '';
-  const defaultColW = parseFloat(/\bdefaultColWidth="([0-9.]+)"/.exec(fmtAttrs)?.[1] ?? '');
-  const baseColW = parseFloat(/\bbaseColWidth="([0-9]+)"/.exec(fmtAttrs)?.[1] ?? '');
-  const defaultRowH = parseFloat(/\bdefaultRowHeight="([0-9.]+)"/.exec(fmtAttrs)?.[1] ?? '');
-  // 열 너비 (Excel 단위 → px 근사: width*7+5)
+  const defaultColW = num(/\bdefaultColWidth="([0-9.,]+)"/.exec(fmtAttrs)?.[1]);
+  const baseColW = num(/\bbaseColWidth="([0-9.,]+)"/.exec(fmtAttrs)?.[1]);
+  const defaultRowH = num(/\bdefaultRowHeight="([0-9.,]+)"/.exec(fmtAttrs)?.[1]);
+  // 열 너비 단위는 기본 글꼴 숫자 너비(MDW) 기준이라 글꼴 크기에 맞춰 환산합니다.
+  // (기본 글꼴이 10pt인 양식은 MDW가 6이라 고정 7로 계산하면 열이 넓어집니다.)
+  const defaultFontPt = styles[0]?.fontSizePt ?? 11;
+  const mdw = Math.max(4, Math.floor(defaultFontPt * 2 / 3));
+  const widthToPx = (w: number) => Math.round(w * mdw + 5);
   const colWidthsPx: Array<number | null> = [];
   const hiddenCols: boolean[] = [];
-  for (const m of xml.matchAll(/<col\s([^>]*?)\/>/g)) {
+  for (const m of xml.matchAll(/<col\s([^>]*?)(?:\/>|>)/g)) {
     const min = parseInt(/\bmin="([0-9]+)"/.exec(m[1])?.[1] ?? '0', 10) - 1;
     const max = parseInt(/\bmax="([0-9]+)"/.exec(m[1])?.[1] ?? '0', 10) - 1;
-    const width = parseFloat(/\bwidth="([0-9.]+)"/.exec(m[1])?.[1] ?? '');
+    const width = num(/\bwidth="([0-9.,]+)"/.exec(m[1])?.[1]);
     const hidden = /\bhidden="(?:1|true)"/.test(m[1]);
+    // customWidth가 꺼져 있으면 width는 무시하고 기본 너비를 씁니다.
+    const custom = !/\bcustomWidth="(?:0|false)"/.test(m[1]);
     for (let c = Math.max(0, min); c <= Math.min(max, maxCols - 1); c++) {
-      if (isFinite(width)) colWidthsPx[c] = Math.round(width * 7 + 5);
+      if (custom && isFinite(width) && width > 0) colWidthsPx[c] = widthToPx(width);
       if (hidden) hiddenCols[c] = true;
     }
   }
@@ -397,10 +528,17 @@ export function parseWorksheetStyled(
     else if (type === 'b' && v != null) text = v === '1' ? 'TRUE' : 'FALSE';
     else if (v != null) text = xmlUnescape(v);
     else if (f) text = '=' + xmlUnescape(f);
-    const formatted = formattedText?.(r, c);
-    if (formatted != null && formatted !== '') text = formatted;
     const styleIdx = parseInt(/\bs="([0-9]+)"/.exec(attrs)?.[1] ?? '', 10);
     const style = isFinite(styleIdx) ? styles[styleIdx] : undefined;
+    const formatted = formattedText?.(r, c);
+    if (formatted != null && formatted !== '') text = formatted;
+    // 숫자 셀은 표시 형식을 직접 적용합니다. (날짜 일련번호·통화·백분율이
+    // 원본 숫자 그대로 보이거나 다르게 보이는 양식 대비)
+    if (v != null && type !== 's' && type !== 'inlineStr' && type !== 'str' && type !== 'b' && type !== 'e'
+      && style?.numFmt && !/^(general|@)$/i.test(style.numFmt.trim())) {
+      const n = parseFloat(v);
+      if (isFinite(n)) text = formatExcelNumber(n, style.numFmt, opts?.date1904);
+    }
     const runs = type === 's' && v != null ? sharedRich?.[parseInt(v, 10)] : undefined;
     grid.set(r + ',' + c, { text, ...(style ? { style } : {}), ...(runs && runs.length > 1 ? { runs } : {}) });
     if (text.trim() !== '' || style?.fillColor || style?.border) { maxR = Math.max(maxR, r); maxC = Math.max(maxC, c); }
@@ -419,7 +557,8 @@ export function parseWorksheetStyled(
     maxR = Math.max(maxR, Math.min(r2, maxRows - 1)); maxC = Math.max(maxC, Math.min(c2, maxCols - 1));
   }
   if (maxR < 0) return { cells: [], colWidthsPx, rowHeightsPx, hiddenCols, hiddenRows, totalRows: 0, totalCols: 0 };
-  const defColPx = isFinite(defaultColW) ? Math.round(defaultColW * 7 + 5) : isFinite(baseColW) ? Math.round((baseColW + 0.71) * 7 + 5) : null;
+  const defColPx = isFinite(defaultColW) && defaultColW > 0 ? widthToPx(defaultColW)
+    : isFinite(baseColW) && baseColW > 0 ? widthToPx(baseColW + 0.71) : widthToPx(8.43);
   if (defColPx) for (let c = 0; c <= maxC; c++) if (colWidthsPx[c] == null) colWidthsPx[c] = defColPx;
   if (isFinite(defaultRowH)) for (let r = 0; r <= maxR; r++) if (rowHeightsPx[r] == null) rowHeightsPx[r] = Math.round(defaultRowH * 4 / 3);
   const cells: StyledCell[][] = Array.from({ length: maxR + 1 }, (_, r) =>
