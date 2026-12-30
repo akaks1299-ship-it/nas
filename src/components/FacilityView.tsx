@@ -122,13 +122,14 @@ const KIND_STYLES: Record<FacilityKind, string> = {
 
 function parseTemplate(id: string, data: Record<string, unknown>): FacilityTemplate | null {
   if (typeof data.title !== 'string') return null;
-  const cycles: FacilityCycle[] = ['none', 'daily', 'weekly', 'monthly', 'yearly'];
+  const cycles: FacilityCycle[] = ['none', 'daily', 'weekly', 'biweekly', 'monthly', 'monthStart', 'monthEnd', 'oddMonth', 'evenMonth', 'yearly'];
   return {
     id, title: data.title,
     text: typeof data.text === 'string' ? data.text : '',
     category: normalizeCategory(data.category), kind: normalizeKind(data.kind),
     cycle: cycles.includes(data.cycle as FacilityCycle) ? (data.cycle as FacilityCycle) : 'none',
     cycleDay: typeof data.cycleDay === 'number' ? data.cycleDay : 1,
+    cycleBaseDate: typeof data.cycleBaseDate === 'string' ? data.cycleBaseDate : '',
     enabled: data.enabled === true,
     order: typeof data.order === 'number' ? data.order : 0,
     notionId: typeof data.notionId === 'string' ? data.notionId : '',
@@ -225,7 +226,7 @@ export function FacilityView({
           if (!existingTemplates.has(t.id)) {
             await setDoc(ref, {
               title: t.title, text: t.text, category: t.category, kind: t.kind,
-              cycle: t.cycle, cycleDay: t.cycleDay, enabled: t.enabled, order: t.order,
+              cycle: t.cycle, cycleDay: t.cycleDay, cycleBaseDate: '', enabled: t.enabled, order: t.order,
               notionId: t.notionId,
               createdBy: nickname || '팀원', updatedBy: nickname || '팀원',
               createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
@@ -805,7 +806,8 @@ function FacilitySettingsForm({
 }
 
 const CYCLE_LABELS: Record<FacilityCycle, string> = {
-  none: '자동화 없음', daily: '매일', weekly: '매주', monthly: '매월', yearly: '매년',
+  none: '자동화 없음', daily: '매일', weekly: '매주', biweekly: '격주',
+  monthly: '매월', monthStart: '월초', monthEnd: '월말', oddMonth: '홀수월', evenMonth: '짝수월', yearly: '매년',
 };
 
 function TemplateManager({
@@ -825,7 +827,7 @@ function TemplateManager({
     try {
       await addDoc(col, {
         title: title.trim(), text: '', category: '기타', kind: '기타',
-        cycle: 'none', cycleDay: 1, enabled: false, order: templates.length, notionId: '',
+        cycle: 'none', cycleDay: 1, cycleBaseDate: '', enabled: false, order: templates.length, notionId: '',
         createdBy: nickname || '팀원', ...stamp, createdAt: serverTimestamp(),
       });
       setTitle('');
@@ -858,8 +860,8 @@ function TemplateManager({
               </span>
               <span className="text-[10px] text-slate-500">
                 {t.category} · {t.kind} · {CYCLE_LABELS[t.cycle]}
-                {t.cycle === 'weekly' && ` ${['일','월','화','수','목','금','토'][t.cycleDay % 7]}요일`}
-                {(t.cycle === 'monthly' || t.cycle === 'yearly') && ` ${t.cycleDay}일`}
+                {(t.cycle === 'weekly' || t.cycle === 'biweekly') && ` ${['일','월','화','수','목','금','토'][t.cycleDay % 7]}요일`}
+                {(t.cycle === 'monthly' || t.cycle === 'oddMonth' || t.cycle === 'evenMonth' || t.cycle === 'yearly') && ` ${t.cycleDay}일`}
                 {t.enabled ? ' · 켜짐' : ' · 꺼짐'}
               </span>
             </button>
@@ -883,14 +885,21 @@ function TemplateManager({
                   {(Object.keys(CYCLE_LABELS) as FacilityCycle[]).map((c) =>
                     <option key={c} value={c}>{CYCLE_LABELS[c]}</option>)}
                 </select>
-                {t.cycle === 'weekly' && (
+                {(t.cycle === 'weekly' || t.cycle === 'biweekly') && (
                   <select value={t.cycleDay % 7} disabled={!canEdit} aria-label="요일"
                     onChange={(e) => void patch(t, { cycleDay: Number(e.target.value) })}
                     className="h-9 px-1 rounded-lg border border-slate-200 bg-white text-xs font-bold">
                     {['일','월','화','수','목','금','토'].map((w, i) => <option key={w} value={i}>{w}요일</option>)}
                   </select>
                 )}
-                {(t.cycle === 'monthly' || t.cycle === 'yearly') && (
+                {t.cycle === 'biweekly' && (
+                  <label className="text-[10px] font-bold text-slate-500">기준일
+                    <input type="date" value={t.cycleBaseDate || ''} disabled={!canEdit}
+                      aria-label="격주 기준일" onChange={(e) => void patch(t, { cycleBaseDate: e.target.value })}
+                      className="ml-1 h-9 px-2 rounded-lg border border-slate-200 text-xs" />
+                  </label>
+                )}
+                {(t.cycle === 'monthly' || t.cycle === 'oddMonth' || t.cycle === 'evenMonth' || t.cycle === 'yearly') && (
                   <input type="number" min={1} max={31} value={t.cycleDay} disabled={!canEdit}
                     aria-label="날짜" onChange={(e) => void patch(t, { cycleDay: Number(e.target.value) || 1 })}
                     className="h-9 w-16 px-2 rounded-lg border border-slate-200 text-xs" />

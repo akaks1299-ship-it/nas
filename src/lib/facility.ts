@@ -216,21 +216,32 @@ export function normalizeKind(v: unknown): FacilityKind {
   return (FACILITY_KINDS as readonly string[]).includes(v as string) ? (v as FacilityKind) : '기타';
 }
 
-export type FacilityCycle = 'none' | 'daily' | 'weekly' | 'monthly' | 'yearly';
+export type FacilityCycle = 'none' | 'daily' | 'weekly' | 'biweekly' | 'monthly' | 'monthStart' | 'monthEnd' | 'oddMonth' | 'evenMonth' | 'yearly';
 export interface FacilityTemplate {
   id: string; title: string; text: string;
   category: FacilityCategory; kind: FacilityKind;
-  cycle: FacilityCycle; cycleDay: number; // weekly: 요일 0-6, monthly/yearly: 일
+  cycle: FacilityCycle; cycleDay: number; // weekly/biweekly: 요일 0-6, monthly/oddMonth/evenMonth/yearly: 일
+  cycleBaseDate?: string; // biweekly 기준일(그 주부터 격주)
   enabled: boolean; order: number; notionId?: string;
 }
 /** 템플릿 자동화 주기가 해당 날짜에 걸리는지 */
-export function templateDueOn(t: Pick<FacilityTemplate, 'cycle' | 'cycleDay' | 'enabled'>, dateKey: string): boolean {
+export function templateDueOn(t: Pick<FacilityTemplate, 'cycle' | 'cycleDay' | 'enabled' | 'cycleBaseDate'>, dateKey: string): boolean {
   if (!t.enabled || t.cycle === 'none') return false;
   const d = parseDateKey(dateKey);
   if (!d) return false;
   if (t.cycle === 'daily') return true;
   if (t.cycle === 'weekly') return d.getDay() === ((t.cycleDay % 7) + 7) % 7;
-  if (t.cycle === 'monthly' || t.cycle === 'yearly') {
+  if (t.cycle === 'biweekly') {
+    if (d.getDay() !== ((t.cycleDay % 7) + 7) % 7) return false;
+    const base = t.cycleBaseDate && isValidDateKey(t.cycleBaseDate) ? mondayOf(t.cycleBaseDate) : '2026-12-28';
+    const weeks = Math.round(diffDays(mondayOf(dateKey), base) / 7);
+    return ((weeks % 2) + 2) % 2 === 0;
+  }
+  if (t.cycle === 'monthStart') return d.getDate() === 1;
+  if (t.cycle === 'monthEnd') return d.getDate() === new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
+  if (t.cycle === 'oddMonth' && (d.getMonth() + 1) % 2 === 0) return false;
+  if (t.cycle === 'evenMonth' && (d.getMonth() + 1) % 2 === 1) return false;
+  if (t.cycle === 'monthly' || t.cycle === 'oddMonth' || t.cycle === 'evenMonth' || t.cycle === 'yearly') {
     const last = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
     return d.getDate() === Math.min(Math.max(1, t.cycleDay), last);
   }

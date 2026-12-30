@@ -124,3 +124,26 @@ test('물 입고: 수량 0~2, 월요일, 2달 구간 합계', () => {
   assert.equal(t.qty, 2); assert.equal(t.amount, 13200);
   assert.equal(FACILITY_SEED.water.length, 49);
 });
+
+test('템플릿 주기: 홀수월/짝수월/격주', () => {
+  const base = { enabled: true, cycleDay: 1 };
+  assert.equal(templateDueOn({ ...base, cycle: 'oddMonth' }, '2027-01-01'), true);
+  assert.equal(templateDueOn({ ...base, cycle: 'oddMonth' }, '2027-02-01'), false);
+  assert.equal(templateDueOn({ ...base, cycle: 'evenMonth' }, '2027-02-01'), true);
+  // 격주 금요일, 기준일 2027-01-01(금)
+  const bi = { enabled: true, cycle: 'biweekly' as const, cycleDay: 5, cycleBaseDate: '2027-01-01' };
+  assert.equal(templateDueOn(bi, '2027-01-01'), true);
+  assert.equal(templateDueOn(bi, '2027-01-08'), false);
+  assert.equal(templateDueOn(bi, '2027-01-15'), true);
+  assert.equal(templateDueOn(bi, '2026-12-25'), false);
+  assert.equal(templateDueOn(bi, '2026-12-18'), true);
+});
+
+test('템플릿 주기: 월초/월말', () => {
+  const base = { enabled: true, cycleDay: 1 };
+  assert.equal(templateDueOn({ ...base, cycle: 'monthStart' }, '2027-02-01'), true);
+  assert.equal(templateDueOn({ ...base, cycle: 'monthStart' }, '2027-02-02'), false);
+  assert.equal(templateDueOn({ ...base, cycle: 'monthEnd' }, '2027-02-28'), true);
+  assert.equal(templateDueOn({ ...base, cycle: 'monthEnd' }, '2026-12-31'), true);
+  assert.equal(templateDueOn({ ...base, cycle: 'monthEnd' }, '2026-12-30'), false);
+});
