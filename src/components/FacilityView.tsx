@@ -947,7 +947,11 @@ export function FacilityView({
             )}
 
             <section className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
-              <button type="button" onClick={() => setSearchOpen((v) => !v)} aria-expanded={searchOpen}
+              <button type="button" onClick={() => {
+                  // 검색을 접으면 검색 조건·결과 초기화
+                  if (searchOpen) { setSearch(''); setSearchFrom(''); setSearchTo(''); setSearchResults(null); }
+                  setSearchOpen((v) => !v);
+                }} aria-expanded={searchOpen}
                 className="w-full flex items-center gap-2 px-4 h-12 text-left text-base font-bold text-slate-800">
                 <Search className="w-5 h-5 text-slate-500" /> 검색
                 {searchResults && <span className="text-sm font-bold text-blue-600">결과 {searchResults.length}개</span>}
