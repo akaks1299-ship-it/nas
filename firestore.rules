@@ -512,7 +512,7 @@ service cloud.firestore {
         data.text is string && data.text.size() <= 20000 &&
         data.category in ['기계', '소방', '전기', '영선', '기타'] &&
         data.kind in ['일일', '클린데이', '민원', '추가', '공사', '정기', '기타'] &&
-        data.cycle in ['none', 'daily', 'weekly', 'biweekly', 'monthly', 'monthStart', 'monthEnd', 'oddMonth', 'evenMonth', 'yearly'] &&
+        data.cycle in ['none', 'daily', 'weekly', 'biweekly', 'every4days', 'monthly', 'monthStart', 'monthEnd', 'oddMonth', 'evenMonth', 'yearly'] &&
         (!('cycleBaseDate' in data) || (data.cycleBaseDate is string && data.cycleBaseDate.size() <= 10)) &&
         (data.cycleDay is int || data.cycleDay is float) &&
         data.cycleDay >= 0 && data.cycleDay <= 31 &&

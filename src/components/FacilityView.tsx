@@ -25,10 +25,11 @@ import {
   ClipboardList,
   FileUp,
   FolderOpen,
+  LayoutTemplate,
   Loader2,
   Pencil,
   Plus,
-  Settings,
+  Search,
   Wallet,
   X,
 } from 'lucide-react';
@@ -54,6 +55,7 @@ import {
   gunchimDutyFor,
   dutyColorClass,
   holidayFor,
+  NOTION_TEMPLATE_CYCLES,
   type DutyLeave,
   formatDateLabel,
   isWorkFolderForDate,
@@ -62,6 +64,9 @@ import {
   normalizeSettings,
   parseDateKey,
   renderTemplate,
+  searchRangeForMonths,
+  isWeeklyReportTitle,
+  weeklyReportNextDate,
   sortCards,
   templateDueOn,
   todayKey,
@@ -144,9 +149,14 @@ const KIND_STYLES: Record<FacilityKind, string> = {
   기타: 'bg-slate-100 text-slate-600',
 };
 
+const CYCLE_LABELS: Record<FacilityCycle, string> = {
+  none: '자동화 없음', daily: '매일', weekly: '매주', biweekly: '격주', every4days: '4일마다',
+  monthly: '매월', monthStart: '월초', monthEnd: '월말', oddMonth: '홀수월', evenMonth: '짝수월', yearly: '매년',
+};
+
 function parseTemplate(id: string, data: Record<string, unknown>): FacilityTemplate | null {
   if (typeof data.title !== 'string') return null;
-  const cycles: FacilityCycle[] = ['none', 'daily', 'weekly', 'biweekly', 'monthly', 'monthStart', 'monthEnd', 'oddMonth', 'evenMonth', 'yearly'];
+  const cycles: FacilityCycle[] = ['none', 'daily', 'weekly', 'biweekly', 'every4days', 'monthly', 'monthStart', 'monthEnd', 'oddMonth', 'evenMonth', 'yearly'];
   return {
     id, title: data.title,
     text: typeof data.text === 'string' ? data.text : '',
@@ -168,7 +178,7 @@ export function FacilityView({
   const [loaded, setLoaded] = useState(false);
   const [loadError, setLoadError] = useState(false);
   const [selected, setSelected] = useState<string>(() => todayKey());
-  const [tab, setTab] = useState<'cards' | 'calendar' | 'expense' | 'settings'>('cards');
+  const [tab, setTab] = useState<'cards' | 'calendar' | 'expense'>('cards');
   const [calCursor, setCalCursor] = useState(() => {
     const now = new Date();
     return { year: now.getFullYear(), month: now.getMonth() };
@@ -177,6 +187,11 @@ export function FacilityView({
   const [newTitle, setNewTitle] = useState('');
   const [newCategory, setNewCategory] = useState<FacilityCategory>('기타');
   const [newKind, setNewKind] = useState<FacilityKind>('기타');
+  const [newText, setNewText] = useState('');
+  const [newAsTemplate, setNewAsTemplate] = useState(false);
+  const [newCycle, setNewCycle] = useState<FacilityCycle>('weekly');
+  const [showTemplates, setShowTemplates] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
   const [search, setSearch] = useState('');
   const [searchResults, setSearchResults] = useState<FacilityCard[] | null>(null);
   const [searchFrom, setSearchFrom] = useState('');
@@ -199,6 +214,7 @@ export function FacilityView({
   const [calAddTitle, setCalAddTitle] = useState('');
   const [calAddCategory, setCalAddCategory] = useState<FacilityCategory>('기타');
   const [calAddKind, setCalAddKind] = useState<FacilityKind>('기타');
+  const [calAddText, setCalAddText] = useState('');
   useEffect(() => { localStorage.setItem('facility-show-weekend-v69', showWeekend ? '1' : '0'); }, [showWeekend]);
   const closeModal = () => { setModalCard(null); setModalWaterDate(null); setDayListDate(null); setCalAddDate(null); setEditCard(null); };
   const openEditCard = (card: FacilityCard) => { setEditCard(card); setEditTitle(card.title); setEditDate(card.date); setEditCategory(card.category ?? '기타'); setEditKind(card.kind ?? '기타'); };
@@ -280,6 +296,28 @@ export function FacilityView({
       setTemplates(next.sort((a, b) => a.order - b.order || a.title.localeCompare(b.title, 'ko')));
     }, () => undefined), [workspaceId]);
 
+  // 노션 템플릿 주기 반영: 아직 주기 없음+꺼짐인 노션 템플릿만 추정 주기로 켠다 (한 번만)
+  const cycleMigratedRef = useRef(false);
+  useEffect(() => {
+    if (!canEdit || cycleMigratedRef.current || templates.length === 0) return;
+    if (localStorage.getItem(`facility-template-cycles-v71-${workspaceId}`)) return;
+    cycleMigratedRef.current = true;
+    void (async () => {
+      try {
+        for (const t of templates) {
+          const inferred = t.notionId ? NOTION_TEMPLATE_CYCLES[t.notionId] : undefined;
+          if (!inferred || t.cycle !== 'none' || t.enabled) continue;
+          await updateDoc(doc(db, 'workspaces', workspaceId, 'facilityTemplates', t.id), {
+            cycle: inferred.cycle, cycleDay: inferred.cycleDay,
+            cycleBaseDate: inferred.cycleBaseDate, enabled: true,
+            updatedBy: nickname || '팀원', updatedAt: serverTimestamp(),
+          });
+        }
+        localStorage.setItem(`facility-template-cycles-v71-${workspaceId}`, '1');
+      } catch { cycleMigratedRef.current = false; }
+    })();
+  }, [templates, canEdit, workspaceId, nickname]);
+
   // 노션 시드: 없는 문서만 넣는다 (결정적 ID, 사용자 수정 덮지 않음)
   useEffect(() => {
     if (!canEdit || seededRef.current) return;
@@ -308,7 +346,10 @@ export function FacilityView({
           if (!existingTemplates.has(t.id)) {
             await setDoc(ref, {
               title: t.title, text: t.text, category: t.category, kind: t.kind,
-              cycle: t.cycle, cycleDay: t.cycleDay, cycleBaseDate: '', enabled: t.enabled, order: t.order,
+              cycle: NOTION_TEMPLATE_CYCLES[t.notionId]?.cycle ?? t.cycle,
+              cycleDay: NOTION_TEMPLATE_CYCLES[t.notionId]?.cycleDay ?? t.cycleDay,
+              cycleBaseDate: NOTION_TEMPLATE_CYCLES[t.notionId]?.cycleBaseDate ?? '',
+              enabled: NOTION_TEMPLATE_CYCLES[t.notionId] ? true : t.enabled, order: t.order,
               notionId: t.notionId,
               createdBy: nickname || '팀원', updatedBy: nickname || '팀원',
               createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
@@ -364,6 +405,38 @@ export function FacilityView({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [templates, selected, canEdit, loaded, stored]);
+
+  // '주간 보고' 카드가 있으면 다음 주 같은 요일에 그대로 추가 (2차 분류 일일, 중복 방지)
+  const weeklyRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (!canEdit || !loaded) return;
+    for (const c of stored) {
+      if (!isWeeklyReportTitle(c.title)) continue;
+      const nextDate = weeklyReportNextDate(c.date);
+      const id = `weekly-report-${nextDate}`;
+      if (weeklyRef.current.has(id)) continue;
+      weeklyRef.current.add(id);
+      void (async () => {
+        const ref = doc(db, 'workspaces', workspaceId, 'facilityCards', id);
+        if ((await getDoc(ref)).exists()) return;
+        // 다음 주에 이미 주간 보고 카드가 있으면 만들지 않는다
+        const snap = await getDocs(query(
+          collection(db, 'workspaces', workspaceId, 'facilityCards'),
+          where('date', '==', nextDate), limit(200)));
+        let exists = false;
+        snap.forEach((d) => { const cc = parseCard(d.id, d.data()); if (cc && isWeeklyReportTitle(cc.title)) exists = true; });
+        if (exists) return;
+        await setDoc(ref, {
+          date: nextDate, title: c.title, folderId: '', text: c.text,
+          done: false, order: c.order, source: 'manual',
+          category: c.category ?? '기타', kind: '일일',
+          notionId: '', templateId: '',
+          createdBy: nickname || '팀원', updatedBy: nickname || '팀원',
+          createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+        });
+      })().catch(() => weeklyRef.current.delete(id));
+    }
+  }, [stored, canEdit, loaded, workspaceId, nickname]);
 
   const nodeById = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes]);
 
@@ -440,7 +513,7 @@ export function FacilityView({
     }
   };
 
-  const addCard = async (date: string, titleRaw: string, category: FacilityCategory, kind: FacilityKind): Promise<boolean> => {
+  const addCard = async (date: string, titleRaw: string, category: FacilityCategory, kind: FacilityKind, text = '', asTemplateCycle: FacilityCycle | null = null): Promise<boolean> => {
     const title = titleRaw.trim();
     if (!title || busy) return false;
     setBusy(true);
@@ -450,11 +523,23 @@ export function FacilityView({
         : monthCards.filter((c) => c.date === date && !c.done).length;
       await addDoc(collection(db, 'workspaces', workspaceId, 'facilityCards'), {
         date, title, folderId: '',
-        text: '', done: false, order, source: 'manual',
+        text: text.slice(0, MAX_TEXT_LENGTH), done: false, order, source: 'manual',
         category, kind, notionId: '', templateId: '',
         createdBy: nickname || '팀원', updatedBy: nickname || '팀원',
         createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
       });
+      if (asTemplateCycle) {
+        const d = parseDateKey(date) ?? new Date();
+        await addDoc(collection(db, 'workspaces', workspaceId, 'facilityTemplates'), {
+          title, text: text.slice(0, MAX_TEXT_LENGTH), category, kind,
+          cycle: asTemplateCycle,
+          cycleDay: asTemplateCycle === 'weekly' || asTemplateCycle === 'biweekly' ? d.getDay() : d.getDate(),
+          cycleBaseDate: asTemplateCycle === 'biweekly' || asTemplateCycle === 'every4days' ? date : '',
+          enabled: asTemplateCycle !== 'none', order: templates.length, notionId: '',
+          createdBy: nickname || '팀원', updatedBy: nickname || '팀원',
+          createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+        });
+      }
       onToast(`'${title}' 카드를 추가했습니다.`);
       return true;
     } catch (err) {
@@ -463,12 +548,14 @@ export function FacilityView({
     } finally { setBusy(false); }
   };
   const handleAddCard = async () => {
-    if (await addCard(selected, newTitle, newCategory, newKind)) setNewTitle('');
+    if (await addCard(selected, newTitle, newCategory, newKind, newText, newAsTemplate ? newCycle : null)) {
+      setNewTitle(''); setNewText(''); setNewAsTemplate(false);
+    }
   };
   const handleCalAddCard = async () => {
     if (!calAddDate) return;
-    if (await addCard(calAddDate, calAddTitle, calAddCategory, calAddKind)) {
-      setCalAddTitle(''); setCalAddDate(null);
+    if (await addCard(calAddDate, calAddTitle, calAddCategory, calAddKind, calAddText)) {
+      setCalAddTitle(''); setCalAddText(''); setCalAddDate(null);
     }
   };
 
@@ -480,14 +567,14 @@ export function FacilityView({
     await patchCard(target, { order: card.order });
   };
 
-  const runSearch = async () => {
+  const runSearch = async (from = searchFrom, to = searchTo) => {
     const q = search.trim();
-    if (!q && !searchFrom && !searchTo) { setSearchResults(null); return; }
-    if (searchFrom && searchTo && searchFrom > searchTo) { onToast('검색 시작일이 종료일보다 늦습니다.', 'error'); return; }
+    if (!q && !from && !to) { setSearchResults(null); return; }
+    if (from && to && from > to) { onToast('검색 시작일이 종료일보다 늦습니다.', 'error'); return; }
     try {
       const constraints = [];
-      if (searchFrom) constraints.push(where('date', '>=', searchFrom));
-      if (searchTo) constraints.push(where('date', '<=', searchTo));
+      if (from) constraints.push(where('date', '>=', from));
+      if (to) constraints.push(where('date', '<=', to));
       const snap = await getDocs(query(
         collection(db, 'workspaces', workspaceId, 'facilityCards'), ...constraints, limit(1000)));
       const hits: FacilityCard[] = [];
@@ -499,10 +586,15 @@ export function FacilityView({
     } catch { onToast('검색에 실패했습니다.', 'error'); }
   };
 
+  const applySearchPeriod = (months: number) => {
+    const range = searchRangeForMonths(months);
+    setSearchFrom(range.from); setSearchTo(range.to);
+    void runSearch(range.from, range.to);
+  };
   const displayCards = searchResults ?? cards;
   const tabButton = (id: typeof tab, label: string, Icon: typeof ClipboardList) => (
     <button type="button" onClick={() => setTab(id)}
-      className={`flex items-center gap-1.5 h-10 px-3.5 rounded-lg text-sm font-bold transition-colors ${
+      className={`shrink-0 flex items-center gap-1.5 h-10 px-3.5 rounded-lg text-sm font-bold transition-colors ${
         tab === id ? 'bg-blue-600 text-white'
           : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'}`}>
       <Icon className="w-3.5 h-3.5" />{label}
@@ -511,14 +603,15 @@ export function FacilityView({
 
   return (
     <div className="flex-1 min-w-0 overflow-y-auto">
-      <div className={`${tab === 'calendar' || tab === 'expense' ? 'max-w-none px-1 sm:px-3' : 'max-w-3xl px-3 sm:px-4'} mx-auto py-4 space-y-3`}>
-        <div className="flex items-center gap-2 flex-wrap">
-          <h1 className="text-xl font-bold text-slate-900 mr-1">시설관리</h1>
+      <div className="max-w-3xl px-3 sm:px-4 mx-auto pt-4">
+        <div className="flex items-center gap-2 flex-nowrap overflow-x-auto">
+          <h1 className="text-xl font-bold text-slate-900 mr-1 shrink-0">시설관리</h1>
           {tabButton('cards', '오늘 업무', ClipboardList)}
           {tabButton('calendar', '달력', CalendarDays)}
           {tabButton('expense', '지출', Wallet)}
-          {tabButton('settings', '설정', Settings)}
         </div>
+      </div>
+      <div className={`${tab === 'calendar' || tab === 'expense' ? 'max-w-none px-1 sm:px-3' : 'max-w-3xl px-3 sm:px-4'} mx-auto py-4 space-y-3`}>
 
         {loadError && (
           <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
@@ -571,24 +664,45 @@ export function FacilityView({
               <WaterCard workspaceId={workspaceId} nickname={nickname} canEdit={canEdit}
                 selected={selected} onToast={onToast} />
             )}
-            <section className="flex gap-2 flex-wrap">
-              <input value={search} onChange={(e) => setSearch(e.target.value)}
-                onKeyDown={(e) => { if (e.key === 'Enter') void runSearch(); }}
-                placeholder="카드 검색 (제목·글)"
-                className="flex-1 min-w-0 h-11 px-3 rounded-xl border border-slate-200 bg-white text-base text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/40" />
-              <button type="button" onClick={() => void runSearch()}
-                className="h-10 px-4 rounded-xl bg-slate-800 text-white text-xs font-bold">검색</button>
-              {searchResults && (
-                <button type="button" onClick={() => { setSearchResults(null); setSearch(''); setSearchFrom(''); setSearchTo(''); }}
-                  className="h-10 px-3 rounded-xl bg-white border border-slate-200 text-xs font-bold text-slate-600">닫기</button>
+            <section className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
+              <button type="button" onClick={() => setSearchOpen((v) => !v)} aria-expanded={searchOpen}
+                className="w-full flex items-center gap-2 px-4 h-12 text-left text-base font-bold text-slate-800">
+                <Search className="w-5 h-5 text-slate-500" /> 검색
+                {searchResults && <span className="text-sm font-bold text-blue-600">결과 {searchResults.length}개</span>}
+                <span className="ml-auto text-slate-400">{searchOpen ? <ChevronUp className="w-5 h-5" /> : <ChevronDown className="w-5 h-5" />}</span>
+              </button>
+              {searchOpen && (
+                <div className="border-t border-slate-100 p-3 space-y-2.5">
+                  <div className="flex gap-2 flex-wrap">
+                    <input value={search} onChange={(e) => setSearch(e.target.value)}
+                      onKeyDown={(e) => { if (e.key === 'Enter') void runSearch(); }}
+                      placeholder="카드 검색 (제목·글)"
+                      className="flex-1 min-w-0 h-11 px-3 rounded-xl border border-slate-200 bg-white text-base text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/40" />
+                    <button type="button" onClick={() => void runSearch()}
+                      className="h-11 px-4 rounded-xl bg-slate-800 text-white text-sm font-bold">검색</button>
+                    {searchResults && (
+                      <button type="button" onClick={() => { setSearchResults(null); setSearch(''); setSearchFrom(''); setSearchTo(''); }}
+                        className="h-11 px-3 rounded-xl bg-white border border-slate-200 text-sm font-bold text-slate-600">초기화</button>
+                    )}
+                  </div>
+                  <div className="flex gap-1.5 flex-wrap items-center">
+                    <span className="text-sm font-bold text-slate-500">기간</span>
+                    {[{ label: '1달', months: 1 }, { label: '3달', months: 3 }, { label: '6달', months: 6 }, { label: '1년', months: 12 }].map((opt) => (
+                      <button key={opt.label} type="button" onClick={() => applySearchPeriod(opt.months)}
+                        className="h-9 px-3.5 rounded-lg bg-slate-100 text-slate-700 text-sm font-bold hover:bg-blue-100 hover:text-blue-700">
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                  <label className="flex items-center gap-1.5 text-sm font-bold text-slate-500 flex-wrap">직접 지정
+                    <input type="date" value={searchFrom} onChange={(e) => setSearchFrom(e.target.value)} aria-label="검색 시작일"
+                      className="h-10 px-2 rounded-lg border border-slate-200 bg-white text-sm text-slate-700" />
+                    ~
+                    <input type="date" value={searchTo} onChange={(e) => setSearchTo(e.target.value)} aria-label="검색 종료일"
+                      className="h-10 px-2 rounded-lg border border-slate-200 bg-white text-sm text-slate-700" />
+                  </label>
+                </div>
               )}
-              <label className="flex items-center gap-1 text-xs font-bold text-slate-500">기간
-                <input type="date" value={searchFrom} onChange={(e) => setSearchFrom(e.target.value)} aria-label="검색 시작일"
-                  className="h-10 px-2 rounded-lg border border-slate-200 bg-white text-sm text-slate-700" />
-                ~
-                <input type="date" value={searchTo} onChange={(e) => setSearchTo(e.target.value)} aria-label="검색 종료일"
-                  className="h-10 px-2 rounded-lg border border-slate-200 bg-white text-sm text-slate-700" />
-              </label>
             </section>
             {searchResults && <p className="text-[11px] text-slate-500">검색 결과 {searchResults.length}개 (날짜 누르면 그날로 이동)</p>}
 
@@ -610,7 +724,7 @@ export function FacilityView({
                     <section key={card.id}
                       className={`bg-white border-2 rounded-2xl overflow-hidden ${
                         card.kind === '일일' ? 'border-red-500'
-                        : card.done ? 'border-slate-100 opacity-70' : 'border-slate-200'}`}>
+                        : 'border-slate-200'}`}>
                       <div className="flex items-center gap-2 px-3 py-3">
                         <button type="button" disabled={!canEdit} aria-label="완료 체크"
                           onClick={() => void patchCard(card, { done: !card.done })}
@@ -620,7 +734,7 @@ export function FacilityView({
                         </button>
                         <button type="button" className="flex-1 min-w-0 text-left"
                           onClick={() => setOpenId(open ? null : card.id)}>
-                          <p className={`text-lg sm:text-xl leading-snug font-bold break-words ${card.done ? 'text-slate-400' : 'text-slate-900'}`}>
+                          <p className="text-lg sm:text-xl leading-snug font-bold break-words text-slate-900">
                             {card.done && <Check className="inline w-5 h-5 mr-1 text-blue-600" aria-label="완료" />}
                             {CATEGORY_ICONS[card.category ?? '기타']} {card.title}
                           </p>
@@ -630,7 +744,6 @@ export function FacilityView({
                             {searchResults && <span>{card.date}</span>}
                             {card.source === 'plan' && <span>주간 계획서</span>}
                             <span>사진 {photos.length}장 · 파일 {kids.length}개</span>
-                            {card.done && <span className="inline-flex items-center gap-0.5 font-bold text-blue-600"><Check className="w-4 h-4" />완료</span>}
                           </p>
                         </button>
                         {canEdit && (
@@ -667,6 +780,28 @@ export function FacilityView({
                   onKeyDown={(e) => { if (e.key === 'Enter') void handleAddCard(); }}
                   placeholder="새 카드 제목"
                   className="block w-full h-16 sm:h-[72px] px-4 rounded-2xl border-2 border-slate-200 bg-white text-2xl sm:text-3xl font-bold text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/40" />
+                <textarea value={newText} onChange={(e) => setNewText(e.target.value)}
+                  maxLength={MAX_TEXT_LENGTH} rows={4} placeholder="내용 (선택)"
+                  aria-label="새 카드 내용"
+                  className="block w-full resize-y rounded-2xl border border-slate-200 px-4 py-3 text-base leading-relaxed text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/40" />
+                <div className="flex gap-2 flex-wrap items-center">
+                  <label className="flex items-center gap-2 text-sm font-bold text-slate-700">
+                    <input type="checkbox" checked={newAsTemplate}
+                      onChange={(e) => setNewAsTemplate(e.target.checked)}
+                      className="w-5 h-5 accent-blue-600" />
+                    템플릿으로도 추가
+                  </label>
+                  {newAsTemplate && (
+                    <select value={newCycle} onChange={(e) => setNewCycle(e.target.value as FacilityCycle)}
+                      aria-label="템플릿 주기" className="h-11 px-2 rounded-xl border border-slate-200 bg-white text-base font-bold">
+                      {(Object.keys(CYCLE_LABELS) as FacilityCycle[]).map((c) =>
+                        <option key={c} value={c}>{CYCLE_LABELS[c]}</option>)}
+                    </select>
+                  )}
+                  {newAsTemplate && newCycle !== 'none' && (
+                    <span className="text-xs text-slate-500">이 날짜 요일/날짜 기준으로 자동 생성됩니다</span>
+                  )}
+                </div>
                 <div className="flex gap-2">
                   <select value={newCategory} onChange={(e) => setNewCategory(e.target.value as FacilityCategory)}
                     aria-label="1차 분류" className="flex-1 min-w-0 h-12 px-2 rounded-xl border border-slate-200 bg-white text-base font-bold">
@@ -684,6 +819,21 @@ export function FacilityView({
                 </div>
               </section>
             )}
+
+            <section className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
+              <button type="button" onClick={() => setShowTemplates((v) => !v)} aria-expanded={showTemplates}
+                className="w-full flex items-center gap-2 px-4 h-12 text-left text-base font-bold text-slate-800">
+                <LayoutTemplate className="w-5 h-5 text-slate-500" /> 템플릿
+                <span className="text-sm font-bold text-slate-400">{templates.length}개</span>
+                <span className="ml-auto text-slate-400">{showTemplates ? <ChevronUp className="w-5 h-5" /> : <ChevronDown className="w-5 h-5" />}</span>
+              </button>
+              {showTemplates && (
+                <div className="border-t border-slate-100">
+                  <FacilitySettingsForm workspaceId={workspaceId} nickname={nickname}
+                    canEdit={canEdit} settings={settings} templates={templates} onToast={onToast} />
+                </div>
+              )}
+            </section>
           </>
         )}
 
@@ -708,7 +858,7 @@ export function FacilityView({
                 토·일 {showWeekend ? '숨기기' : '보이기'}
               </button>
               {canEdit && (
-                <button type="button" onClick={() => { setCalAddDate(selected); setCalAddTitle(''); }}
+                <button type="button" onClick={() => { setCalAddDate(selected); setCalAddTitle(''); setCalAddText(''); }}
                   className="flex items-center gap-1 h-10 px-3.5 rounded-lg bg-blue-600 text-white text-sm font-bold hover:bg-blue-700">
                   <Plus className="w-4 h-4" /> 카드 추가
                 </button>
@@ -733,52 +883,63 @@ export function FacilityView({
                 return (
                   <div key={key}
                     onClick={() => { setSelected(key); setOpenId(null); setTab('cards'); }}
-                    className={`relative rounded-lg border px-1.5 py-1.5 text-left min-h-[104px] sm:min-h-[148px] cursor-pointer transition-colors overflow-hidden ${
+                    className={`relative rounded-lg border px-1.5 py-1.5 text-left min-h-[92px] sm:min-h-[148px] cursor-pointer transition-colors overflow-hidden ${
                       key === selected ? 'border-blue-500 bg-blue-50' : 'border-slate-100 hover:bg-slate-50'}`}>
-                    <span className="flex items-center gap-1 pr-6">
-                      <span className={`w-6 shrink-0 text-center text-sm sm:text-base font-bold tabular-nums ${key === todayKey() ? 'text-blue-600' : hol || dow === 0 ? 'text-red-600' : dow === 6 ? 'text-blue-500' : 'text-slate-800'}`}>
+                    <span className="flex items-center h-6 pr-6">
+                      <span className={`text-sm sm:text-base font-bold tabular-nums ${key === todayKey() ? 'text-blue-600' : hol || dow === 0 ? 'text-red-600' : dow === 6 ? 'text-blue-500' : 'text-slate-800'}`}>
                         {Number(key.slice(8))}
                       </span>
-                      <span className={`flex-1 min-w-0 text-xs sm:text-sm font-bold rounded px-1 truncate ${dutyColorClass(gunchimDutyFor(key))}`}>
-                        {gunchimDutyFor(key)}
-                      </span>
+                    </span>
+                    <span className={`block w-full text-left text-xs sm:text-sm font-bold rounded px-1 py-0.5 truncate ${dutyColorClass(gunchimDutyFor(key))}`}>
+                      {gunchimDutyFor(key)}
                     </span>
                     {canEdit && (
                       <button type="button" aria-label={`${key} 카드 추가`}
-                        onClick={(e) => { e.stopPropagation(); setSelected(key); setCalAddDate(key); setCalAddTitle(''); }}
+                        onClick={(e) => { e.stopPropagation(); setSelected(key); setCalAddDate(key); setCalAddTitle(''); setCalAddText(''); }}
                         className="absolute top-1 right-1 w-6 h-6 rounded-md bg-slate-100 text-slate-500 hover:bg-blue-600 hover:text-white flex items-center justify-center">
                         <Plus className="w-4 h-4" />
                       </button>
                     )}
-                    {hol && <span className="block text-[11px] sm:text-xs font-bold text-red-600 truncate">{hol}</span>}
+                    {hol && <span className="block text-[11px] sm:text-xs font-bold text-red-600 truncate mt-0.5">{hol}</span>}
                     {(leaves[key] ?? []).map((l) => (
                       <span key={`${l.who}-${l.note}`}
-                        className="block text-[11px] sm:text-xs font-bold text-amber-800 bg-amber-100 rounded px-0.5 truncate">
+                        className="block text-[11px] sm:text-xs font-bold text-amber-800 bg-amber-100 rounded px-0.5 truncate mt-0.5">
                         {l.who} {l.note || '휴가'}
                       </span>
                     ))}
-                    {monday && (
-                      <button type="button"
-                        onClick={(e) => { e.stopPropagation(); setModalWaterDate(key); }}
-                        className="block w-full text-left text-[11px] sm:text-[13px] leading-snug rounded px-1.5 py-0.5 mt-0.5 truncate bg-sky-100 text-sky-800 font-bold border border-sky-300">
-                        💧 물 입고
-                      </button>
-                    )}
-                    {dayCards.slice(0, 5).map((c) => (
-                      <button key={c.id} type="button"
-                        onClick={(e) => { e.stopPropagation(); setSelected(key); setModalCard(c); }}
-                        className={`block w-full text-left text-[11px] sm:text-[13px] leading-snug rounded px-1.5 py-0.5 mt-0.5 truncate ${
-                          c.kind === '일일' ? 'bg-red-50 text-slate-800 font-bold border border-red-400'
-                          : c.done ? 'bg-slate-100 text-slate-500' : 'bg-blue-100 text-blue-800'}`}>
-                        {c.done && <Check className="inline w-3.5 h-3.5 mr-0.5 text-blue-600" aria-label="완료" />}
-                        {CATEGORY_ICONS[c.category ?? '기타']}{c.title}
-                      </button>
-                    ))}
-                    {dayCards.length > 5 && (
+                    {/* 모바일: 카드 제목 대신 개수만 */}
+                    {totalCount > 0 && (
                       <button type="button"
                         onClick={(e) => { e.stopPropagation(); setDayListDate(key); }}
-                        className="block text-xs font-bold text-slate-500">+{dayCards.length - 5}개 더보기</button>
+                        className="sm:hidden block w-full text-left text-xs font-bold text-slate-600 bg-slate-100 rounded px-1.5 py-1 mt-1">
+                        카드 {totalCount}개
+                      </button>
                     )}
+                    {/* 큰 화면: 카드 제목 표시 */}
+                    <span className="hidden sm:block">
+                      {monday && (
+                        <button type="button"
+                          onClick={(e) => { e.stopPropagation(); setModalWaterDate(key); }}
+                          className="block w-full text-left text-[13px] leading-snug rounded px-1.5 py-0.5 mt-0.5 truncate bg-sky-100 text-sky-800 font-bold border border-sky-300">
+                          💧 물 입고
+                        </button>
+                      )}
+                      {dayCards.slice(0, 5).map((c) => (
+                        <button key={c.id} type="button"
+                          onClick={(e) => { e.stopPropagation(); setSelected(key); setModalCard(c); }}
+                          className={`block w-full text-left text-[13px] leading-snug rounded px-1.5 py-0.5 mt-0.5 truncate ${
+                            c.kind === '일일' ? 'bg-red-50 text-slate-800 font-bold border border-red-400'
+                            : 'bg-blue-100 text-blue-800'}`}>
+                          {c.done && <Check className="inline w-3.5 h-3.5 mr-0.5 text-blue-600" aria-label="완료" />}
+                          {c.title}
+                        </button>
+                      ))}
+                      {dayCards.length > 5 && (
+                        <button type="button"
+                          onClick={(e) => { e.stopPropagation(); setDayListDate(key); }}
+                          className="block text-xs font-bold text-slate-500">+{dayCards.length - 5}개 더보기</button>
+                      )}
+                    </span>
                   </div>
                 );
               })}
@@ -790,10 +951,6 @@ export function FacilityView({
           <ExpenseView workspaceId={workspaceId} nickname={nickname} canEdit={canEdit} onToast={onToast} />
         )}
 
-        {tab === 'settings' && (
-          <FacilitySettingsForm workspaceId={workspaceId} nickname={nickname}
-            canEdit={canEdit} settings={settings} templates={templates} onToast={onToast} />
-        )}
       </div>
 
       {(modalCard || modalWaterDate || dayListDate || calAddDate || editCard) && (
@@ -872,8 +1029,8 @@ export function FacilityView({
                     onClick={() => { setSelected(dayListDate); setModalCard(c); setDayListDate(null); }}
                     className={`w-full text-left border-2 rounded-2xl px-4 py-3 ${
                       c.kind === '일일' ? 'border-red-500 bg-red-50'
-                      : c.done ? 'border-slate-100 opacity-70' : 'border-slate-200'}`}>
-                    <span className={`text-lg sm:text-xl font-bold ${c.done ? 'text-slate-500' : 'text-slate-900'}`}>
+                      : 'border-slate-200'}`}>
+                    <span className="text-lg sm:text-xl font-bold text-slate-900">
                       {c.done && <Check className="inline w-5 h-5 mr-1 text-blue-600" aria-label="완료" />}
                       {CATEGORY_ICONS[c.category ?? '기타']} {c.title}
                     </span>
@@ -886,7 +1043,7 @@ export function FacilityView({
                   <p className="text-sm text-slate-500">이 날짜 카드가 없습니다.</p>
                 )}
                 {canEdit && (
-                  <button type="button" onClick={() => { setCalAddDate(dayListDate); setDayListDate(null); setCalAddTitle(''); }}
+                  <button type="button" onClick={() => { setCalAddDate(dayListDate); setDayListDate(null); setCalAddTitle(''); setCalAddText(''); }}
                     className="w-full h-12 rounded-2xl bg-blue-600 text-white text-base font-bold">
                     + 이 날짜에 카드 추가
                   </button>
@@ -933,6 +1090,10 @@ export function FacilityView({
                   onKeyDown={(e) => { if (e.key === 'Enter') void handleCalAddCard(); }}
                   placeholder="새 카드 제목" autoFocus
                   className="block w-full h-16 sm:h-[72px] px-4 rounded-2xl border-2 border-slate-200 text-2xl sm:text-3xl font-bold text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/40" />
+                <textarea value={calAddText} onChange={(e) => setCalAddText(e.target.value)}
+                  maxLength={MAX_TEXT_LENGTH} rows={4} placeholder="내용 (선택)"
+                  aria-label="새 카드 내용"
+                  className="block w-full resize-y rounded-2xl border border-slate-200 px-4 py-3 text-base leading-relaxed text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/40" />
                 <div className="flex gap-2">
                   <select value={calAddCategory} onChange={(e) => setCalAddCategory(e.target.value as FacilityCategory)}
                     aria-label="1차 분류" className="flex-1 min-w-0 h-12 px-2 rounded-xl border border-slate-200 bg-white text-base font-bold">
@@ -1145,9 +1306,9 @@ function FacilitySettingsForm({
         updatedBy: nickname || '팀원',
         updatedAt: serverTimestamp(),
       });
-      onToast('시설관리 설정을 저장했습니다.');
+      onToast('템플릿 설정을 저장했습니다.');
     } catch {
-      onToast('설정 저장에 실패했습니다.', 'error');
+      onToast('저장에 실패했습니다.', 'error');
     } finally { setSaving(false); }
   };
 
@@ -1190,17 +1351,12 @@ function FacilitySettingsForm({
       {canEdit && (
         <button type="button" disabled={saving} onClick={() => void handleSave()}
           className="flex items-center gap-1.5 h-10 px-4 rounded-lg bg-blue-600 text-white text-xs font-bold hover:bg-blue-700 disabled:opacity-50">
-          {saving && <Loader2 className="w-3.5 h-3.5 animate-spin" />} 설정 저장
+          {saving && <Loader2 className="w-3.5 h-3.5 animate-spin" />} 저장
         </button>
       )}
     </section>
   );
 }
-
-const CYCLE_LABELS: Record<FacilityCycle, string> = {
-  none: '자동화 없음', daily: '매일', weekly: '매주', biweekly: '격주',
-  monthly: '매월', monthStart: '월초', monthEnd: '월말', oddMonth: '홀수월', evenMonth: '짝수월', yearly: '매년',
-};
 
 function TemplateManager({
   workspaceId, nickname, canEdit, templates, onToast,
@@ -1210,6 +1366,13 @@ function TemplateManager({
   onToast: (message: string, kind?: 'default' | 'error') => void;
 }) {
   const [title, setTitle] = useState('');
+  const [text, setText] = useState('');
+  const [category, setCategory] = useState<FacilityCategory>('기타');
+  const [kind, setKind] = useState<FacilityKind>('기타');
+  const [cycle, setCycle] = useState<FacilityCycle>('none');
+  const [cycleDay, setCycleDay] = useState(1);
+  const [cycleBaseDate, setCycleBaseDate] = useState('');
+  const [enabled, setEnabled] = useState(true);
   const [openId, setOpenId] = useState<string | null>(null);
   const col = collection(db, 'workspaces', workspaceId, 'facilityTemplates');
   const stamp = { updatedBy: nickname || '팀원', updatedAt: serverTimestamp() };
@@ -1218,11 +1381,13 @@ function TemplateManager({
     if (!title.trim()) return;
     try {
       await addDoc(col, {
-        title: title.trim(), text: '', category: '기타', kind: '기타',
-        cycle: 'none', cycleDay: 1, cycleBaseDate: '', enabled: false, order: templates.length, notionId: '',
+        title: title.trim(), text: text.slice(0, MAX_TEXT_LENGTH), category, kind,
+        cycle, cycleDay, cycleBaseDate: cycle === 'biweekly' || cycle === 'every4days' ? cycleBaseDate : '',
+        enabled: cycle !== 'none' && enabled, order: templates.length, notionId: '',
         createdBy: nickname || '팀원', ...stamp, createdAt: serverTimestamp(),
       });
-      setTitle('');
+      setTitle(''); setText('');
+      onToast('템플릿을 추가했습니다.');
     } catch { onToast('템플릿 추가에 실패했습니다.', 'error'); }
   };
   const patch = async (t: FacilityTemplate, p: Partial<FacilityTemplate>) => {
@@ -1234,8 +1399,8 @@ function TemplateManager({
     <div className="space-y-2">
       <h2 className="text-sm font-bold text-slate-900">템플릿 자동화 ({templates.length}개)</h2>
       <p className="text-[11px] text-slate-500">
-        켜 둔 템플릿은 주기가 되는 날짜를 열면 카드로 자동 생성됩니다. 노션에서 가져온 템플릿은
-        자동화 주기가 연결 정보로 보이지 않아 꺼진 상태로 가져왔으니, 주기를 골라 켜 주세요.
+        켜 둔 템플릿은 주기가 되는 날짜를 열면 카드로 자동 생성됩니다. 노션 템플릿 주기는
+        실제 생성된 카드 날짜 패턴으로 추정해 확실한 것만 켜 두었으니, 다르면 여기서 고쳐 주세요.
       </p>
       {templates.map((t) => (
         <div key={t.id} className={`border rounded-xl px-3 py-2 ${t.kind === '일일' ? 'border-red-400' : 'border-slate-200'}`}>
@@ -1284,10 +1449,10 @@ function TemplateManager({
                     {['일','월','화','수','목','금','토'].map((w, i) => <option key={w} value={i}>{w}요일</option>)}
                   </select>
                 )}
-                {t.cycle === 'biweekly' && (
+                {(t.cycle === 'biweekly' || t.cycle === 'every4days') && (
                   <label className="text-[10px] font-bold text-slate-500">기준일
                     <input type="date" value={t.cycleBaseDate || ''} disabled={!canEdit}
-                      aria-label="격주 기준일" onChange={(e) => void patch(t, { cycleBaseDate: e.target.value })}
+                      aria-label="기준일" onChange={(e) => void patch(t, { cycleBaseDate: e.target.value })}
                       className="ml-1 h-9 px-2 rounded-lg border border-slate-200 text-xs" />
                   </label>
                 )}
@@ -1308,13 +1473,53 @@ function TemplateManager({
         </div>
       ))}
       {canEdit && (
-        <div className="flex gap-2">
+        <div className="border border-dashed border-slate-300 rounded-2xl p-3 space-y-2.5">
+          <p className="text-sm font-bold text-slate-800">빈 페이지에 템플릿 추가</p>
           <input value={title} onChange={(e) => setTitle(e.target.value)}
-            onKeyDown={(e) => { if (e.key === 'Enter') void add(); }}
-            placeholder="새 템플릿 제목"
-            className="flex-1 min-w-0 h-10 px-3 rounded-xl border border-slate-200 text-sm" />
+            placeholder="새 템플릿 제목" aria-label="새 템플릿 제목"
+            className="block w-full h-12 px-3 rounded-xl border border-slate-200 text-lg font-bold text-slate-900 placeholder:text-slate-400" />
+          <textarea value={text} onChange={(e) => setText(e.target.value)}
+            maxLength={MAX_TEXT_LENGTH} rows={4} placeholder="템플릿 내용 (선택)"
+            aria-label="새 템플릿 내용"
+            className="block w-full resize-y rounded-xl border border-slate-200 px-3 py-2.5 text-base leading-relaxed text-slate-900 placeholder:text-slate-400" />
+          <div className="flex gap-2 flex-wrap items-center">
+            <select value={category} onChange={(e) => setCategory(e.target.value as FacilityCategory)}
+              aria-label="1차 분류" className="h-11 px-2 rounded-xl border border-slate-200 bg-white text-sm font-bold">
+              {FACILITY_CATEGORIES.map((c) => <option key={c} value={c}>{CATEGORY_ICONS[c]} {c}</option>)}
+            </select>
+            <select value={kind} onChange={(e) => setKind(e.target.value as FacilityKind)}
+              aria-label="2차 분류" className="h-11 px-2 rounded-xl border border-slate-200 bg-white text-sm font-bold">
+              {FACILITY_KINDS.map((k) => <option key={k} value={k}>{k}</option>)}
+            </select>
+            <select value={cycle} onChange={(e) => setCycle(e.target.value as FacilityCycle)}
+              aria-label="자동화 주기" className="h-11 px-2 rounded-xl border border-slate-200 bg-white text-sm font-bold">
+              {(Object.keys(CYCLE_LABELS) as FacilityCycle[]).map((c) =>
+                <option key={c} value={c}>{CYCLE_LABELS[c]}</option>)}
+            </select>
+            {(cycle === 'weekly' || cycle === 'biweekly') && (
+              <select value={cycleDay % 7} onChange={(e) => setCycleDay(Number(e.target.value))}
+                aria-label="요일" className="h-11 px-2 rounded-xl border border-slate-200 bg-white text-sm font-bold">
+                {['일','월','화','수','목','금','토'].map((w, i) => <option key={w} value={i}>{w}요일</option>)}
+              </select>
+            )}
+            {(cycle === 'biweekly' || cycle === 'every4days') && (
+              <input type="date" value={cycleBaseDate} onChange={(e) => setCycleBaseDate(e.target.value)}
+                aria-label="기준일" className="h-11 px-2 rounded-xl border border-slate-200 text-sm" />
+            )}
+            {(cycle === 'monthly' || cycle === 'oddMonth' || cycle === 'evenMonth' || cycle === 'yearly') && (
+              <input type="number" min={1} max={31} value={cycleDay}
+                onChange={(e) => setCycleDay(Number(e.target.value) || 1)}
+                aria-label="날짜" className="h-11 w-20 px-2 rounded-xl border border-slate-200 text-sm" />
+            )}
+            {cycle !== 'none' && (
+              <label className="flex items-center gap-2 text-sm font-bold text-slate-700">
+                <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)}
+                  className="w-5 h-5 accent-blue-600" /> 켜기
+              </label>
+            )}
+          </div>
           <button type="button" disabled={!title.trim()} onClick={() => void add()}
-            className="h-10 px-4 rounded-xl bg-blue-600 text-white text-xs font-bold disabled:opacity-50">템플릿 추가</button>
+            className="w-full h-12 rounded-xl bg-blue-600 text-white text-base font-bold disabled:opacity-50">템플릿 추가</button>
         </div>
       )}
     </div>

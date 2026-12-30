@@ -70,6 +70,32 @@ export function addDaysKey(key: string, days: number): string {
   return toDateKey(date);
 }
 
+/** 날짜 키에 개월 수를 더한다 (말일은 그 달 말일로 맞춤) */
+export function addMonthsKey(key: string, months: number): string {
+  const date = parseDateKey(key) ?? new Date();
+  const day = date.getDate();
+  date.setDate(1);
+  date.setMonth(date.getMonth() + months);
+  const last = new Date(date.getFullYear(), date.getMonth() + 1, 0).getDate();
+  date.setDate(Math.min(day, last));
+  return toDateKey(date);
+}
+
+/** 검색 기간 버튼(1달/3달/6달/1년): 오늘부터 거꾸로 그 기간 */
+export function searchRangeForMonths(months: number, today = todayKey()): { from: string; to: string } {
+  return { from: addDaysKey(addMonthsKey(today, -months), 1), to: today };
+}
+
+/** '주간 보고' 카드인지 (공백 차이 허용) */
+export function isWeeklyReportTitle(title: string): boolean {
+  return title.replace(/\s+/g, '') === '주간보고';
+}
+
+/** 주간 보고 다음 주 날짜 */
+export function weeklyReportNextDate(dateKey: string): string {
+  return addDaysKey(dateKey, 7);
+}
+
 export function weekdayLabel(key: string): string {
   const date = parseDateKey(key);
   return date ? WEEKDAYS[date.getDay()] : '';
@@ -228,7 +254,7 @@ export function normalizeKind(v: unknown): FacilityKind {
   return (FACILITY_KINDS as readonly string[]).includes(v as string) ? (v as FacilityKind) : '기타';
 }
 
-export type FacilityCycle = 'none' | 'daily' | 'weekly' | 'biweekly' | 'monthly' | 'monthStart' | 'monthEnd' | 'oddMonth' | 'evenMonth' | 'yearly';
+export type FacilityCycle = 'none' | 'daily' | 'weekly' | 'biweekly' | 'every4days' | 'monthly' | 'monthStart' | 'monthEnd' | 'oddMonth' | 'evenMonth' | 'yearly';
 export interface FacilityTemplate {
   id: string; title: string; text: string;
   category: FacilityCategory; kind: FacilityKind;
@@ -248,6 +274,10 @@ export function templateDueOn(t: Pick<FacilityTemplate, 'cycle' | 'cycleDay' | '
     const base = t.cycleBaseDate && isValidDateKey(t.cycleBaseDate) ? mondayOf(t.cycleBaseDate) : '2026-12-28';
     const weeks = Math.round(diffDays(mondayOf(dateKey), base) / 7);
     return ((weeks % 2) + 2) % 2 === 0;
+  }
+  if (t.cycle === 'every4days') {
+    const base = t.cycleBaseDate && isValidDateKey(t.cycleBaseDate) ? t.cycleBaseDate : '2026-12-30';
+    return ((diffDays(dateKey, base) % 4) + 4) % 4 === 0;
   }
   if (t.cycle === 'monthStart') return d.getDate() === 1;
   if (t.cycle === 'monthEnd') return d.getDate() === new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
@@ -556,3 +586,41 @@ export function expenseYearStats(rowsIn: FacilityExpense[], year: string) {
     vendorsByAmount: [...vendors].sort((a, b) => b.total - a.total || b.count - a.count),
   };
 }
+
+/**
+ * 노션 템플릿 자동화 주기 (v71)
+ * 노션 연결(MCP)에서는 DB 스키마·템플릿 목록·템플릿 페이지 속성 어디에도
+ * 반복 규칙이 노출되지 않아, 실제 생성된 2026년 카드 이력의 날짜 패턴으로 추정했다.
+ * 확실한 것만 켠다. 당직은 4일마다, 작업계획서는 매주 월요일 등.
+ * notionId -> 적용할 주기. 이미 주기를 설정한 템플릿은 건드리지 않는다.
+ */
+export const NOTION_TEMPLATE_CYCLES: Record<string, { cycle: FacilityCycle; cycleDay: number; cycleBaseDate: string }> = {
+  // 진영우 과장님 당직: 4일마다 (2026-12-27 기준)
+  '2fc76815fd1c8066be72e6b637a1bdf4': { cycle: 'every4days', cycleDay: 4, cycleBaseDate: '2026-12-27' },
+  // 장주석 과장님 당직: 4일마다 (2026-12-28 기준)
+  '2fc76815fd1c80dfab6fcd2eeb272a93': { cycle: 'every4days', cycleDay: 4, cycleBaseDate: '2026-12-28' },
+  // 장덕산 당직: 4일마다 (2026-12-29 기준)
+  '2fc76815fd1c802281ddd125800bd09a': { cycle: 'every4days', cycleDay: 4, cycleBaseDate: '2026-12-29' },
+  // 월말 검침: 월말
+  '2ba76815fd1c80fd9795c1879136dadf': { cycle: 'monthEnd', cycleDay: 31, cycleBaseDate: '' },
+  // 비상 발전기 시운전: 격주 수요일 (최근 2026-12-30)
+  '2bd76815fd1c80538d57cb0b0a90ee86': { cycle: 'biweekly', cycleDay: 3, cycleBaseDate: '2026-12-30' },
+  // 비상발전기 육안점검: 격주 금요일 (최근 2026-12-25)
+  '2c676815fd1c8018989df68fa66857d0': { cycle: 'biweekly', cycleDay: 5, cycleBaseDate: '2026-12-25' },
+  // 산업안전교육: 매월 5일쯤
+  '2c676815fd1c80eb955ee0ce4b74207c': { cycle: 'monthly', cycleDay: 5, cycleBaseDate: '' },
+  // 월급 확인: 매월 5일쯤
+  '2c976815fd1c80a784ccdeb41d0e9a68': { cycle: 'monthly', cycleDay: 5, cycleBaseDate: '' },
+  // 다음 메일 전기 요금 확인: 매월 6일쯤
+  '2d176815fd1c8031a77efcd7c9931dc1': { cycle: 'monthly', cycleDay: 6, cycleBaseDate: '' },
+  // 영수증 정리 후 권대리에게 송부: 월초
+  '2f876815fd1c806e841ee526dc0c326b': { cycle: 'monthStart', cycleDay: 1, cycleBaseDate: '' },
+  // 승강기 정기점검: 월말쯤
+  '31276815fd1c80a28621e1a29a561aa9': { cycle: 'monthEnd', cycleDay: 31, cycleBaseDate: '' },
+  // 작업계획서 작성: 매주 월요일
+  '33d76815fd1c80b7b102f1f1a7c13b01': { cycle: 'weekly', cycleDay: 1, cycleBaseDate: '' },
+  // 조경 정기점검: 매월 14일쯤
+  '34276815fd1c801ba765f40de943834a': { cycle: 'monthly', cycleDay: 14, cycleBaseDate: '' },
+  // 전관 방역: 짝수월 9일쯤 (6·8·10월 패턴)
+  '34276815fd1c80899805ec1f59c8b925': { cycle: 'evenMonth', cycleDay: 9, cycleBaseDate: '' },
+};

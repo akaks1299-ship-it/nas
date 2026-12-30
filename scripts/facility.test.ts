@@ -235,3 +235,28 @@ test('연도별 통계: 월별·분류별·사용청 횟수/금액 순위, 입�
   assert.equal(st.vendorsByAmount[0].vendor, '세현유통');
   assert.equal(isTeamFundingRow(expRows[0]), true);
 });
+
+import { addMonthsKey, searchRangeForMonths, isWeeklyReportTitle, weeklyReportNextDate, NOTION_TEMPLATE_CYCLES } from '../src/lib/facility.ts';
+
+test('검색 기간 버튼 범위', () => {
+  assert.deepEqual(searchRangeForMonths(1, '2026-12-31'), { from: '2026-12-01', to: '2026-12-31' });
+  assert.deepEqual(searchRangeForMonths(3, '2026-12-31'), { from: '2026-10-01', to: '2026-12-31' });
+  assert.deepEqual(searchRangeForMonths(12, '2026-12-31'), { from: '2026-01-01', to: '2026-12-31' });
+  assert.equal(addMonthsKey('2026-03-31', -1), '2026-02-28');
+});
+
+test('주간 보고 다음 주', () => {
+  assert.equal(isWeeklyReportTitle('주간 보고'), true);
+  assert.equal(isWeeklyReportTitle('주간보고'), true);
+  assert.equal(isWeeklyReportTitle('주간 계획'), false);
+  assert.equal(weeklyReportNextDate('2026-12-31'), '2027-01-07');
+});
+
+test('4일마다 템플릿 주기 (당직)', () => {
+  const t = { cycle: 'every4days' as const, cycleDay: 4, enabled: true, cycleBaseDate: '2026-12-29' };
+  assert.equal(templateDueOn(t, '2026-12-29'), true);
+  assert.equal(templateDueOn(t, '2026-12-30'), false);
+  assert.equal(templateDueOn(t, '2027-01-02'), true);
+  assert.equal(templateDueOn(t, '2026-12-25'), true);
+  assert.ok(Object.keys(NOTION_TEMPLATE_CYCLES).length >= 10);
+});
