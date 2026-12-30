@@ -157,3 +157,14 @@ test('검침 연동 당직·공휴일', () => {
   assert.equal(holidayFor('2027-01-01'), '신정');
   assert.equal(holidayFor('2026-12-30'), '');
 });
+
+import { visibleCalendarCells, isMondayKey } from '../src/lib/facility.ts';
+test('달력 토·일 숨기기 / 월요일 판정 (v56)', () => {
+  const cells = calendarCells(2026, 11); // 2026-12
+  assert.equal(visibleCalendarCells(cells, true).length, cells.length);
+  const weekdays = visibleCalendarCells(cells, false);
+  assert.equal(weekdays.length, (cells.length / 7) * 5);
+  assert.ok(weekdays.every((k) => k === null || ![0, 6].includes(new Date(k + 'T00:00:00').getDay())));
+  assert.equal(isMondayKey('2026-12-28'), true);
+  assert.equal(isMondayKey('2026-12-30'), false);
+});

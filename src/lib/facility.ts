@@ -144,6 +144,18 @@ export function calendarCells(year: number, monthIndex: number): (string | null)
   return cells;
 }
 
+/** 토·일 숨기기: 일(0)·토(6) 열을 빼고 월~금만 남긴다 */
+export function visibleCalendarCells(cells: (string | null)[], showWeekend: boolean): (string | null)[] {
+  if (showWeekend) return cells;
+  return cells.filter((_, i) => i % 7 >= 1 && i % 7 <= 5);
+}
+
+/** 월요일인지 (물 입고 카드가 뜨는 날) */
+export function isMondayKey(dateKey: string): boolean {
+  const d = parseDateKey(dateKey);
+  return !!d && d.getDay() === 1;
+}
+
 /**
  * 시설관리 카드 (v51)
  * ------------------------------------------------------------------
