@@ -152,24 +152,24 @@ function parseCard(id: string, data: Record<string, unknown>, isPrivate = false)
   };
 }
 
-// 분류 색은 전부 연한 파스텔 배경으로만 구분한다 (테두리 색 없음, 추가·기타는 무채색)
+// 분류 색은 전부 연한 파스텔 배경으로만 구분한다 (테두리 색 없음, 추가는 연보라, 기타만 무채색)
 const KIND_STYLES: Record<FacilityKind, string> = {
   일일: 'bg-yellow-100 text-yellow-900',
   클린데이: 'bg-teal-50 text-teal-800',
   민원: 'bg-rose-50 text-rose-800',
-  추가: 'bg-slate-100 text-slate-600',
+  추가: 'bg-violet-100 text-violet-800',
   공사: 'bg-orange-50 text-orange-800',
   정기: 'bg-blue-50 text-blue-800',
   기타: 'bg-slate-100 text-slate-600',
 };
 
 // 달력 카드 (v80 시안 3번): 흰 배경 + 왼쪽 색 띠로만 구분.
-// 당직·연차·일일만 아주 연한 배경을 함께 쓰고 나머지는 흰 배경, 추가·기타는 회색 띠.
+// 당직·연차·일일만 아주 연한 배경을 함께 쓰고 나머지는 흰 배경, 추가는 보라 띠, 기타만 회색 띠.
 const CALENDAR_STYLE: Record<FacilityKind, string> = {
   일일: 'bg-amber-50 border-l-4 border-amber-500 text-slate-800',
   클린데이: 'bg-white border-l-4 border-teal-500 text-slate-800',
   민원: 'bg-white border-l-4 border-rose-500 text-slate-800',
-  추가: 'bg-white border-l-4 border-slate-300 text-slate-500',
+  추가: 'bg-violet-50 border-l-4 border-violet-500 text-slate-800',
   공사: 'bg-white border-l-4 border-orange-500 text-slate-800',
   정기: 'bg-white border-l-4 border-indigo-500 text-slate-800',
   기타: 'bg-white border-l-4 border-slate-300 text-slate-500',
@@ -952,11 +952,11 @@ export function FacilityView({
                 selected={selected} onToast={onToast} />
             )}
             {allWaitingCards.length > 0 && (
-              <section className="bg-amber-50 rounded-2xl overflow-hidden">
+              <section className="bg-red-50 rounded-2xl overflow-hidden">
                 <button type="button" onClick={() => setShowUnregistered((v) => !v)} aria-expanded={showUnregistered}
                   className="w-full flex items-center gap-2 px-4 h-14 text-left">
                   <span className="text-base sm:text-lg font-bold text-slate-900">미등록 작업</span>
-                  <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-sm font-bold">{allWaitingCards.length}건</span>
+                  <span className="px-2 py-0.5 rounded-full bg-red-500 text-white text-sm font-bold">{allWaitingCards.length}건</span>
                   <span className="ml-auto text-slate-400">{showUnregistered ? <ChevronUp className="w-5 h-5" /> : <ChevronDown className="w-5 h-5" />}</span>
                 </button>
                 {showUnregistered && (
@@ -968,10 +968,10 @@ export function FacilityView({
                           <span className="block text-base font-bold text-slate-900 break-words">{CATEGORY_ICONS[c.category ?? '기타']} {c.title}</span>
                           <span className="block text-xs sm:text-sm text-slate-500 mt-0.5">{c.date}</span>
                         </button>
-                        <label className="flex items-center gap-1.5 text-sm font-bold text-amber-800 shrink-0">
+                        <label className="flex items-center gap-1.5 text-sm font-bold text-red-700 shrink-0">
                           <input type="checkbox" disabled={!canEdit} checked
                             onChange={() => void patchCard(c, { companyStatus: '' })}
-                            className="w-5 h-5 accent-amber-600" /> 미등록
+                            className="w-5 h-5 accent-red-600" /> 미등록
                         </label>
                       </div>
                     ))}
@@ -1069,7 +1069,7 @@ export function FacilityView({
                             <span>{card.category ?? '기타'}</span>
                             {searchResults && <span>{card.date}</span>}
                             {card.source === 'plan' && <span>주간 계획서</span>}
-                            {isCompanyWaiting(card) && <span className="px-1.5 py-0.5 rounded font-bold bg-amber-100 text-amber-800">미등록</span>}
+                            {isCompanyWaiting(card) && <span className="px-1.5 py-0.5 rounded font-bold bg-red-500 text-white">미등록</span>}
                             {card.isPrivate && <span className="px-1.5 py-0.5 rounded font-bold bg-slate-200 text-slate-700">🔒 개인</span>}
                             <span>사진 {photos.length}장 · 파일 {kids.length}개</span>
                           </p>
@@ -1119,10 +1119,10 @@ export function FacilityView({
                       className="w-5 h-5 accent-blue-600" />
                     템플릿으로도 추가
                   </label>
-                  <label className="flex items-center gap-2 text-sm font-bold text-amber-800">
+                  <label className="flex items-center gap-2 text-sm font-bold text-red-700">
                     <input type="checkbox" checked={newCompanyWaiting}
                       onChange={(e) => setNewCompanyWaiting(e.target.checked)}
-                      className="w-5 h-5 accent-amber-600" />
+                      className="w-5 h-5 accent-red-600" />
                     미등록
                   </label>
                   <label className="flex items-center gap-2 text-sm font-bold text-slate-700">
@@ -1306,7 +1306,7 @@ export function FacilityView({
                           }}
                           onClick={(e) => { e.stopPropagation(); if (Date.now() - suppressChipClickRef.current < 400) return; setSelected(key); setModalCard(c); }}
                           className={`block w-full text-left text-[11px] sm:text-[13px] leading-snug rounded px-1.5 py-0.5 mt-1 break-words select-none cursor-grab active:cursor-grabbing ${CALENDAR_STYLE[c.kind ?? '기타']} ${c.kind === '일일' ? 'font-bold' : ''}`}>
-                          {isCompanyWaiting(c) && <span className="px-1 rounded bg-slate-200 text-slate-700 font-bold" aria-label="미등록">미등록</span> }
+                          {isCompanyWaiting(c) && <span className="px-1 rounded bg-red-500 text-white font-bold" aria-label="미등록">미등록</span> }
                           {c.isPrivate && <span aria-label="개인 카드">🔒 </span>}
                           {c.title}
                         </button>
@@ -1406,6 +1406,7 @@ export function FacilityView({
                     </span>
                     <span className="block text-xs sm:text-sm text-slate-500 mt-0.5">
                       {c.category ?? '기타'} · {c.kind ?? '기타'}
+                      {isCompanyWaiting(c) && <span className="ml-1.5 px-1.5 py-0.5 rounded bg-red-500 text-white font-bold">미등록</span>}
                     </span>
                   </button>
                   {canEdit && (
@@ -1589,10 +1590,10 @@ function CardDetail({
         </p>
       )}
 
-      <label className="flex items-center gap-2 text-base font-bold text-slate-800">
+      <label className="flex items-center gap-2 text-base font-bold text-red-700">
         <input type="checkbox" disabled={!canEdit} checked={isCompanyWaiting(card)}
           onChange={(e) => onPatch({ companyStatus: e.target.checked ? 'waiting' : '' })}
-          className="w-5 h-5 accent-amber-600" />
+          className="w-5 h-5 accent-red-600" />
         미등록
       </label>
 
