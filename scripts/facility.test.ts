@@ -169,7 +169,7 @@ test('달력 토·일 숨기기 / 월요일 판정 (v56)', () => {
   assert.equal(isMondayKey('2026-12-30'), false);
 });
 
-import { chosungOf, dedupeTeamFunding, duplicateAutoFundingIds, expenseMonthTotals, expenseSuggestions, latestExpenseForVendor, type FacilityExpense } from '../src/lib/facility.ts';
+import { chosungOf, dedupeTeamFunding, duplicateAutoFundingIds, expenseMonthTotals, expenseSuggestions, expenseYearStats, isTeamFundingRow, latestExpenseForVendor, type FacilityExpense } from '../src/lib/facility.ts';
 import { FACILITY_EXPENSE_SEED } from '../src/lib/facilityExpenseSeed.ts';
 
 const expRows: FacilityExpense[] = [
@@ -221,4 +221,17 @@ test('노션 지출 시드 264건, 중복 ID 없음', () => {
   assert.equal(FACILITY_EXPENSE_SEED.length, 264);
   assert.equal(new Set(FACILITY_EXPENSE_SEED.map((e) => e.id)).size, 264);
   assert.ok(FACILITY_EXPENSE_SEED.every((e) => /^\d{4}-\d{2}-\d{2}$/.test(e.date) && e.vendor));
+});
+
+test('연도별 통계: 월별·분류별·사용청 횟수/금액 순위, 입금 제외', () => {
+  const st = expenseYearStats(expRows, '2026');
+  assert.equal(st.count, 3);
+  assert.equal(st.total, 39250 + 30000 + 59400);
+  assert.equal(st.monthly[11].total, 39250 + 59400);
+  assert.equal(st.monthly[11].other, 59400);
+  assert.equal(st.byCategory.find((c) => c.category === '기타')?.total, 59400);
+  assert.equal(st.vendorsByCount[0].vendor, '세현유통');
+  assert.equal(st.vendorsByCount[0].count, 2);
+  assert.equal(st.vendorsByAmount[0].vendor, '세현유통');
+  assert.equal(isTeamFundingRow(expRows[0]), true);
 });

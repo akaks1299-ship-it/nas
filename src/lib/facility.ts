@@ -523,3 +523,36 @@ export function expenseSuggestions(
     .sort((a, b) => b.count - a.count || b.lastDate.localeCompare(a.lastDate))
     .slice(0, limitCount);
 }
+
+/** 연도별 지출 통계: 월별·분류별 합계와 사용청별 횟수/금액 순위 (입금 행 제외, 지출만) */
+export function expenseYearStats(rowsIn: FacilityExpense[], year: string) {
+  const rows = dedupeTeamFunding(rowsIn).filter((r) => r.date.startsWith(`${year}-`) && r.amount > 0 && !isTeamFundingRow(r));
+  const monthly = Array.from({ length: 12 }, (_, i) => {
+    const ym = `${year}-${String(i + 1).padStart(2, '0')}`;
+    const list = rows.filter((r) => r.date.startsWith(ym));
+    return {
+      ym, month: i + 1, count: list.length,
+      total: list.reduce((sum, r) => sum + r.amount, 0),
+      team: list.filter((r) => r.category === '팀운영비').reduce((sum, r) => sum + r.amount, 0),
+      other: list.filter((r) => r.category !== '팀운영비').reduce((sum, r) => sum + r.amount, 0),
+    };
+  });
+  const byCategory = EXPENSE_CATEGORIES.map((category) => {
+    const list = rows.filter((r) => r.category === category);
+    return { category, count: list.length, total: list.reduce((sum, r) => sum + r.amount, 0) };
+  });
+  const vendorMap = new Map<string, { vendor: string; count: number; total: number; lastDate: string }>();
+  for (const r of rows) {
+    const v = vendorMap.get(r.vendor) ?? { vendor: r.vendor, count: 0, total: 0, lastDate: r.date };
+    v.count += 1; v.total += r.amount; if (r.date > v.lastDate) v.lastDate = r.date;
+    vendorMap.set(r.vendor, v);
+  }
+  const vendors = [...vendorMap.values()];
+  return {
+    year, count: rows.length,
+    total: rows.reduce((sum, r) => sum + r.amount, 0),
+    monthly, byCategory,
+    vendorsByCount: [...vendors].sort((a, b) => b.count - a.count || b.total - a.total),
+    vendorsByAmount: [...vendors].sort((a, b) => b.total - a.total || b.count - a.count),
+  };
+}

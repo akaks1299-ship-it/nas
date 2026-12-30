@@ -79,6 +79,8 @@ import {
   EXPENSE_CATEGORIES,
   TEAM_MONTHLY_AMOUNT,
   expenseMonthTotals,
+  expenseYearStats,
+  isTeamFundingRow,
   expenseSuggestions,
   dedupeTeamFunding,
   duplicateAutoFundingIds,
@@ -1396,8 +1398,9 @@ function SuggestInput({ label, value, onChange, suggestions, onPick, placeholder
     <label className="block text-xs sm:text-sm font-bold text-slate-500 relative">
       {label}
       <input value={value} placeholder={placeholder}
-        onChange={(e) => onChange(e.target.value)}
+        onChange={(e) => { setFocused(true); onChange(e.target.value); }}
         onFocus={() => setFocused(true)}
+        onClick={() => setFocused(true)}
         onBlur={() => window.setTimeout(() => setFocused(false), 150)}
         className="mt-1 block w-full h-12 px-3 rounded-xl border border-slate-200 bg-white text-base text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/40" />
       {show && (
@@ -1434,6 +1437,9 @@ function ExpenseView({ workspaceId, nickname, canEdit, onToast }: {
   const [purpose, setPurpose] = useState('');
   const [amount, setAmount] = useState('');
   const [category, setCategory] = useState<ExpenseCategory>('팀운영비');
+  const [categoryTouched, setCategoryTouched] = useState(false);
+  const [statsYear, setStatsYear] = useState(() => String(new Date().getFullYear()));
+  const [showStats, setShowStats] = useState(false);
   const [editId, setEditId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const autoRef = useRef<Set<string>>(new Set());
@@ -1483,13 +1489,14 @@ function ExpenseView({ workspaceId, nickname, canEdit, onToast }: {
 
   const monthRows = dedupeTeamFunding(rows).filter((r) => r.date.startsWith(ym));
   const totals = expenseMonthTotals(rows, ym);
-  const teamRows = monthRows.filter((r) => r.category === '팀운영비');
+  const teamRows = monthRows.filter((r) => r.category === '팀운영비' && !isTeamFundingRow(r));
   const otherRows = monthRows.filter((r) => r.category !== '팀운영비');
   const pick = (sug: ExpenseSuggestion) => {
-    setVendor(sug.vendor); setItem(sug.item); setPurpose(sug.purpose); setCategory(sug.category);
+    setVendor(sug.vendor); setItem(sug.item); setPurpose(sug.purpose);
+    if (!categoryTouched) setCategory(sug.category);
   };
   const resetForm = () => {
-    setEditId(null); setVendor(''); setItem(''); setPurpose(''); setAmount(''); setDate(todayKey());
+    setEditId(null); setVendor(''); setItem(''); setPurpose(''); setAmount(''); setDate(todayKey()); setCategoryTouched(false);
   };
   const submit = async () => {
     const amt = Number(amount.replace(/[^0-9-]/g, ''));
@@ -1522,7 +1529,7 @@ function ExpenseView({ workspaceId, nickname, canEdit, onToast }: {
   };
   const startEdit = (r: FacilityExpense) => {
     setEditId(r.id); setDate(r.date); setVendor(r.vendor); setItem(r.item);
-    setPurpose(r.purpose); setAmount(String(r.amount < 0 ? -r.amount : r.amount)); setCategory(r.category);
+    setPurpose(r.purpose); setAmount(String(r.amount < 0 ? -r.amount : r.amount)); setCategory(r.category); setCategoryTouched(true);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
   const remove = async (r: FacilityExpense) => {
@@ -1530,6 +1537,12 @@ function ExpenseView({ workspaceId, nickname, canEdit, onToast }: {
     try { await deleteDoc(doc(db, 'workspaces', workspaceId, 'facilityExpenses', r.id)); }
     catch { onToast('삭제에 실패했습니다.', 'error'); }
   };
+  const warnedRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (!loadedRows || totals.carryover >= 0 || warnedRef.current.has(ym)) return;
+    warnedRef.current.add(ym);
+    window.alert(`⚠️ 이월금액이 마이너스입니다 (${totals.carryover.toLocaleString()}원).\n전달까지 팀운영비를 초과해 쓴 것인지 확인해 보세요.`);
+  }, [loadedRows, totals.carryover, ym]);
   const moveMonth = (delta: number) =>
     setCursor((p) => { const d = new Date(p.year, p.month + delta, 1); return { year: d.getFullYear(), month: d.getMonth() }; });
 
@@ -1565,6 +1578,11 @@ function ExpenseView({ workspaceId, nickname, canEdit, onToast }: {
         </p>
       </div>
 
+      {totals.carryover < 0 && (
+        <p className="text-sm sm:text-base font-bold text-red-700 bg-red-50 border border-red-200 rounded-xl px-3 py-2.5">
+          ⚠️ 이월금액이 마이너스입니다 ({totals.carryover.toLocaleString()}원). 전달까지 팀운영비를 초과해 쓴 것인지 확인해 보세요.
+        </p>
+      )}
       {canEdit && (
         <div className="border border-slate-200 rounded-2xl p-3 space-y-2 bg-slate-50">
           <p className="text-sm sm:text-base font-bold text-slate-900">{editId ? '지출 수정' : '지출 추가'}</p>
@@ -1579,7 +1597,7 @@ function ExpenseView({ workspaceId, nickname, canEdit, onToast }: {
               onChange={(v) => {
                 setVendor(v);
                 const last = latestExpenseForVendor(rows, v);
-                if (last) { setItem(last.item); setPurpose(last.purpose); setCategory(last.category); }
+                if (last) { setItem(last.item); setPurpose(last.purpose); if (!categoryTouched) setCategory(last.category); }
               }} onPick={pick}
               placeholder="예: ㅅㅎㅇㅌ" suggestions={expenseSuggestions(rows, 'vendor', vendor)} />
             <SuggestInput label="사용품목" value={item} onChange={setItem} onPick={pick}
@@ -1595,7 +1613,7 @@ function ExpenseView({ workspaceId, nickname, canEdit, onToast }: {
             </label>
             <label className="block text-xs sm:text-sm font-bold text-slate-500">
               분류
-              <select value={category} onChange={(e) => setCategory(e.target.value as ExpenseCategory)}
+              <select value={category} onChange={(e) => { setCategory(e.target.value as ExpenseCategory); setCategoryTouched(true); }}
                 className="mt-1 block w-full h-12 px-2 rounded-xl border border-slate-200 bg-white text-base font-bold text-slate-900">
                 {EXPENSE_CATEGORIES.map((c) => <option key={c} value={c}>{c}</option>)}
               </select>
@@ -1619,7 +1637,7 @@ function ExpenseView({ workspaceId, nickname, canEdit, onToast }: {
         <p className="flex items-center gap-2 text-sm text-slate-500 py-4">
           <Loader2 className="w-4 h-4 animate-spin" /> 불러오는 중…
         </p>
-      ) : monthRows.length === 0 ? (
+      ) : teamRows.length + otherRows.length === 0 ? (
         <p className="text-sm text-slate-500 py-4">이 달 지출이 없습니다.</p>
       ) : (
         <div className="overflow-x-auto">
@@ -1667,6 +1685,64 @@ function ExpenseView({ workspaceId, nickname, canEdit, onToast }: {
           </table>
         </div>
       )}
+      <div className="border border-slate-200 rounded-2xl p-3 space-y-2">
+        <div className="flex items-center gap-2 flex-wrap">
+          <p className="text-sm sm:text-base font-bold text-slate-900">연도별 통계</p>
+          <select value={statsYear} onChange={(e) => setStatsYear(e.target.value)}
+            className="h-10 px-2 rounded-lg border border-slate-200 bg-white text-sm font-bold text-slate-900">
+            {[...new Set([String(new Date().getFullYear()), ...rows.map((r) => r.date.slice(0, 4))])].sort().reverse()
+              .map((y) => <option key={y} value={y}>{y}년</option>)}
+          </select>
+          <button type="button" onClick={() => setShowStats((v) => !v)}
+            className="ml-auto h-10 px-3.5 rounded-lg text-sm font-bold bg-blue-50 text-blue-700 hover:bg-blue-100">
+            {showStats ? '접기' : '통계 보기'}
+          </button>
+        </div>
+        {showStats && (() => {
+          const st = expenseYearStats(rows, statsYear);
+          return (
+            <div className="space-y-3 text-sm sm:text-base">
+              <p className="text-slate-700">{statsYear}년 전체 <b>{st.count}건 · {st.total.toLocaleString()}원</b>
+                {' '}({st.byCategory.map((c) => `${c.category} ${c.count}건 ${c.total.toLocaleString()}원`).join(' · ')})</p>
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[520px]">
+                  <thead><tr className="text-left text-slate-400 border-b border-slate-200">
+                    <th className="py-1.5 pr-2">월</th><th className="py-1.5 pr-2 text-right">건수</th>
+                    <th className="py-1.5 pr-2 text-right">팀운영비</th><th className="py-1.5 pr-2 text-right">기타</th>
+                    <th className="py-1.5 text-right">합계</th></tr></thead>
+                  <tbody>
+                    {st.monthly.filter((m) => m.count > 0).map((m) => (
+                      <tr key={m.ym} className="border-b border-slate-50 text-slate-800">
+                        <td className="py-1.5 pr-2 font-bold">{m.month}월</td>
+                        <td className="py-1.5 pr-2 text-right">{m.count}건</td>
+                        <td className="py-1.5 pr-2 text-right">{m.team.toLocaleString()}원</td>
+                        <td className="py-1.5 pr-2 text-right">{m.other.toLocaleString()}원</td>
+                        <td className="py-1.5 text-right font-bold">{m.total.toLocaleString()}원</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <div className="grid sm:grid-cols-2 gap-3">
+                {([['자주 간 가게 (횟수 순위)', st.vendorsByCount], ['많이 쓴 가게 (금액 순위)', st.vendorsByAmount]] as const).map(([title, list]) => (
+                  <div key={title}>
+                    <p className="font-bold text-slate-900 mb-1">{title}</p>
+                    <ol className="space-y-1">
+                      {list.slice(0, 10).map((v, i) => (
+                        <li key={v.vendor} className="flex gap-2 text-slate-700">
+                          <span className="w-6 text-right font-black text-blue-700">{i + 1}</span>
+                          <span className="flex-1 truncate font-bold text-slate-900">{v.vendor}</span>
+                          <span className="whitespace-nowrap">{v.count}회 · {v.total.toLocaleString()}원</span>
+                        </li>
+                      ))}
+                    </ol>
+                  </div>
+                ))}
+              </div>
+            </div>
+          );
+        })()}
+      </div>
       <p className="text-xs sm:text-sm text-slate-400">
         월말에 Muse에게 말하면 회사 엑셀 양식(지출결의안 운영비사용내역)으로 만들어 드립니다.
       </p>
