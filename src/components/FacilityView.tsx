@@ -167,6 +167,8 @@ function parseCard(id: string, data: Record<string, unknown>, isPrivate = false)
     companyUploadedDate: typeof data.companyUploadedDate === 'string' ? data.companyUploadedDate : '',
     isPrivate,
     ownerUid: typeof data.ownerUid === 'string' ? data.ownerUid : '',
+    trashedAt: typeof data.trashedAt === 'string' ? data.trashedAt : '',
+    trashedBy: typeof data.trashedBy === 'string' ? data.trashedBy : '',
   };
 }
 
@@ -184,13 +186,13 @@ const KIND_STYLES: Record<FacilityKind, string> = {
 // 달력 카드 (v80 시안 3번): 흰 배경 + 왼쪽 색 띠로만 구분.
 // 당직·연차·일일만 아주 연한 배경을 함께 쓰고 나머지는 흰 배경, 추가는 보라 띠, 기타만 회색 띠.
 const CALENDAR_STYLE: Record<FacilityKind, string> = {
-  일일: 'bg-amber-50 border-l-4 border-amber-500 text-slate-800',
-  클린데이: 'bg-white border-l-4 border-teal-500 text-slate-800',
-  민원: 'bg-white border-l-4 border-rose-500 text-slate-800',
-  추가: 'bg-violet-50 border-l-4 border-violet-500 text-slate-800',
-  공사: 'bg-white border-l-4 border-orange-500 text-slate-800',
-  정기: 'bg-white border-l-4 border-indigo-500 text-slate-800',
-  기타: 'bg-white border-l-4 border-slate-300 text-slate-500',
+  일일: 'bg-amber-50 border-l-4 border-amber-500 text-slate-900',
+  클린데이: 'bg-white border-l-4 border-teal-500 text-slate-900',
+  민원: 'bg-white border-l-4 border-rose-500 text-slate-900',
+  추가: 'bg-violet-50 border-l-4 border-violet-500 text-slate-900',
+  공사: 'bg-white border-l-4 border-orange-500 text-slate-900',
+  정기: 'bg-white border-l-4 border-indigo-500 text-slate-900',
+  기타: 'bg-white border-l-4 border-slate-300 text-slate-700',
 };
 
 // 달력 당직: 사람별 왼쪽 색 띠 + 아주 연한 배경 (시안 3번)
@@ -222,6 +224,8 @@ function parseTemplate(id: string, data: Record<string, unknown>): FacilityTempl
     enabled: data.enabled === true,
     order: typeof data.order === 'number' ? data.order : 0,
     notionId: typeof data.notionId === 'string' ? data.notionId : '',
+    trashedAt: typeof data.trashedAt === 'string' ? data.trashedAt : '',
+    trashedBy: typeof data.trashedBy === 'string' ? data.trashedBy : '',
   };
 }
 
@@ -249,6 +253,8 @@ export function FacilityView({
   const [calAddPrivate, setCalAddPrivate] = useState(false);
   const [privateCards, setPrivateCards] = useState<FacilityCard[]>([]);
   const [waitingCards, setWaitingCards] = useState<FacilityCard[]>([]);
+  const [trashCards, setTrashCards] = useState<FacilityCard[]>([]);
+  const [showTrash, setShowTrash] = useState(false);
   const [showUnregistered, setShowUnregistered] = useState(false);
   const suppressChipClickRef = useRef(0);
   const [dragOverDate, setDragOverDate] = useState<string | null>(null);
@@ -320,7 +326,7 @@ export function FacilityView({
       where('date', '>=', start), where('date', '<', next), limit(600));
     return onSnapshot(q, (snap) => {
       const list: FacilityCard[] = [];
-      snap.forEach((d) => { const c = parseCard(d.id, d.data()); if (c) list.push(c); });
+      snap.forEach((d) => { const c = parseCard(d.id, d.data()); if (c && !c.trashedAt) list.push(c); });
       setMonthCards(list);
     }, () => undefined);
   }, [tab, calCursor, workspaceId]);
@@ -371,8 +377,18 @@ export function FacilityView({
       where('companyStatus', '==', 'waiting'), limit(200)),
     (snap) => {
       const next: FacilityCard[] = [];
-      snap.forEach((d) => { const c = parseCard(d.id, d.data()); if (c) next.push(c); });
+      snap.forEach((d) => { const c = parseCard(d.id, d.data()); if (c && !c.trashedAt) next.push(c); });
       setWaitingCards(next.sort((a, b) => a.date.localeCompare(b.date)));
+    }, () => undefined), [workspaceId]);
+
+  // 휴지통 카드 (공유): 삭제한 카드는 지우지 않고 trashedAt만 채운다
+  useEffect(() => onSnapshot(
+    query(collection(db, 'workspaces', workspaceId, 'facilityCards'),
+      where('trashedAt', '>', ''), limit(500)),
+    (snap) => {
+      const next: FacilityCard[] = [];
+      snap.forEach((d) => { const c = parseCard(d.id, d.data()); if (c?.trashedAt) next.push(c); });
+      setTrashCards(next.sort((a, b) => (b.trashedAt ?? '').localeCompare(a.trashedAt ?? '')));
     }, () => undefined), [workspaceId]);
 
   // 개인 카드: 본인 것만 구독 (규칙에서도 본인만 읽기 가능)
@@ -401,7 +417,7 @@ export function FacilityView({
       try {
         for (const t of templates) {
           const inferred = t.notionId ? NOTION_TEMPLATE_CYCLES[t.notionId] : undefined;
-          if (!inferred || t.cycle !== 'none' || t.enabled) continue;
+          if (!inferred || t.trashedAt || t.cycle !== 'none' || t.enabled) continue;
           await updateDoc(doc(db, 'workspaces', workspaceId, 'facilityTemplates', t.id), {
             cycle: inferred.cycle, cycleDay: inferred.cycleDay,
             cycleBaseDate: inferred.cycleBaseDate, enabled: true,
@@ -493,7 +509,7 @@ export function FacilityView({
           getDocs(collection(db, 'workspaces', workspaceId, 'facilityTemplates')),
         ]);
         const allCards: FacilityCard[] = [];
-        cardSnap.forEach((d) => { const c = parseCard(d.id, d.data()); if (c) allCards.push(c); });
+        cardSnap.forEach((d) => { const c = parseCard(d.id, d.data()); if (c && !c.trashedAt) allCards.push(c); });
         const children = new Map<string, NasNode[]>();
         for (const n of nodes) {
           if (n.isTrashed) continue;
@@ -573,13 +589,13 @@ export function FacilityView({
         const stamp = { updatedBy: nickname || '팀원', updatedAt: serverTimestamp() };
         cardSnap.forEach((d) => {
           const c = parseCard(d.id, d.data());
-          if (!c || c.kind !== '기타' || /휴가|반차|공가/.test(c.title)) return;
+          if (!c || c.trashedAt || c.kind !== '기타' || /휴가|반차|공가/.test(c.title)) return;
           const next = inferFacilityClassification(c.title, c.category ?? '기타', '기타');
           writes.push({ ref: doc(db, 'workspaces', workspaceId, 'facilityCards', c.id), data: { kind: next.kind, ...stamp } });
         });
         templateSnap.forEach((d) => {
           const t = parseTemplate(d.id, d.data());
-          if (!t || t.kind !== '기타' || /휴가|반차|공가/.test(t.title)) return;
+          if (!t || t.trashedAt || t.kind !== '기타' || /휴가|반차|공가/.test(t.title)) return;
           const next = inferFacilityClassification(t.title, t.category, '기타');
           writes.push({ ref: doc(db, 'workspaces', workspaceId, 'facilityTemplates', t.id), data: { kind: next.kind, ...stamp } });
         });
@@ -597,7 +613,7 @@ export function FacilityView({
   useEffect(() => {
     if (!canEdit || !loaded || selected < todayKey()) return;
     for (const t of templates) {
-      if (!templateDueOn(t, selected)) continue;
+      if (t.trashedAt || !templateDueOn(t, selected)) continue;
       const id = `tpl-${t.id}-${selected}`;
       if (autoRef.current.has(id) || stored.some((c) => c.id === id || normalizeCardTitleKey(c.title) === normalizeCardTitleKey(t.title))) continue;
       autoRef.current.add(id);
@@ -627,7 +643,7 @@ export function FacilityView({
         folderId: n.id, text: '', done: false, order: 1000, source: 'workPhoto' as const, auto: true,
         category: '기타' as FacilityCategory, kind: '일일' as FacilityKind, notionId: '', templateId: '' }));
     for (const c of [...stored, ...folderCards]) {
-      if (!isWeeklyReportTitle(c.title)) continue;
+      if (c.trashedAt || !isWeeklyReportTitle(c.title)) continue;
       const nextDate = weeklyReportNextDate(c.date);
       const id = `weekly-report-${nextDate}`;
       if (weeklyRef.current.has(id)) continue;
@@ -667,7 +683,8 @@ export function FacilityView({
         collection(db, 'workspaces', workspaceId, 'facilityCards'),
         where('date', '>=', addDaysKey(today, -21)), where('date', '<', addDaysKey(today, 14)), limit(600)));
       const weekly: FacilityCard[] = [];
-      snap.forEach((d) => { const c = parseCard(d.id, d.data()); if (c && isWeeklyReportTitle(c.title)) weekly.push(c); });
+      const weeklyAllDates = new Set<string>();
+      snap.forEach((d) => { const c = parseCard(d.id, d.data()); if (c && isWeeklyReportTitle(c.title)) { weeklyAllDates.add(c.date); if (!c.trashedAt) weekly.push(c); } });
       // NAS 폴더/파일 원본
       const byId = new Map(nodes.map((n) => [n.id, n]));
       for (const n of nodes) {
@@ -689,7 +706,7 @@ export function FacilityView({
         seenDates.add(c.date);
         const nextDate = weeklyReportNextDate(c.date);
         if (nextDate < addDaysKey(today, -7) || nextDate > addDaysKey(today, 14)) continue;
-        if (weekly.some((w) => w.date === nextDate)) continue;
+        if (weeklyAllDates.has(nextDate)) continue;
         const id = `weekly-report-${nextDate}`;
         if (weeklyRef.current.has(id)) continue;
         weeklyRef.current.add(id);
@@ -718,7 +735,7 @@ export function FacilityView({
     const daily = findDailyWorkFolder(nodes);
     const month = daily ? findMonthFolder(nodes, daily.id, dateObj) : null;
     const auto: FacilityCard[] = [];
-    const mergedStored = [...stored, ...privateCards.filter((c) => c.date === selected)];
+    const mergedStored = [...stored.filter((c) => !c.trashedAt), ...privateCards.filter((c) => c.date === selected && !c.trashedAt)];
     if (month) {
       for (const n of nodes) {
         if (n.type !== 'folder' || n.isTrashed || n.parentId !== month.id) continue;
@@ -751,7 +768,7 @@ export function FacilityView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [stored, privateCards, nodes, selected]);
 
-  const allWaitingCards = [...waitingCards, ...privateCards.filter((c) => isCompanyWaiting(c))]
+  const allWaitingCards = [...waitingCards, ...privateCards.filter((c) => !c.trashedAt && isCompanyWaiting(c))]
     .sort((a, b) => a.date.localeCompare(b.date));
   const childrenOf = (folderId: string) =>
     nodes.filter((n) => n.parentId === folderId && !n.isTrashed)
@@ -767,6 +784,7 @@ export function FacilityView({
       category: card.category ?? '기타', kind: card.kind ?? '추가', notionId: '', templateId: '',
       companyStatus: card.companyStatus ?? '', materialDone: card.materialDone ?? false,
       paymentDone: card.paymentDone ?? false, companyUploadedDate: card.companyUploadedDate ?? '',
+      trashedAt: card.trashedAt ?? '', trashedBy: card.trashedBy ?? '',
       createdBy: nickname || '팀원', updatedBy: nickname || '팀원',
       createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
     });
@@ -788,24 +806,53 @@ export function FacilityView({
     }
   };
 
+  // 삭제는 다시 묻지 않고 바로 휴지통으로 (복구 가능). 연결 폴더·파일은 그대로 남는다.
   const deleteCard = async (card: FacilityCard) => {
     if (!canEdit) return;
-    if (card.auto) {
-      onToast('작업사진 폴더에서 자동으로 뜬 카드라 카드만 지울 수 없습니다. 폴더를 지우면 카드도 사라집니다.', 'error');
-      return;
-    }
-    if (!window.confirm(`'${card.title}' 카드를 삭제할까요? 연결된 폴더와 파일은 그대로 남습니다.`)) return;
     try {
-      await deleteDoc(doc(db, 'workspaces', workspaceId, card.isPrivate ? 'facilityPrivateCards' : 'facilityCards', card.id));
+      const trashedAt = new Date().toISOString();
+      const real = await materialize({ ...card, trashedAt, trashedBy: nickname || '팀원' });
+      if (!card.auto) {
+        await updateDoc(doc(db, 'workspaces', workspaceId, card.isPrivate ? 'facilityPrivateCards' : 'facilityCards', card.id), {
+          trashedAt, trashedBy: nickname || '팀원',
+          updatedBy: nickname || '팀원', updatedAt: serverTimestamp(),
+        });
+      }
+      if (card.isPrivate) {
+        setPrivateCards((prev) => prev.map((c) => c.id === real.id ? { ...c, trashedAt, trashedBy: nickname || '팀원' } : c));
+      }
       if (openId === card.id) setOpenId(null);
       if (modalCard?.id === card.id) setModalCard(null);
       setSearchResults((prev) => prev?.filter((c) => c.id !== card.id) ?? prev);
-      onToast('카드를 삭제했습니다.');
+      onToast(`'${card.title}' 카드를 휴지통으로 보냈습니다. 오늘 업무 맨 아래 휴지통에서 복구할 수 있습니다.`);
     } catch {
-      onToast('카드를 삭제하지 못했습니다.', 'error');
+      onToast('카드를 휴지통으로 보내지 못했습니다.', 'error');
     }
   };
 
+  const restoreCard = async (card: FacilityCard) => {
+    if (!canEdit) return;
+    try {
+      await updateDoc(doc(db, 'workspaces', workspaceId, card.isPrivate ? 'facilityPrivateCards' : 'facilityCards', card.id), {
+        trashedAt: '', trashedBy: '',
+        updatedBy: nickname || '팀원', updatedAt: serverTimestamp(),
+      });
+      if (card.isPrivate) {
+        setPrivateCards((prev) => prev.map((c) => c.id === card.id ? { ...c, trashedAt: '', trashedBy: '' } : c));
+      }
+      onToast(`'${card.title}' 카드를 복구했습니다.`);
+    } catch { onToast('카드를 복구하지 못했습니다.', 'error'); }
+  };
+
+  const permanentDeleteCard = async (card: FacilityCard) => {
+    if (!canEdit) return;
+    if (!window.confirm(`'${card.title}' 카드를 영구 삭제할까요? 복구할 수 없습니다. 연결된 폴더와 파일은 그대로 남습니다.`)) return;
+    try {
+      await deleteDoc(doc(db, 'workspaces', workspaceId, card.isPrivate ? 'facilityPrivateCards' : 'facilityCards', card.id));
+      if (card.isPrivate) setPrivateCards((prev) => prev.filter((c) => c.id !== card.id));
+      onToast('카드를 영구 삭제했습니다.');
+    } catch { onToast('영구 삭제에 실패했습니다.', 'error'); }
+  };
 
   const cardPayload = (card: FacilityCard, isPrivate: boolean) => ({
     date: card.date, title: card.title.slice(0, 200), folderId: card.folderId,
@@ -1008,9 +1055,10 @@ export function FacilityView({
       const hits: FacilityCard[] = [];
       snap.forEach((d) => {
         const c = parseCard(d.id, d.data());
-        if (c && (!q || c.title.includes(q) || c.text.includes(q))) hits.push(c);
+        if (c && !c.trashedAt && (!q || c.title.includes(q) || c.text.includes(q))) hits.push(c);
       });
       for (const c of privateCards) {
+        if (c.trashedAt) continue;
         if (from && c.date < from) continue;
         if (to && c.date > to) continue;
         if (!q || c.title.includes(q) || c.text.includes(q)) hits.push(c);
@@ -1032,7 +1080,6 @@ export function FacilityView({
       && !nodes.some((x) => x.parentId === n.id && !x.isTrashed));
   }, [nodes]);
   const cleanupEmptyFolders = async () => {
-    if (!window.confirm(`빈 작업 폴더 ${emptyWorkFolders.length}개를 휴지통으로 보낼까요? 파일이 있는 폴더는 건드리지 않습니다.`)) return;
     try {
       for (const f of emptyWorkFolders) await trashOrRestoreNode(workspaceId, f, true, user);
       onToast(`빈 작업 폴더 ${emptyWorkFolders.length}개를 휴지통으로 보냈습니다.`);
@@ -1069,18 +1116,18 @@ export function FacilityView({
         {tab === 'cards' && (
           <>
             <section className="bg-white border border-slate-200 rounded-2xl px-4 py-3">
-              <div className="flex items-center gap-1.5 flex-nowrap">
+              <div className="flex items-center gap-1.5 flex-wrap sm:flex-nowrap">
                 <button type="button" aria-label="전날"
                   onClick={() => { setSelected(addDaysKey(selected, -1)); setOpenId(null); }}
                   className="shrink-0 w-9 h-9 flex items-center justify-center text-slate-500 hover:text-slate-900 rounded-md">
                   <ChevronLeft className="w-5 h-5" />
                 </button>
-                <div className="flex-1 min-w-0">
-                  <p className="text-base sm:text-lg font-bold text-slate-900 truncate">
+                <div className="flex-1 min-w-[190px]">
+                  <p className="text-base sm:text-lg font-bold text-slate-900">
                     {formatDateLabel(selected)}
                     {isToday && <span className="ml-1.5 text-xs text-blue-600">오늘</span>}
                   </p>
-                  <p className="text-xs sm:text-sm text-slate-500 truncate">
+                  <p className="text-xs sm:text-sm text-slate-500 break-words">
                       {selected} · 당직 <span className={`px-1.5 py-0.5 rounded font-bold ${dutyColorClass(gunchimDutyFor(selected))}`}>{gunchimDutyFor(selected)}</span>
                       {holidayFor(selected) && <span className="text-red-600 font-bold"> · {holidayFor(selected)}</span>}
                       {(leaves[selected] ?? []).map((l) => (
@@ -1097,7 +1144,7 @@ export function FacilityView({
                 </button>
                 <input type="date" value={selected} aria-label="날짜 선택"
                   onChange={(e) => { if (parseDateKey(e.target.value)) { setSelected(e.target.value); setOpenId(null); } }}
-                  className="shrink-0 w-[132px] h-9 px-2 rounded-lg border border-slate-200 text-xs text-slate-700" />
+                  className="shrink-0 w-[140px] sm:w-[132px] h-9 px-2 rounded-lg border border-slate-200 text-sm sm:text-xs text-slate-700" />
                 <button type="button" onClick={() => { setSelected(todayKey()); setOpenId(null); }}
                   aria-hidden={isToday} tabIndex={isToday ? -1 : 0}
                   className={`shrink-0 w-16 h-9 rounded-lg bg-blue-50 text-blue-700 text-xs font-bold hover:bg-blue-100 ${isToday ? 'invisible pointer-events-none' : ''}`}>
@@ -1323,7 +1370,7 @@ export function FacilityView({
               <button type="button" onClick={() => setShowTemplates((v) => !v)} aria-expanded={showTemplates}
                 className="w-full flex items-center gap-2 px-4 h-12 text-left text-base font-bold text-slate-800">
                 <LayoutTemplate className="w-5 h-5 text-slate-500" /> 템플릿
-                <span className="text-sm font-bold text-slate-400">{templates.length}개</span>
+                <span className="text-sm font-bold text-slate-400">{templates.filter((t) => !t.trashedAt).length}개</span>
                 <span className="ml-auto text-slate-400">{showTemplates ? <ChevronUp className="w-5 h-5" /> : <ChevronDown className="w-5 h-5" />}</span>
               </button>
               {showTemplates && (
@@ -1333,6 +1380,47 @@ export function FacilityView({
                 </div>
               )}
             </section>
+
+            {(() => {
+              const allTrash = [...trashCards, ...privateCards.filter((c) => c.trashedAt)]
+                .sort((a, b) => (b.trashedAt ?? '').localeCompare(a.trashedAt ?? ''));
+              return (
+                <section className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
+                  <button type="button" onClick={() => setShowTrash((v) => !v)} aria-expanded={showTrash}
+                    className="w-full flex items-center gap-2 px-4 h-12 text-left text-base font-bold text-slate-800">
+                    <Trash2 className="w-5 h-5 text-slate-500" /> 휴지통
+                    <span className="text-sm font-bold text-slate-400">{allTrash.length}개</span>
+                    <span className="ml-auto text-slate-400">{showTrash ? <ChevronUp className="w-5 h-5" /> : <ChevronDown className="w-5 h-5" />}</span>
+                  </button>
+                  {showTrash && (
+                    <div className="border-t border-slate-100 divide-y divide-slate-100">
+                      {allTrash.length === 0 ? (
+                        <p className="px-4 py-4 text-sm text-slate-500">휴지통이 비어 있습니다. 삭제한 카드는 여기로 오고 복구할 수 있습니다.</p>
+                      ) : allTrash.map((c) => (
+                        <div key={`${c.isPrivate ? 'p' : 's'}-${c.id}`} className="flex items-center gap-2 px-4 py-3">
+                          <div className="flex-1 min-w-0">
+                            <p className="text-base font-bold text-slate-900 break-words">
+                              {c.isPrivate && '🔒 '}{CATEGORY_ICONS[c.category ?? '기타']} {c.title}
+                            </p>
+                            <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
+                              {c.date} · {c.kind ?? '기타'}{c.trashedBy ? ` · ${c.trashedBy} 삭제` : ''}
+                            </p>
+                          </div>
+                          {canEdit && (
+                            <>
+                              <button type="button" onClick={() => void restoreCard(c)}
+                                className="shrink-0 h-10 px-3.5 rounded-lg bg-blue-50 text-blue-700 text-sm font-bold hover:bg-blue-100">복구</button>
+                              <button type="button" onClick={() => void permanentDeleteCard(c)}
+                                className="shrink-0 h-10 px-3.5 rounded-lg bg-red-50 text-red-700 text-sm font-bold hover:bg-red-100">영구 삭제</button>
+                            </>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </section>
+              );
+            })()}
           </>
         )}
 
@@ -1342,7 +1430,7 @@ export function FacilityView({
               <button type="button" aria-label="이전 달"
                 onClick={() => setCalCursor((p) => { const d = new Date(p.year, p.month - 1, 1); return { year: d.getFullYear(), month: d.getMonth() }; })}
                 className="p-1.5 text-slate-500 hover:text-slate-900 rounded-md"><ChevronLeft className="w-6 h-6" /></button>
-              <p className="text-lg sm:text-xl font-bold text-slate-900">{calCursor.year}년 {calCursor.month + 1}월</p>
+              <p className="text-xl sm:text-2xl font-extrabold text-slate-900">{calCursor.year}년 {calCursor.month + 1}월</p>
               <button type="button" aria-label="다음 달"
                 onClick={() => setCalCursor((p) => { const d = new Date(p.year, p.month + 1, 1); return { year: d.getFullYear(), month: d.getMonth() }; })}
                 className="p-1.5 text-slate-500 hover:text-slate-900 rounded-md"><ChevronRight className="w-6 h-6" /></button>
@@ -1367,10 +1455,10 @@ export function FacilityView({
             )}
             <div className="flex flex-wrap gap-1.5">
               {['차주임','진과장','장과장','장주임'].map((n) => (
-                <span key={n} className={`px-2.5 py-0.5 rounded text-xs sm:text-sm font-bold ${dutyCalendarClass(n)}`}>{n}</span>
+                <span key={n} className={`px-2.5 py-1 rounded text-sm sm:text-base font-extrabold ${dutyCalendarClass(n)}`}>{n}</span>
               ))}
             </div>
-            <div className={`grid ${showWeekend ? 'grid-cols-7' : 'grid-cols-5'} gap-1 text-center text-sm font-bold text-slate-400`}>
+            <div className={`grid ${showWeekend ? 'grid-cols-7' : 'grid-cols-5'} gap-1 text-center text-base font-extrabold text-slate-500`}>
               {(showWeekend ? ['일', '월', '화', '수', '목', '금', '토'] : ['월', '화', '수', '목', '금']).map((w) => <div key={w} className="py-1">{w}</div>)}
             </div>
             <div className={`grid ${showWeekend ? 'grid-cols-7' : 'grid-cols-5'} gap-1`}
@@ -1386,7 +1474,7 @@ export function FacilityView({
               }}>
               {visibleCalendarCells(calendarCells(calCursor.year, calCursor.month), showWeekend).map((key, i) => {
                 if (key === null) return <div key={`empty-${i}`} />;
-                const dayCards = sortCards((privateOnly ? privateCards : [...monthCards, ...privateCards]).filter((c) => c.date === key));
+                const dayCards = sortCards((privateOnly ? privateCards : [...monthCards, ...privateCards]).filter((c) => c.date === key && !c.trashedAt));
                 const hol = holidayFor(key);
                 const dow = (parseDateKey(key) ?? new Date()).getDay();
                 const monday = dow === 1;
@@ -1404,11 +1492,11 @@ export function FacilityView({
                       dragOverDate === key ? 'bg-slate-100 ring-2 ring-slate-400'
                       : key === selected ? 'bg-slate-50 ring-1 ring-slate-300' : 'bg-white hover:bg-slate-50'}`}>
                     <span className="flex items-center h-6 pr-6">
-                      <span className={`text-sm sm:text-base font-bold tabular-nums ${key === todayKey() ? 'bg-slate-900 text-white rounded-full px-1.5' : 'text-slate-800'}`}>
+                      <span className={`text-base sm:text-lg font-extrabold tabular-nums ${key === todayKey() ? 'bg-slate-900 text-white rounded-full px-1.5' : 'text-slate-800'}`}>
                         {Number(key.slice(8))}
                       </span>
                     </span>
-                    <span className={`block w-full text-left text-xs sm:text-sm font-bold px-1.5 py-0.5 truncate rounded ${dutyCalendarClass(gunchimDutyFor(key))}`}>
+                    <span className={`block w-full text-left text-[13px] sm:text-[15px] font-extrabold px-2 py-1 truncate rounded ${dutyCalendarClass(gunchimDutyFor(key))}`}>
                       {gunchimDutyFor(key)}
                     </span>
                     {canEdit && (
@@ -1418,10 +1506,10 @@ export function FacilityView({
                         <Plus className="w-4 h-4" />
                       </button>
                     )}
-                    {hol && <span className="block text-[11px] sm:text-xs font-bold text-slate-500 truncate mt-0.5">{hol}</span>}
+                    {hol && <span className="block text-xs sm:text-sm font-extrabold text-red-600 truncate mt-1">{hol}</span>}
                     {(leaves[key] ?? []).map((l) => (
                       <span key={`${l.who}-${l.note}`}
-                        className="block text-[11px] sm:text-xs font-bold text-slate-800 bg-pink-50 border-l-4 border-pink-500 rounded px-1.5 py-0.5 truncate mt-1">
+                        className="block text-xs sm:text-sm font-extrabold text-slate-900 bg-pink-50 border-l-4 border-pink-500 rounded px-2 py-1 truncate mt-1.5">
                         {l.who} {l.note || '휴가'}
                       </span>
                     ))}
@@ -1430,7 +1518,7 @@ export function FacilityView({
                       {monday && (
                         <button type="button"
                           onClick={(e) => { e.stopPropagation(); setModalWaterDate(key); }}
-                          className="block w-full text-left text-[11px] sm:text-[13px] leading-snug rounded px-1.5 py-0.5 mt-1 break-words bg-white border-l-4 border-sky-500 text-slate-800 font-bold">
+                          className="block w-full text-left text-[13px] sm:text-[15px] leading-snug rounded px-2 py-1 mt-1.5 break-words bg-white border-l-4 border-sky-500 text-slate-900 font-extrabold">
                           💧 물 입고
                         </button>
                       )}
@@ -1466,7 +1554,7 @@ export function FacilityView({
                           onPointerCancel={clearLongPress}
                           onPointerLeave={clearLongPress}
                           onClick={(e) => { e.stopPropagation(); if (Date.now() - suppressChipClickRef.current < 400) return; setSelected(key); setModalCard(c); }}
-                          className={`block w-full text-left text-[11px] sm:text-[13px] leading-snug rounded px-1.5 py-0.5 mt-1 break-words select-none [-webkit-touch-callout:none] cursor-grab active:cursor-grabbing ${CALENDAR_STYLE[c.kind ?? '기타']} ${c.kind === '일일' ? 'font-bold' : ''}`}>
+                          className={`block w-full text-left text-[13px] sm:text-[15px] leading-snug font-bold rounded px-2 py-1 mt-1.5 break-words select-none [-webkit-touch-callout:none] cursor-grab active:cursor-grabbing ${CALENDAR_STYLE[c.kind ?? '기타']}`}>
                           {isCompanyWaiting(c) && <span className="px-1 rounded bg-red-500 text-white font-bold" aria-label="미등록">미등록</span> }
                           {c.isPrivate && <span aria-label="개인 카드">🔒 </span>}
                           {c.title}
@@ -1998,12 +2086,12 @@ function TemplateManager({
 
   return (
     <div className="space-y-2">
-      <h2 className="text-base sm:text-lg font-bold text-slate-900">템플릿 자동화 ({templates.length}개)</h2>
+      <h2 className="text-base sm:text-lg font-bold text-slate-900">템플릿 자동화 ({templates.filter((t) => !t.trashedAt).length}개)</h2>
       <p className="text-xs sm:text-sm text-slate-500">
         켜 둔 템플릿은 주기가 되는 날짜를 열면 카드로 자동 생성됩니다. 노션 템플릿 주기는
         실제 생성된 카드 날짜 패턴으로 추정해 확실한 것만 켜 두었으니, 다르면 여기서 고쳐 주세요.
       </p>
-      {templates.map((t) => (
+      {templates.filter((t) => !t.trashedAt).map((t) => (
         <div key={t.id} className={`rounded-xl px-3 py-2 ${t.kind === '일일' ? 'bg-yellow-50' : 'bg-slate-50'}`}>
           <div className="flex items-center gap-2">
             <button type="button" disabled={!canEdit} aria-label="템플릿 켜기/끄기"
@@ -2063,7 +2151,7 @@ function TemplateManager({
                     className="h-10 w-16 px-2 rounded-lg border border-slate-200 text-sm" />
                 )}
                 {canEdit && (
-                  <button type="button" onClick={() => void deleteDoc(doc(col, t.id)).catch(() => onToast('삭제에 실패했습니다.', 'error'))}
+                  <button type="button" onClick={() => void patch(t, { trashedAt: new Date().toISOString(), trashedBy: nickname || '팀원', enabled: false }).then(() => onToast(`'${t.title}' 템플릿을 휴지통으로 보냈습니다. 아래 휴지통에서 복구할 수 있습니다.`))}
                     className="h-10 px-3.5 rounded-lg bg-red-50 text-red-700 text-sm font-bold">삭제</button>
                 )}
               </div>
@@ -2073,6 +2161,24 @@ function TemplateManager({
           )}
         </div>
       ))}
+      {templates.some((t) => t.trashedAt) && (
+        <div className="rounded-xl bg-slate-50 px-3 py-2 space-y-1.5">
+          <p className="text-sm font-bold text-slate-600">🗑 템플릿 휴지통 ({templates.filter((t) => t.trashedAt).length}개)</p>
+          {templates.filter((t) => t.trashedAt).map((t) => (
+            <div key={t.id} className="flex items-center gap-2">
+              <span className="flex-1 min-w-0 text-sm font-bold text-slate-700 truncate">{CATEGORY_ICONS[t.category]} {t.title}</span>
+              {canEdit && (
+                <>
+                  <button type="button" onClick={() => void patch(t, { trashedAt: '', trashedBy: '' }).then(() => onToast(`'${t.title}' 템플릿을 복구했습니다. 켜기/끄기는 꺼진 상태입니다.`))}
+                    className="h-9 px-3 rounded-lg bg-blue-50 text-blue-700 text-sm font-bold">복구</button>
+                  <button type="button" onClick={() => { if (window.confirm(`'${t.title}' 템플릿을 영구 삭제할까요? 복구할 수 없습니다.`)) void deleteDoc(doc(col, t.id)).catch(() => onToast('삭제에 실패했습니다.', 'error')); }}
+                    className="h-9 px-3 rounded-lg bg-red-50 text-red-700 text-sm font-bold">영구 삭제</button>
+                </>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
       {canEdit && (
         <div className="border border-dashed border-slate-300 rounded-2xl p-3 space-y-2.5">
           <p className="text-base sm:text-lg font-bold text-slate-800">빈 페이지에 템플릿 추가</p>
@@ -2274,6 +2380,8 @@ function parseExpense(id: string, data: Record<string, unknown>): FacilityExpens
     note: typeof data.note === 'string' ? data.note : '',
     source: data.source === 'notion' || data.source === 'auto' ? data.source : 'manual',
     notionId: typeof data.notionId === 'string' ? data.notionId : '',
+    trashedAt: typeof data.trashedAt === 'string' ? data.trashedAt : '',
+    trashedBy: typeof data.trashedBy === 'string' ? data.trashedBy : '',
   };
 }
 
@@ -2348,7 +2456,7 @@ function ExpenseView({ workspaceId, nickname, canEdit, onToast }: {
   useEffect(() => {
     if (!canEdit || !loadedRows) return;
     if (ym > todayKey().slice(0, 7)) return;
-    const exists = rows.some((r) => r.date === `${ym}-01` && r.vendor.includes('매월 1일 팀운영비'));
+    const exists = rows.some((r) => !r.trashedAt && r.date === `${ym}-01` && r.vendor.includes('매월 1일 팀운영비'));
     const id = `expense-team-${ym}`;
     if (exists || autoRef.current.has(id)) return;
     autoRef.current.add(id);
@@ -2369,7 +2477,7 @@ function ExpenseView({ workspaceId, nickname, canEdit, onToast }: {
   const cleanupRef = useRef<Set<string>>(new Set());
   useEffect(() => {
     if (!canEdit || !loadedRows) return;
-    for (const id of duplicateAutoFundingIds(rows)) {
+    for (const id of duplicateAutoFundingIds(rows.filter((r) => !r.trashedAt))) {
       if (cleanupRef.current.has(id)) continue;
       cleanupRef.current.add(id);
       void deleteDoc(doc(db, 'workspaces', workspaceId, 'facilityExpenses', id))
@@ -2377,8 +2485,9 @@ function ExpenseView({ workspaceId, nickname, canEdit, onToast }: {
     }
   }, [canEdit, loadedRows, rows, workspaceId]);
 
-  const monthRows = dedupeTeamFunding(rows).filter((r) => r.date.startsWith(ym));
-  const totals = expenseMonthTotals(rows, ym);
+  const activeRows = rows.filter((r) => !r.trashedAt);
+  const monthRows = dedupeTeamFunding(activeRows).filter((r) => r.date.startsWith(ym));
+  const totals = expenseMonthTotals(activeRows, ym);
   const teamRows = monthRows.filter((r) => r.category === '팀운영비' && !isTeamFundingRow(r));
   const otherRows = monthRows.filter((r) => r.category !== '팀운영비');
   const pick = (sug: ExpenseSuggestion) => {
@@ -2422,8 +2531,28 @@ function ExpenseView({ workspaceId, nickname, canEdit, onToast }: {
     setPurpose(r.purpose); setAmount(String(r.amount < 0 ? -r.amount : r.amount)); setCategory(r.category); setCategoryTouched(true);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
+  // 삭제는 다시 묻지 않고 바로 휴지통으로 (복구 가능)
   const remove = async (r: FacilityExpense) => {
-    if (!window.confirm(`${r.date} ${r.vendor} ${(r.amount < 0 ? -r.amount : r.amount).toLocaleString()}원을 지울까요?`)) return;
+    try {
+      await updateDoc(doc(db, 'workspaces', workspaceId, 'facilityExpenses', r.id), {
+        trashedAt: new Date().toISOString(), trashedBy: nickname || '팀원',
+        updatedBy: nickname || '팀원', updatedAt: serverTimestamp(),
+      });
+      if (editId === r.id) resetForm();
+      onToast(`${r.date} ${r.vendor} 지출을 휴지통으로 보냈습니다. 아래 휴지통에서 복구할 수 있습니다.`);
+    } catch { onToast('삭제에 실패했습니다.', 'error'); }
+  };
+  const restoreExpense = async (r: FacilityExpense) => {
+    try {
+      await updateDoc(doc(db, 'workspaces', workspaceId, 'facilityExpenses', r.id), {
+        trashedAt: '', trashedBy: '',
+        updatedBy: nickname || '팀원', updatedAt: serverTimestamp(),
+      });
+      onToast(`${r.date} ${r.vendor} 지출을 복구했습니다.`);
+    } catch { onToast('복구에 실패했습니다.', 'error'); }
+  };
+  const permanentDeleteExpense = async (r: FacilityExpense) => {
+    if (!window.confirm(`${r.date} ${r.vendor} 지출을 영구 삭제할까요? 복구할 수 없습니다.`)) return;
     try { await deleteDoc(doc(db, 'workspaces', workspaceId, 'facilityExpenses', r.id)); }
     catch { onToast('삭제에 실패했습니다.', 'error'); }
   };
@@ -2486,14 +2615,14 @@ function ExpenseView({ workspaceId, nickname, canEdit, onToast }: {
             <SuggestInput label="사용청" value={vendor}
               onChange={(v) => {
                 setVendor(v);
-                const last = latestExpenseForVendor(rows, v);
+                const last = latestExpenseForVendor(activeRows, v);
                 if (last) { setItem(last.item); setPurpose(last.purpose); if (!categoryTouched) setCategory(last.category); }
               }} onPick={pick}
-              placeholder="예: ㅅㅎㅇㅌ" suggestions={expenseSuggestions(rows, 'vendor', vendor)} />
+              placeholder="예: ㅅㅎㅇㅌ" suggestions={expenseSuggestions(activeRows, 'vendor', vendor)} />
             <SuggestInput label="사용품목" value={item} onChange={setItem} onPick={pick}
-              placeholder="예: ㄱㅅ" suggestions={expenseSuggestions(rows, 'item', item)} />
+              placeholder="예: ㄱㅅ" suggestions={expenseSuggestions(activeRows, 'item', item)} />
             <SuggestInput label="사용목적" value={purpose} onChange={setPurpose} onPick={pick}
-              placeholder="예: ㅈㅇ" suggestions={expenseSuggestions(rows, 'purpose', purpose)} />
+              placeholder="예: ㅈㅇ" suggestions={expenseSuggestions(activeRows, 'purpose', purpose)} />
             <label className="block text-xs sm:text-sm font-bold text-slate-500">
               사용금액 (원)
               <input inputMode="numeric" value={amount}
@@ -2580,7 +2709,7 @@ function ExpenseView({ workspaceId, nickname, canEdit, onToast }: {
           <p className="text-sm sm:text-base font-bold text-slate-900">연도별 통계</p>
           <select value={statsYear} onChange={(e) => setStatsYear(e.target.value)}
             className="h-10 px-2 rounded-lg border border-slate-200 bg-white text-sm font-bold text-slate-900">
-            {[...new Set([String(new Date().getFullYear()), ...rows.map((r) => r.date.slice(0, 4))])].sort().reverse()
+            {[...new Set([String(new Date().getFullYear()), ...activeRows.map((r) => r.date.slice(0, 4))])].sort().reverse()
               .map((y) => <option key={y} value={y}>{y}년</option>)}
           </select>
           <button type="button" onClick={() => setShowStats((v) => !v)}
@@ -2589,7 +2718,7 @@ function ExpenseView({ workspaceId, nickname, canEdit, onToast }: {
           </button>
         </div>
         {showStats && (() => {
-          const st = expenseYearStats(rows, statsYear);
+          const st = expenseYearStats(activeRows, statsYear);
           return (
             <div className="space-y-3 text-sm sm:text-base">
               <p className="text-slate-700">{statsYear}년 전체 <b>{st.count}건 · {st.total.toLocaleString()}원</b>
@@ -2633,6 +2762,28 @@ function ExpenseView({ workspaceId, nickname, canEdit, onToast }: {
           );
         })()}
       </div>
+      {rows.some((r) => r.trashedAt) && (
+        <div className="border border-slate-200 rounded-2xl p-3 space-y-1.5">
+          <p className="text-sm sm:text-base font-bold text-slate-900">🗑 지출 휴지통 ({rows.filter((r) => r.trashedAt).length}건)</p>
+          {rows.filter((r) => r.trashedAt)
+            .sort((a, b) => (b.trashedAt ?? '').localeCompare(a.trashedAt ?? ''))
+            .map((r) => (
+              <div key={r.id} className="flex items-center gap-2 text-sm sm:text-base">
+                <span className="flex-1 min-w-0 truncate text-slate-700">
+                  <b className="text-slate-900">{r.vendor}</b> {r.item} · {r.date} · {(r.amount < 0 ? -r.amount : r.amount).toLocaleString()}원 · {r.category}
+                </span>
+                {canEdit && (
+                  <>
+                    <button type="button" onClick={() => void restoreExpense(r)}
+                      className="shrink-0 h-9 px-3 rounded-lg bg-blue-50 text-blue-700 text-sm font-bold">복구</button>
+                    <button type="button" onClick={() => void permanentDeleteExpense(r)}
+                      className="shrink-0 h-9 px-3 rounded-lg bg-red-50 text-red-700 text-sm font-bold">영구 삭제</button>
+                  </>
+                )}
+              </div>
+            ))}
+        </div>
+      )}
       <p className="text-xs sm:text-sm text-slate-400">
         월말에 Muse에게 말하면 회사 엑셀 양식(지출결의안 운영비사용내역)으로 만들어 드립니다.
       </p>

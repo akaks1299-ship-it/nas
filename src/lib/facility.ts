@@ -254,6 +254,9 @@ export interface FacilityCard {
   /** 개인 카드: 만든 사람 본인만 볼 수 있다 (facilityPrivateCards에 따로 저장) */
   isPrivate?: boolean;
   ownerUid?: string;
+  /** 휴지통(v84): 삭제하면 지우지 않고 이 값을 채운다. 비우면 복구. */
+  trashedAt?: string;
+  trashedBy?: string;
 }
 
 export function sortCards<T extends Pick<FacilityCard, 'done' | 'order' | 'title' | 'kind'>>(cards: T[]): T[] {
@@ -443,6 +446,7 @@ export interface FacilityTemplate {
   cycle: FacilityCycle; cycleDay: number; // weekly/biweekly: 요일 0-6, monthly/oddMonth/evenMonth/yearly: 일
   cycleBaseDate?: string; // biweekly 기준일(그 주부터 격주)
   enabled: boolean; order: number; notionId?: string;
+  trashedAt?: string; trashedBy?: string;
 }
 /** 템플릿 자동화 주기가 해당 날짜에 걸리는지 */
 export function templateDueOn(t: Pick<FacilityTemplate, 'cycle' | 'cycleDay' | 'enabled' | 'cycleBaseDate'>, dateKey: string): boolean {
@@ -633,6 +637,7 @@ export interface FacilityExpense {
   id: string; date: string; vendor: string; item: string; purpose: string;
   amount: number; category: ExpenseCategory; note: string;
   source: 'manual' | 'notion' | 'auto'; notionId?: string;
+  trashedAt?: string; trashedBy?: string;
 }
 export function normalizeExpenseCategory(v: unknown): ExpenseCategory {
   return (EXPENSE_CATEGORIES as readonly string[]).includes(v as string) ? (v as ExpenseCategory) : '기타';

@@ -457,6 +457,7 @@ service cloud.firestore {
     }
 
     // 시설관리 카드 (facilityCards/{cardId}) — 카드 만들 때 폴더는 만들지 않음
+    // 휴지통(v84): 삭제는 trashedAt/trashedBy만 채우고, 비우면 복구 (카드·템플릿·지출 공통)
     // 1차 분류 category(기계·소방·전기·영선·기타), 2차 분류 kind(일일·클린데이·민원·추가·공사·정기·기타)
     function isValidFacilityCard(data) {
       return data.keys().hasAll([
@@ -466,7 +467,7 @@ service cloud.firestore {
         data.keys().hasOnly([
           'date', 'title', 'folderId', 'text', 'done', 'order', 'source',
           'category', 'kind', 'notionId', 'templateId',
-          'companyStatus', 'materialDone', 'paymentDone', 'companyUploadedDate', 'ownerUid',
+          'companyStatus', 'materialDone', 'paymentDone', 'companyUploadedDate', 'ownerUid', 'trashedAt', 'trashedBy',
           'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
         ]) &&
         data.date is string && data.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
@@ -485,6 +486,8 @@ service cloud.firestore {
         (!('paymentDone' in data) || data.paymentDone is bool) &&
         (!('companyUploadedDate' in data) || (data.companyUploadedDate is string && data.companyUploadedDate.size() <= 10)) &&
         (!('ownerUid' in data) || (data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128)) &&
+        (!('trashedAt' in data) || (data.trashedAt is string && data.trashedAt.size() <= 40)) &&
+        (!('trashedBy' in data) || (data.trashedBy is string && data.trashedBy.size() <= 50)) &&
         data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 50 &&
         data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 50 &&
         data.createdAt is timestamp &&
@@ -511,7 +514,7 @@ service cloud.firestore {
           'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
-          'title', 'text', 'category', 'kind', 'cycle', 'cycleDay', 'cycleBaseDate', 'enabled', 'order', 'notionId',
+          'title', 'text', 'category', 'kind', 'cycle', 'cycleDay', 'cycleBaseDate', 'enabled', 'order', 'notionId', 'trashedAt', 'trashedBy',
           'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
         ]) &&
         data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
@@ -525,6 +528,8 @@ service cloud.firestore {
         data.enabled is bool &&
         (data.order is int || data.order is float) &&
         (!('notionId' in data) || (data.notionId is string && data.notionId.size() <= 100)) &&
+        (!('trashedAt' in data) || (data.trashedAt is string && data.trashedAt.size() <= 40)) &&
+        (!('trashedBy' in data) || (data.trashedBy is string && data.trashedBy.size() <= 50)) &&
         data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 50 &&
         data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 50 &&
         data.createdAt is timestamp &&
@@ -539,7 +544,7 @@ service cloud.firestore {
           'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
-          'date', 'vendor', 'item', 'purpose', 'amount', 'category', 'note', 'source', 'notionId',
+          'date', 'vendor', 'item', 'purpose', 'amount', 'category', 'note', 'source', 'notionId', 'trashedAt', 'trashedBy',
           'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
         ]) &&
         data.date is string && data.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
@@ -552,6 +557,8 @@ service cloud.firestore {
         data.note is string && data.note.size() <= 500 &&
         data.source in ['manual', 'notion', 'auto'] &&
         (!('notionId' in data) || (data.notionId is string && data.notionId.size() <= 100)) &&
+        (!('trashedAt' in data) || (data.trashedAt is string && data.trashedAt.size() <= 40)) &&
+        (!('trashedBy' in data) || (data.trashedBy is string && data.trashedBy.size() <= 50)) &&
         data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 50 &&
         data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 50 &&
         data.createdAt is timestamp &&
