@@ -242,6 +242,16 @@ export function FacilityView({
     const now = new Date();
     return { year: now.getFullYear(), month: now.getMonth() };
   });
+  // 달력은 연속 스크롤: calCursor 달부터 calMonthCount 개월을 이어서 보여주고
+  // 아래로 스크롤하면 다음 달을 계속 붙인다 (v88).
+  const [calMonthCount, setCalMonthCount] = useState(3);
+  const [calVisible, setCalVisible] = useState(() => {
+    const now = new Date();
+    return { year: now.getFullYear(), month: now.getMonth() };
+  });
+  const facilityScrollRef = useRef<HTMLDivElement | null>(null);
+  const pendingCalScrollRef = useRef<{ date: string; until: number } | null>(null);
+  const calAppendLockRef = useRef(false);
   const [openId, setOpenId] = useState<string | null>(null);
   const [newTitle, setNewTitle] = useState('');
   const [newCategory, setNewCategory] = useState<FacilityCategory>('기타');
@@ -320,16 +330,112 @@ export function FacilityView({
   useEffect(() => {
     if (tab !== 'calendar') return;
     const start = `${calCursor.year}-${String(calCursor.month + 1).padStart(2, '0')}-01`;
-    const next = calCursor.month === 11 ? `${calCursor.year + 1}-01-01`
-      : `${calCursor.year}-${String(calCursor.month + 2).padStart(2, '0')}-01`;
+    const endDate = new Date(calCursor.year, calCursor.month + calMonthCount, 1);
+    const next = `${endDate.getFullYear()}-${String(endDate.getMonth() + 1).padStart(2, '0')}-01`;
     const q = query(collection(db, 'workspaces', workspaceId, 'facilityCards'),
-      where('date', '>=', start), where('date', '<', next), limit(600));
+      where('date', '>=', start), where('date', '<', next), limit(3000));
     return onSnapshot(q, (snap) => {
       const list: FacilityCard[] = [];
       snap.forEach((d) => { const c = parseCard(d.id, d.data()); if (c && !c.trashedAt) list.push(c); });
       setMonthCards(list);
     }, () => undefined);
-  }, [tab, calCursor, workspaceId]);
+  }, [tab, calCursor, calMonthCount, workspaceId]);
+  // 달력에서 특정 날짜가 속한 주로 스크롤 (토·일 숨김이면 같은 주 평일로)
+  const scrollToCalDate = (date: string, behavior: ScrollBehavior = 'auto') => {
+    const box = facilityScrollRef.current;
+    if (!box) return;
+    let target = date;
+    if (!showWeekend) {
+      const dow = (parseDateKey(date) ?? new Date()).getDay();
+      if (dow === 0) target = addDaysKey(date, 1);
+      else if (dow === 6) target = addDaysKey(date, -1);
+    }
+    const cell = box.querySelector<HTMLElement>(`[data-cal-date="${target}"]`)
+      ?? box.querySelector<HTMLElement>(`[data-cal-month="${date.slice(0, 7)}"]`);
+    cell?.scrollIntoView({ block: 'start', behavior });
+  };
+  const requestCalScroll = (date: string) => {
+    pendingCalScrollRef.current = { date, until: Date.now() + 1500 };
+  };
+  const enterCalendar = () => {
+    const now = new Date();
+    const cur = { year: now.getFullYear(), month: now.getMonth() };
+    setCalCursor(cur); setCalVisible(cur); setCalMonthCount(3);
+    setSelected(todayKey());
+    requestCalScroll(todayKey());
+    setTab('calendar');
+  };
+  const goTodayCalendar = () => {
+    const now = new Date();
+    const cur = { year: now.getFullYear(), month: now.getMonth() };
+    setSelected(todayKey());
+    const startIdx = calCursor.year * 12 + calCursor.month;
+    const todayIdx = cur.year * 12 + cur.month;
+    if (todayIdx < startIdx || todayIdx >= startIdx + calMonthCount) {
+      setCalCursor(cur); setCalMonthCount(3);
+    }
+    setCalVisible(cur);
+    requestCalScroll(todayKey());
+    scrollToCalDate(todayKey(), 'smooth');
+  };
+  const jumpCalMonth = (delta: number) => {
+    const d = new Date(calVisible.year, calVisible.month + delta, 1);
+    const target = { year: d.getFullYear(), month: d.getMonth() };
+    setCalCursor(target); setCalVisible(target); setCalMonthCount(3);
+    requestCalScroll(`${target.year}-${String(target.month + 1).padStart(2, '0')}-01`);
+  };
+  // 달력 진입·오늘 이동: 카드가 늦게 불러와져 칸 높이가 바뀌어도 이번 주에 머물게
+  // 짧은 시간 동안 다시 맞춘다.
+  useEffect(() => {
+    if (tab !== 'calendar') return;
+    const pending = pendingCalScrollRef.current;
+    if (!pending || Date.now() > pending.until) return;
+    const raf = requestAnimationFrame(() => scrollToCalDate(pending.date));
+    const t1 = window.setTimeout(() => scrollToCalDate(pending.date), 400);
+    const t2 = window.setTimeout(() => scrollToCalDate(pending.date), 1000);
+    return () => { cancelAnimationFrame(raf); window.clearTimeout(t1); window.clearTimeout(t2); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab, calCursor, calMonthCount, monthCards, showWeekend]);
+  useEffect(() => { calAppendLockRef.current = false; }, [calMonthCount]);
+  const onFacilityScroll = () => {
+    if (tab !== 'calendar') return;
+    const box = facilityScrollRef.current;
+    if (!box) return;
+    const sections = box.querySelectorAll<HTMLElement>('[data-cal-month]');
+    let visible: { year: number; month: number } | null = null;
+    sections.forEach((sec) => {
+      if (sec.getBoundingClientRect().top <= box.getBoundingClientRect().top + 170) {
+        const [y, m] = (sec.getAttribute('data-cal-month') ?? '').split('-').map(Number);
+        if (y && m) visible = { year: y, month: m - 1 };
+      }
+    });
+    if (visible) {
+      const v = visible as { year: number; month: number };
+      setCalVisible((prev) => (prev.year === v.year && prev.month === v.month ? prev : v));
+    }
+    // 아래로 스크롤하면 다음 달을 이어 붙인다
+    const remaining = box.scrollHeight - box.scrollTop - box.clientHeight;
+    if (remaining < 900 && calMonthCount < 18 && !calAppendLockRef.current
+      && !(pendingCalScrollRef.current && Date.now() < pendingCalScrollRef.current.until)) {
+      calAppendLockRef.current = true;
+      setCalMonthCount((n) => Math.min(18, n + 1));
+    }
+  };
+  const calMonths = Array.from({ length: calMonthCount }, (_, i) => {
+    const d = new Date(calCursor.year, calCursor.month + i, 1);
+    return { year: d.getFullYear(), month: d.getMonth() };
+  });
+  const calCardsByDate = useMemo(() => {
+    const map = new Map<string, FacilityCard[]>();
+    const source = privateOnly ? privateCards : [...monthCards, ...privateCards];
+    for (const c of source) {
+      if (c.trashedAt) continue;
+      const list = map.get(c.date);
+      if (list) list.push(c); else map.set(c.date, [c]);
+    }
+    map.forEach((list, key) => map.set(key, sortCards(list)));
+    return map;
+  }, [monthCards, privateCards, privateOnly]);
   const autoRef = useRef<Set<string>>(new Set());
 
   const duty = dutyForDate(selected, settings);
@@ -1114,7 +1220,7 @@ export function FacilityView({
   };
   const displayCards = searchResults ?? cards;
   const tabButton = (id: typeof tab, label: string, Icon: typeof ClipboardList) => (
-    <button type="button" onClick={() => setTab(id)}
+    <button type="button" onClick={() => { if (id === 'calendar') enterCalendar(); else setTab(id); }}
       className={`shrink-0 flex items-center gap-1.5 h-10 px-3.5 rounded-lg text-sm font-bold transition-colors ${
         tab === id ? 'bg-blue-600 text-white'
           : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'}`}>
@@ -1123,7 +1229,7 @@ export function FacilityView({
   );
 
   return (
-    <div className="flex-1 min-w-0 overflow-y-auto">
+    <div ref={facilityScrollRef} onScroll={onFacilityScroll} className="flex-1 min-w-0 overflow-y-auto">
       <div className="max-w-3xl px-3 sm:px-4 mx-auto pt-4">
         <div className="flex items-center gap-2 flex-nowrap overflow-x-auto">
           <h1 className="text-xl font-bold text-slate-900 mr-1 shrink-0">시설관리</h1>
@@ -1453,17 +1559,17 @@ export function FacilityView({
 
         {tab === 'calendar' && (
           <section className="bg-white border border-slate-200 rounded-2xl p-3 sm:p-4 space-y-3">
-            <div className="flex items-center gap-1.5 flex-wrap">
+            <div className="sticky top-0 z-20 bg-white/95 backdrop-blur flex items-center gap-1.5 flex-wrap py-2 -my-1">
               <button type="button" aria-label="이전 달"
-                onClick={() => setCalCursor((p) => { const d = new Date(p.year, p.month - 1, 1); return { year: d.getFullYear(), month: d.getMonth() }; })}
+                onClick={() => jumpCalMonth(-1)}
                 className="p-1.5 text-slate-500 hover:text-slate-900 rounded-md"><ChevronLeft className="w-6 h-6" /></button>
-              <p className="text-xl sm:text-2xl font-extrabold text-slate-900">{calCursor.year}년 {calCursor.month + 1}월</p>
+              <p className="text-xl sm:text-2xl font-extrabold text-slate-900">{calVisible.year}년 {calVisible.month + 1}월</p>
               <button type="button" aria-label="다음 달"
-                onClick={() => setCalCursor((p) => { const d = new Date(p.year, p.month + 1, 1); return { year: d.getFullYear(), month: d.getMonth() }; })}
+                onClick={() => jumpCalMonth(1)}
                 className="p-1.5 text-slate-500 hover:text-slate-900 rounded-md"><ChevronRight className="w-6 h-6" /></button>
-              <button type="button" onClick={() => { const t = new Date(); setCalCursor({ year: t.getFullYear(), month: t.getMonth() }); setSelected(todayKey()); }}
-                className="ml-auto h-10 px-3.5 rounded-lg text-sm font-bold bg-slate-100 text-slate-700 hover:bg-slate-200">
-                오늘로
+              <button type="button" onClick={goTodayCalendar}
+                className="ml-auto h-10 px-3.5 rounded-lg text-sm font-bold bg-blue-600 text-white hover:bg-blue-700">
+                오늘
               </button>
               <ToggleSwitch label="🔒 개인카드만" checked={privateOnly} onChange={setPrivateOnly} />
               <ToggleSwitch label="토·일 표시" checked={showWeekend} onChange={setShowWeekend} />
@@ -1485,9 +1591,14 @@ export function FacilityView({
                 <span key={n} className={`px-2.5 py-1 rounded text-sm sm:text-base font-extrabold ${dutyCalendarClass(n)}`}>{n}</span>
               ))}
             </div>
-            <div className={`grid ${showWeekend ? 'grid-cols-7' : 'grid-cols-5'} gap-1 text-center text-base font-extrabold text-slate-500`}>
-              {(showWeekend ? ['일', '월', '화', '수', '목', '금', '토'] : ['월', '화', '수', '목', '금']).map((w) => <div key={w} className="py-1">{w}</div>)}
-            </div>
+            {calMonths.map((cm) => (
+            <div key={`${cm.year}-${cm.month}`}
+              data-cal-month={`${cm.year}-${String(cm.month + 1).padStart(2, '0')}`}
+              className="scroll-mt-28 space-y-1 pt-3 first:pt-0">
+              <p className="text-lg sm:text-xl font-extrabold text-slate-900">{cm.year}년 {cm.month + 1}월</p>
+              <div className={`grid ${showWeekend ? 'grid-cols-7' : 'grid-cols-5'} gap-1 text-center text-base font-extrabold text-slate-500`}>
+                {(showWeekend ? ['일', '월', '화', '수', '목', '금', '토'] : ['월', '화', '수', '목', '금']).map((w) => <div key={w} className="py-1">{w}</div>)}
+              </div>
             <div className={`grid ${showWeekend ? 'grid-cols-7' : 'grid-cols-5'} gap-1`}
               onClickCapture={(e) => {
                 if (!moveModeCard) return;
@@ -1499,9 +1610,9 @@ export function FacilityView({
                 if (card.date !== target && canEdit) { void patchCard(card, { date: target }); onToast(`'${card.title}' 날짜를 ${target}로 옮겼습니다.`); }
                 setSelected(target);
               }}>
-              {visibleCalendarCells(calendarCells(calCursor.year, calCursor.month), showWeekend).map((key, i) => {
+              {visibleCalendarCells(calendarCells(cm.year, cm.month), showWeekend).map((key, i) => {
                 if (key === null) return <div key={`empty-${i}`} />;
-                const dayCards = sortCards((privateOnly ? privateCards : [...monthCards, ...privateCards]).filter((c) => c.date === key && !c.trashedAt));
+                const dayCards = calCardsByDate.get(key) ?? [];
                 const hol = holidayFor(key);
                 const dow = (parseDateKey(key) ?? new Date()).getDay();
                 const monday = dow === 1;
@@ -1515,12 +1626,12 @@ export function FacilityView({
                       }
                       setSelected(key); setOpenId(null); setTab('cards');
                     }}
-                    className={`relative rounded-lg border-2 px-1.5 py-1.5 text-left min-h-[92px] sm:min-h-[148px] cursor-pointer transition-colors overflow-hidden ${
+                    className={`relative scroll-mt-32 rounded-lg border-2 px-1.5 py-1.5 text-left min-h-[92px] sm:min-h-[148px] cursor-pointer transition-colors overflow-hidden ${
                       dragOverDate === key ? 'bg-slate-100 border-slate-400'
-                      : key === todayKey() ? 'bg-amber-50 border-slate-900 shadow-[inset_0_0_0_1px_#0f172a]'
+                      : key === todayKey() ? 'bg-blue-50 border-blue-600 shadow-[inset_0_0_0_1px_#2563eb]'
                       : key === selected ? 'bg-slate-50 border-slate-300' : 'bg-white border-transparent hover:bg-slate-50'}`}>
                     <span className="flex items-center gap-1.5 h-6 pr-6 min-w-0">
-                      <span className={`shrink-0 text-base sm:text-lg font-extrabold tabular-nums ${key === todayKey() ? 'bg-slate-900 text-white rounded-full px-1.5' : hol ? 'text-red-600' : 'text-slate-800'}`}>
+                      <span className={`shrink-0 text-base sm:text-lg font-extrabold tabular-nums ${key === todayKey() ? 'bg-blue-600 text-white rounded-full px-1.5' : hol ? 'text-red-600' : 'text-slate-800'}`}>
                         {Number(key.slice(8))}
                       </span>
                       {hol && <span className="min-w-0 text-xs sm:text-sm font-extrabold text-red-600 truncate">{hol}</span>}
@@ -1593,6 +1704,8 @@ export function FacilityView({
                 );
               })}
             </div>
+            </div>
+            ))}
           </section>
         )}
 
