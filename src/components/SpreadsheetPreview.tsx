@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Loader2, TriangleAlert } from 'lucide-react';
-import { sniffSpreadsheetKind, parseHtmlTables, decodeTextBuffer, extractSheetRowsAny, parseSharedStrings, parseWorksheetXml, parseDrawingTexts, extractBinaryStrings } from '../lib/spreadsheetParse';
+import { sniffSpreadsheetKind, parseHtmlTables, decodeTextBuffer, extractSheetRowsAny, parseSharedStrings, parseWorksheetXml, parseDrawingTexts, extractBinaryStrings, parseWorksheetStyled, parseStylesXml, parseThemeColors, type StyledSheet } from '../lib/spreadsheetParse';
 
 /** 엑셀/CSV 미리보기로 열 수 있는 확장자인지 확인합니다. */
 export function isSpreadsheetPreviewable(mimeType: string, name: string): boolean {
@@ -14,12 +14,19 @@ export function isSpreadsheetPreviewable(mimeType: string, name: string): boolea
   );
 }
 
+function borderCss(side: { style: string; color?: string }): string {
+  const width = side.style === 'medium' ? 2 : side.style === 'thick' ? 3 : 1;
+  const kind = side.style === 'double' ? 'double' : side.style.includes('dash') ? 'dashed' : side.style.includes('dot') ? 'dotted' : 'solid';
+  return `${width}px ${kind} ${side.color ?? '#94a3b8'}`;
+}
+
 const MAX_ROWS = 500;
 const MAX_COLS = 50;
 
 interface SheetData {
   name: string;
   hidden?: boolean;
+  styled?: StyledSheet;
   rows: string[][];
   totalRows: number;
   totalCols: number;
@@ -108,7 +115,7 @@ export function SpreadsheetPreview({ blob, fileName }: SpreadsheetPreviewProps) 
           }
           return allRows;
         };
-        let best: { parsed: SheetData[]; score: number } | null = null;
+        let best: { parsed: SheetData[]; score: number; wb: any } | null = null;
         let lastErr: unknown = null;
         for (const opts of readVariants) {
           try {
@@ -129,7 +136,7 @@ export function SpreadsheetPreview({ blob, fileName }: SpreadsheetPreviewProps) 
               };
             });
             const score = parsed.reduce((n, sh) => n + countText(sh.rows), 0);
-            if (!best || score > best.score) best = { parsed, score };
+            if (!best || score > best.score) best = { parsed, score, wb };
             if (score > 0 && opts === readVariants[0]) break; // 기본 읽기가 정상이면 더 시도하지 않음
           } catch (err) { lastErr = err; }
         }
@@ -177,6 +184,58 @@ export function SpreadsheetPreview({ blob, fileName }: SpreadsheetPreviewProps) 
             const strs = extractBinaryStrings(buffer);
             if (strs.length) parsed = [{ name: '파일 내용', totalRows: strs.length, totalCols: 1, rows: strs.slice(0, MAX_ROWS).map((t) => [t]) }];
           }
+        }
+        // 셀 크기(열 너비/행 높이)와 병합 반영: xlsx는 워크시트 XML, 그 외는 SheetJS 메타데이터
+        if (parsed.some((sh) => rowsHaveText(sh.rows))) {
+          try {
+            if (kind === 'zip') {
+              const JSZip = (await import('jszip')).default;
+              const zip = await JSZip.loadAsync(buffer);
+              const sharedFile = zip.file('xl/sharedStrings.xml');
+              const shared = sharedFile ? parseSharedStrings(await sharedFile.async('string')) : [];
+              const wbXml = await zip.file('xl/workbook.xml')?.async('string');
+              const relsXml = await zip.file('xl/_rels/workbook.xml.rels')?.async('string');
+              const relTarget = new Map<string, string>();
+              for (const m of (relsXml ?? '').matchAll(/<Relationship[^>]*Id="([^"]+)"[^>]*Target="([^"]+)"/g)) relTarget.set(m[1], m[2]);
+              for (const m of (wbXml ?? '').matchAll(/<sheet[^>]*name="([^"]*)"[^>]*?(?:state="([^"]*)")?[^>]*r:id="([^"]+)"/g)) {
+                const target = (relTarget.get(m[3]) ?? '').replace(/^\//, '').replace(/^xl\//, '');
+                const file = zip.file('xl/' + target) ?? zip.file(target);
+                const sheetData = parsed.find((sh) => sh.name === m[1]);
+                if (!file || !sheetData) continue;
+                const wsObj = best?.wb?.Sheets?.[m[1]];
+                const stylesXml = await zip.file('xl/styles.xml')?.async('string');
+                const themeXml = await zip.file('xl/theme/theme1.xml')?.async('string');
+                const styles = stylesXml ? parseStylesXml(stylesXml, themeXml ? parseThemeColors(themeXml) : []) : [];
+                const styled = parseWorksheetStyled(await file.async('string'), shared, styles, (r, c) => {
+                  const cell = wsObj?.[XLSX.utils.encode_cell({ r, c })];
+                  return cell ? String(cell.w ?? cell.v ?? '') : undefined;
+                }, MAX_ROWS, MAX_COLS);
+                if (styled.cells.some((row) => row.some((cell) => cell.text.trim() !== ''))) sheetData.styled = styled;
+              }
+            } else if (best?.wb) {
+              for (const sheetData of parsed) {
+                const wsObj = best.wb.Sheets?.[sheetData.name];
+                if (!wsObj || Array.isArray(wsObj)) continue;
+                const cells = sheetData.rows.map((row) => row.map((text) => ({ text })));
+                for (const merge of (wsObj['!merges'] ?? [])) {
+                  const { s: ms, e: me } = merge;
+                  if (!cells[ms.r]?.[ms.c]) continue;
+                  (cells[ms.r][ms.c] as any).colSpan = me.c - ms.c + 1;
+                  (cells[ms.r][ms.c] as any).rowSpan = me.r - ms.r + 1;
+                  for (let r = ms.r; r <= me.r; r++) for (let c = ms.c; c <= me.c; c++)
+                    if ((r !== ms.r || c !== ms.c) && cells[r]?.[c]) (cells[r][c] as any).covered = true;
+                }
+                sheetData.styled = {
+                  cells,
+                  colWidthsPx: (wsObj['!cols'] ?? []).map((col: any) => col?.wpx ?? (col?.width ? Math.round(col.width * 7 + 5) : null)),
+                  rowHeightsPx: (wsObj['!rows'] ?? []).map((row: any) => row?.hpx ?? (row?.hpt ? Math.round(row.hpt * 4 / 3) : null)),
+                  hiddenCols: (wsObj['!cols'] ?? []).map((col: any) => !!col?.hidden),
+                  hiddenRows: (wsObj['!rows'] ?? []).map((row: any) => !!row?.hidden),
+                  totalRows: sheetData.totalRows, totalCols: sheetData.totalCols,
+                };
+              }
+            }
+          } catch { /* 크기 반영 실패 시 기존 표로 표시 */ }
         }
         if (parsed.length === 0) throw lastErr instanceof Error ? lastErr : new Error('워크북을 읽지 못했습니다.');
         if (!active) return;
@@ -241,7 +300,7 @@ export function SpreadsheetPreview({ blob, fileName }: SpreadsheetPreviewProps) 
                   : 'text-slate-500 hover:text-slate-900'
               }`}
             >
-              {s.name}
+              {s.name}{s.hidden ? ' (숨김)' : ''}
             </button>
           ))}
         </div>
@@ -249,6 +308,51 @@ export function SpreadsheetPreview({ blob, fileName }: SpreadsheetPreviewProps) 
       <div className="max-h-[65vh] overflow-auto">
         {sheet.rows.length === 0 ? (
           <p className="p-6 text-center text-xs text-slate-500">빈 시트입니다.</p>
+        ) : sheet.styled && sheet.styled.cells.length > 0 ? (
+          (() => {
+            const styled = sheet.styled;
+            const cols = Math.max(colCount, styled.totalCols);
+            const widths = Array.from({ length: cols }, (_, i) =>
+              styled.hiddenCols[i] ? 0 : (styled.colWidthsPx[i] ?? 72));
+            const totalWidth = widths.reduce((a, b) => a + b, 0);
+            return (
+              <table className="border-collapse text-xs" style={{ tableLayout: 'fixed', width: totalWidth, minWidth: '100%' }}>
+                <colgroup>{widths.map((w, i) => <col key={i} style={{ width: w }} />)}</colgroup>
+                <tbody>
+                  {styled.cells.map((row, rowIdx) => (
+                    <tr key={rowIdx} style={{ height: styled.rowHeightsPx[rowIdx] ?? undefined, display: styled.hiddenRows[rowIdx] ? 'none' : undefined }}>
+                      {row.map((cell, colIdx) => cell.covered ? null : (
+                        <td
+                          key={colIdx}
+                          colSpan={cell.colSpan}
+                          rowSpan={cell.rowSpan}
+                          className="border border-slate-200 px-1.5 py-0.5 text-slate-800 align-middle overflow-hidden"
+                          style={{
+                            backgroundColor: cell.style?.fillColor,
+                            color: cell.style?.fontColor,
+                            fontWeight: cell.style?.bold ? 700 : undefined,
+                            fontStyle: cell.style?.italic ? 'italic' : undefined,
+                            fontSize: cell.style?.fontSizePt ? Math.round(cell.style.fontSizePt * 4 / 3) : undefined,
+                            textDecoration: [cell.style?.underline ? 'underline' : '', cell.style?.strike ? 'line-through' : ''].filter(Boolean).join(' ') || undefined,
+                            borderLeft: cell.style?.border?.left ? borderCss(cell.style.border.left) : undefined,
+                            borderRight: cell.style?.border?.right ? borderCss(cell.style.border.right) : undefined,
+                            borderTop: cell.style?.border?.top ? borderCss(cell.style.border.top) : undefined,
+                            borderBottom: cell.style?.border?.bottom ? borderCss(cell.style.border.bottom) : undefined,
+                            textAlign: (cell.style?.alignH as React.CSSProperties['textAlign']) || undefined,
+                            verticalAlign: cell.style?.alignV === 'top' ? 'top' : cell.style?.alignV === 'bottom' ? 'bottom' : 'middle',
+                            whiteSpace: cell.style?.wrap ? 'normal' : 'nowrap',
+                            textOverflow: 'ellipsis',
+                          }}
+                        >
+                          {cell.text}
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            );
+          })()
         ) : (
           <table className="min-w-full border-collapse text-xs">
             <tbody>

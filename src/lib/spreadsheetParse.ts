@@ -189,3 +189,195 @@ export function extractBinaryStrings(buf: ArrayBuffer): string[] {
   flush();
   return out;
 }
+
+/** 서식 있는 미리보기용 셀 스타일 (xlsx styles.xml 직접 파싱) */
+export interface CellBorderSide { style: string; color?: string }
+export interface CellStyleInfo {
+  fontName?: string; fontSizePt?: number; bold?: boolean; italic?: boolean; underline?: boolean; strike?: boolean; fontColor?: string;
+  fillColor?: string;
+  border?: { left?: CellBorderSide; right?: CellBorderSide; top?: CellBorderSide; bottom?: CellBorderSide };
+  alignH?: string; alignV?: string; wrap?: boolean;
+}
+export interface StyledCell { text: string; style?: CellStyleInfo; colSpan?: number; rowSpan?: number; covered?: boolean }
+export interface StyledSheet {
+  cells: StyledCell[][];
+  colWidthsPx: Array<number | null>;
+  rowHeightsPx: Array<number | null>;
+  hiddenCols: boolean[];
+  hiddenRows: boolean[];
+  totalRows: number; totalCols: number;
+}
+
+const INDEXED_COLORS = ['000000','FFFFFF','FF0000','00FF00','0000FF','FFFF00','FF00FF','00FFFF','000000','FFFFFF','FF0000','00FF00','0000FF','FFFF00','FF00FF','00FFFF','800000','008000','000080','808000','800080','008080','C0C0C0','808080','9999FF','993366','FFFFCC','CCFFFF','660066','FF8080','0066CC','CCCCFF','000080','FF00FF','FFFF00','00FFFF','800080','800000','008080','0000FF','00CCFF','CCFFFF','CCFFCC','FFFF99','99CCFF','FF99CC','CC99FF','FFCC99','3366FF','33CCCC','99CC00','FFCC00','FF9900','FF6600','666699','969696','003366','339966','003300','333300','993300','993366','333399','333333'];
+const THEME_ORDER = ['lt1','dk1','lt2','dk2','accent1','accent2','accent3','accent4','accent5','accent6','hlink','folHlink'];
+// OOXML theme 색상 인덱스 순서: 0=lt1,1=dk1,2=lt2,3=dk2,4..9=accent1..6,10=hlink,11=folHlink
+
+export function applyTint(hex: string, tint: number): string {
+  const n = parseInt(hex, 16);
+  let r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
+  const f = (v: number) => Math.round(tint < 0 ? v * (1 + tint) : v + (255 - v) * tint);
+  r = f(r); g = f(g); b = f(b);
+  return '#' + [r, g, b].map((v) => v.toString(16).padStart(2, '0')).join('');
+}
+
+function colorFromAttrs(attrs: string, theme: string[]): string | undefined {
+  const rgb = /\brgb="([0-9A-Fa-f]{6,8})"/.exec(attrs)?.[1];
+  const tint = parseFloat(/\btint="(-?[0-9.]+)"/.exec(attrs)?.[1] ?? '0') || 0;
+  if (rgb) { const hex = rgb.length === 8 ? rgb.slice(2) : rgb; return tint ? applyTint(hex, tint) : '#' + hex.toLowerCase(); }
+  const themeIdx = /\btheme="([0-9]+)"/.exec(attrs)?.[1];
+  if (themeIdx != null && theme[parseInt(themeIdx, 10)]) {
+    const hex = theme[parseInt(themeIdx, 10)];
+    return tint ? applyTint(hex, tint) : '#' + hex.toLowerCase();
+  }
+  const indexed = /\bindexed="([0-9]+)"/.exec(attrs)?.[1];
+  if (indexed != null && INDEXED_COLORS[parseInt(indexed, 10)]) return '#' + INDEXED_COLORS[parseInt(indexed, 10)].toLowerCase();
+  return undefined;
+}
+
+/** xl/theme/theme1.xml → theme 색상 배열 (인덱스 순서대로 hex) */
+export function parseThemeColors(xml: string): string[] {
+  const scheme = /<a:clrScheme[\s\S]*?<\/a:clrScheme>/.exec(xml)?.[0] ?? xml;
+  return THEME_ORDER.map((name) => {
+    const m = new RegExp(`<a:${name}>([\\s\\S]*?)</a:${name}>`).exec(scheme);
+    if (!m) return '';
+    return /srgbClr val="([0-9A-Fa-f]{6})"/.exec(m[1])?.[1] ?? /sysClr[^>]*lastClr="([0-9A-Fa-f]{6})"/.exec(m[1])?.[1] ?? '';
+  });
+}
+
+function sectionItems(xml: string, section: string, item: string): string[] {
+  const sec = new RegExp(`<${section}(?:\\s[^>]*)?>([\\s\\S]*?)</${section}>`).exec(xml)?.[1];
+  if (sec == null) return [];
+  const out: string[] = [];
+  for (const m of sec.matchAll(new RegExp(`<${item}(\\s[^>]*?)?(?:/>|>([\\s\\S]*?)</${item}>)`, 'g'))) {
+    out.push((m[1] ?? '') + '\u0001' + (m[2] ?? ''));
+  }
+  return out;
+}
+
+/** xl/styles.xml → 셀 서식(xf)별 스타일 배열 */
+export function parseStylesXml(xml: string, theme: string[] = []): CellStyleInfo[] {
+  const fonts = sectionItems(xml, 'fonts', 'font').map((raw) => {
+    const inner = raw.split('\u0001')[1] ?? '';
+    const colorAttrs = /<color(\s[^>]*?)\/>/.exec(inner)?.[1] ?? '';
+    return {
+      bold: /<b(?:\s[^>]*)?\/>|<b(?:\s[^>]*)?>/.test(inner) && !/<b[^>]*val="(?:0|false)"/.test(inner),
+      italic: /<i(?:\s[^>]*)?\/>/.test(inner) && !/<i[^>]*val="(?:0|false)"/.test(inner),
+      underline: /<u(?:\s[^>]*)?\/>/.test(inner) && !/<u[^>]*val="none"/.test(inner),
+      strike: /<strike(?:\s[^>]*)?\/>/.test(inner),
+      fontSizePt: parseFloat(/<sz[^>]*val="([0-9.]+)"/.exec(inner)?.[1] ?? '') || undefined,
+      fontName: /<name[^>]*val="([^"]+)"/.exec(inner)?.[1],
+      fontColor: colorAttrs ? colorFromAttrs(colorAttrs, theme) : undefined,
+    };
+  });
+  const fills = sectionItems(xml, 'fills', 'fill').map((raw) => {
+    const inner = raw.split('\u0001')[1] ?? '';
+    const pattern = /<patternFill[^>]*patternType="([^"]+)"/.exec(inner)?.[1] ?? '';
+    if (!pattern || pattern === 'none') return undefined;
+    const fg = /<fgColor(\s[^>]*?)\/>/.exec(inner)?.[1] ?? '';
+    const bg = /<bgColor(\s[^>]*?)\/>/.exec(inner)?.[1] ?? '';
+    return colorFromAttrs(fg, theme) ?? colorFromAttrs(bg, theme);
+  });
+  const borders = sectionItems(xml, 'borders', 'border').map((raw) => {
+    const inner = raw.split('\u0001')[1] ?? '';
+    const side = (name: string): CellBorderSide | undefined => {
+      const m = new RegExp(`<${name}(\\s[^>]*?)?(?:/>|>([\\s\\S]*?)</${name}>)`).exec(inner);
+      if (!m) return undefined;
+      const style = /\bstyle="([^"]+)"/.exec(m[1] ?? '')?.[1];
+      if (!style || style === 'none') return undefined;
+      const colorAttrs = /<color(\s[^>]*?)\/>/.exec(m[2] ?? '')?.[1] ?? '';
+      return { style, color: colorAttrs ? colorFromAttrs(colorAttrs, theme) : undefined };
+    };
+    return { left: side('left'), right: side('right'), top: side('top'), bottom: side('bottom') };
+  });
+  return sectionItems(xml, 'cellXfs', 'xf').map((raw) => {
+    const [attrs, inner] = raw.split('\u0001');
+    const font = fonts[parseInt(/\bfontId="([0-9]+)"/.exec(attrs)?.[1] ?? '0', 10)] ?? {};
+    const fillColor = fills[parseInt(/\bfillId="([0-9]+)"/.exec(attrs)?.[1] ?? '0', 10)];
+    const border = borders[parseInt(/\bborderId="([0-9]+)"/.exec(attrs)?.[1] ?? '0', 10)];
+    const alignAttrs = /<alignment(\s[^>]*?)\/>/.exec(inner ?? '')?.[1] ?? '';
+    return {
+      ...font,
+      ...(fillColor ? { fillColor } : {}),
+      ...(border && (border.left || border.right || border.top || border.bottom) ? { border } : {}),
+      alignH: /\bhorizontal="([^"]+)"/.exec(alignAttrs)?.[1],
+      alignV: /\bvertical="([^"]+)"/.exec(alignAttrs)?.[1],
+      wrap: /\bwrapText="(?:1|true)"/.test(alignAttrs),
+    } as CellStyleInfo;
+  });
+}
+
+function colIndex(letters: string): number {
+  let c = 0; for (const ch of letters.toUpperCase()) c = c * 26 + (ch.charCodeAt(0) - 64);
+  return c - 1;
+}
+
+/** 워크시트 XML → 서식·병합·열너비·행높이 포함 시트. formattedText로 표시값(숫자 서식) 덮어쓰기 가능. */
+export function parseWorksheetStyled(
+  xml: string, shared: string[], styles: CellStyleInfo[],
+  formattedText?: (r: number, c: number) => string | undefined,
+  maxRows = 500, maxCols = 50,
+): StyledSheet {
+  // 열 너비 (Excel 단위 → px 근사: width*7+5)
+  const colWidthsPx: Array<number | null> = [];
+  const hiddenCols: boolean[] = [];
+  for (const m of xml.matchAll(/<col\s([^>]*?)\/>/g)) {
+    const min = parseInt(/\bmin="([0-9]+)"/.exec(m[1])?.[1] ?? '0', 10) - 1;
+    const max = parseInt(/\bmax="([0-9]+)"/.exec(m[1])?.[1] ?? '0', 10) - 1;
+    const width = parseFloat(/\bwidth="([0-9.]+)"/.exec(m[1])?.[1] ?? '');
+    const hidden = /\bhidden="(?:1|true)"/.test(m[1]);
+    for (let c = Math.max(0, min); c <= Math.min(max, maxCols - 1); c++) {
+      if (isFinite(width)) colWidthsPx[c] = Math.round(width * 7 + 5);
+      if (hidden) hiddenCols[c] = true;
+    }
+  }
+  const rowHeightsPx: Array<number | null> = [];
+  const hiddenRows: boolean[] = [];
+  for (const m of xml.matchAll(/<row\s([^>]*?)(?:\/>|>)/g)) {
+    const r = parseInt(/\br="([0-9]+)"/.exec(m[1])?.[1] ?? '0', 10) - 1;
+    if (r < 0 || r >= maxRows) continue;
+    const ht = parseFloat(/\bht="([0-9.]+)"/.exec(m[1])?.[1] ?? '');
+    if (isFinite(ht)) rowHeightsPx[r] = Math.round(ht * 4 / 3);
+    if (/\bhidden="(?:1|true)"/.test(m[1])) hiddenRows[r] = true;
+  }
+  const grid = new Map<string, StyledCell>();
+  let maxR = -1, maxC = -1;
+  for (const m of xml.matchAll(/<c\s([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g)) {
+    const attrs = m[1], inner = m[2] ?? '';
+    const ref = /\br="\$?([A-Za-z]+)\$?([0-9]+)"/.exec(attrs);
+    if (!ref) continue;
+    const c = colIndex(ref[1]), r = parseInt(ref[2], 10) - 1;
+    if (r < 0 || c < 0 || r >= maxRows || c >= maxCols) continue;
+    const type = /\bt="([^"]+)"/.exec(attrs)?.[1] ?? '';
+    const v = /<v(?:\s[^>]*)?>([\s\S]*?)<\/v>/.exec(inner)?.[1];
+    const f = /<f(?:\s[^>]*)?>([\s\S]*?)<\/f>/.exec(inner)?.[1];
+    let text = '';
+    if (type === 's' && v != null) text = shared[parseInt(v, 10)] ?? '';
+    else if (type === 'inlineStr') text = allTextNodes(inner, 't');
+    else if (type === 'b' && v != null) text = v === '1' ? 'TRUE' : 'FALSE';
+    else if (v != null) text = xmlUnescape(v);
+    else if (f) text = '=' + xmlUnescape(f);
+    const formatted = formattedText?.(r, c);
+    if (formatted != null && formatted !== '') text = formatted;
+    const styleIdx = parseInt(/\bs="([0-9]+)"/.exec(attrs)?.[1] ?? '', 10);
+    const style = isFinite(styleIdx) ? styles[styleIdx] : undefined;
+    grid.set(r + ',' + c, { text, ...(style ? { style } : {}) });
+    if (text.trim() !== '' || style?.fillColor || style?.border) { maxR = Math.max(maxR, r); maxC = Math.max(maxC, c); }
+  }
+  // 병합
+  for (const m of xml.matchAll(/<mergeCell[^>]*ref="\$?([A-Za-z]+)\$?([0-9]+):\$?([A-Za-z]+)\$?([0-9]+)"/g)) {
+    const c1 = colIndex(m[1]), r1 = parseInt(m[2], 10) - 1, c2 = colIndex(m[3]), r2 = parseInt(m[4], 10) - 1;
+    if (r1 < 0 || c1 < 0 || r1 >= maxRows || c1 >= maxCols) continue;
+    const top = grid.get(r1 + ',' + c1) ?? { text: '' };
+    top.colSpan = Math.min(c2, maxCols - 1) - c1 + 1;
+    top.rowSpan = Math.min(r2, maxRows - 1) - r1 + 1;
+    grid.set(r1 + ',' + c1, top);
+    for (let r = r1; r <= Math.min(r2, maxRows - 1); r++)
+      for (let c = c1; c <= Math.min(c2, maxCols - 1); c++)
+        if (r !== r1 || c !== c1) grid.set(r + ',' + c, { ...(grid.get(r + ',' + c) ?? { text: '' }), covered: true });
+    maxR = Math.max(maxR, Math.min(r2, maxRows - 1)); maxC = Math.max(maxC, Math.min(c2, maxCols - 1));
+  }
+  if (maxR < 0) return { cells: [], colWidthsPx, rowHeightsPx, hiddenCols, hiddenRows, totalRows: 0, totalCols: 0 };
+  const cells: StyledCell[][] = Array.from({ length: maxR + 1 }, (_, r) =>
+    Array.from({ length: maxC + 1 }, (_, c) => grid.get(r + ',' + c) ?? { text: '' }));
+  return { cells, colWidthsPx, rowHeightsPx, hiddenCols, hiddenRows, totalRows: maxR + 1, totalCols: maxC + 1 };
+}

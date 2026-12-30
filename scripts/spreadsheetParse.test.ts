@@ -30,3 +30,22 @@ test('binary utf16 strings',()=>{
  [...s].forEach((ch,i)=>v[i]=ch.charCodeAt(0));
  assert.deepEqual(extractBinaryStrings(buf),['동화유통']);
 });
+
+import { parseWorksheetStyled, parseStylesXml, parseThemeColors, applyTint } from '../src/lib/spreadsheetParse.ts';
+test('styled sheet: col widths, row heights, merges, alignment',()=>{
+ const styles=parseStylesXml('<styleSheet><fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts><fills count="1"><fill><patternFill patternType="none"/></fill></fills><borders count="1"><border/></borders><cellXfs count="2"><xf fontId="0" fillId="0" borderId="0"/><xf fontId="0" fillId="0" borderId="0" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf></cellXfs></styleSheet>');
+ const xml='<worksheet><cols><col min="1" max="1" width="20" customWidth="1"/><col min="2" max="3" width="10" customWidth="1"/></cols><sheetData><row r="1" ht="30" customHeight="1"><c r="A1" t="inlineStr" s="1"><is><t>제목</t></is></c></row><row r="2"><c r="A2" t="inlineStr"><is><t>날짜</t></is></c><c r="B2"><v>59400</v></c></row></sheetData><mergeCells><mergeCell ref="A1:C1"/></mergeCells></worksheet>';
+ const sh=parseWorksheetStyled(xml,[],styles,(r,c)=> r===1&&c===1 ? '59,400' : undefined);
+ assert.deepEqual(sh.colWidthsPx,[145,75,75]);
+ assert.equal(sh.rowHeightsPx[0],40);
+ assert.equal(sh.cells[0][0].colSpan,3);
+ assert.equal(sh.cells[0][1].covered,true);
+ assert.equal(sh.cells[0][0].style?.alignH,'center');
+ assert.equal(sh.cells[0][0].style?.wrap,true);
+ assert.equal(sh.cells[1][1].text,'59,400');
+});
+test('theme colors and tint',()=>{
+ const theme=parseThemeColors('<a:clrScheme><a:lt1><a:sysClr val="window" lastClr="FFFFFF"/></a:lt1><a:dk1><a:srgbClr val="000000"/></a:dk1><a:accent1><a:srgbClr val="4472C4"/></a:accent1></a:clrScheme>');
+ assert.equal(theme[0],'FFFFFF'); assert.equal(theme[4],'4472C4');
+ assert.equal(applyTint('000000',0.5),'#808080');
+});
