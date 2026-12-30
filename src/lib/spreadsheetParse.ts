@@ -123,6 +123,32 @@ export function parseSharedStrings(xml: string): string[] {
   return out;
 }
 
+/** 공유문자열의 서식 있는 조각(rPr)까지 파싱 */
+export function parseSharedRichStrings(xml: string, theme: string[] = []): RichRun[][] {
+  const out: RichRun[][] = [];
+  for (const m of xml.matchAll(/<si(?:\s[^>]*)?>([\s\S]*?)<\/si>/g)) {
+    const runs: RichRun[] = [];
+    const parts = [...m[1].matchAll(/<r>([\s\S]*?)<\/r>/g)];
+    if (!parts.length) { const t = allTextNodes(m[1], 't'); if (t) runs.push({ text: t }); }
+    for (const r of parts) {
+      const t = allTextNodes(r[1], 't'); if (!t) continue;
+      const rPr = /<rPr>([\s\S]*?)<\/rPr>/.exec(r[1])?.[1] ?? '';
+      const colorAttrs = /<color(\s[^>]*?)\/>/.exec(rPr)?.[1] ?? '';
+      runs.push({ text: t, style: {
+        bold: /<b(?:\s[^>]*)?\/>/.test(rPr) && !/<b[^>]*val="(?:0|false)"/.test(rPr),
+        italic: /<i(?:\s[^>]*)?\/>/.test(rPr) && !/<i[^>]*val="(?:0|false)"/.test(rPr),
+        underline: /<u(?:\s[^>]*)?\/>/.test(rPr) && !/<u[^>]*val="none"/.test(rPr),
+        strike: /<strike(?:\s[^>]*)?\/>/.test(rPr),
+        fontSizePt: parseFloat(/<sz[^>]*val="([0-9.]+)"/.exec(rPr)?.[1] ?? '') || undefined,
+        fontName: /<rFont[^>]*val="([^"]+)"/.exec(rPr)?.[1],
+        fontColor: colorAttrs ? colorFromAttrs(colorAttrs, theme) : undefined,
+      }});
+    }
+    out.push(runs);
+  }
+  return out;
+}
+
 /**
  * xlsx 워크시트 XML 직접 파싱. SheetJS가 범위/숨김/병합 문제로 빈 시트를 줄 때의 폴백.
  * 공유문자열(s), 인라인문자열(inlineStr), 수식 결과(str), 숫자, 수식만 있는 셀까지 읽습니다.
@@ -194,11 +220,12 @@ export function extractBinaryStrings(buf: ArrayBuffer): string[] {
 export interface CellBorderSide { style: string; color?: string }
 export interface CellStyleInfo {
   fontName?: string; fontSizePt?: number; bold?: boolean; italic?: boolean; underline?: boolean; strike?: boolean; fontColor?: string;
-  fillColor?: string;
-  border?: { left?: CellBorderSide; right?: CellBorderSide; top?: CellBorderSide; bottom?: CellBorderSide };
-  alignH?: string; alignV?: string; wrap?: boolean;
+  fillColor?: string; fillPattern?: string; fillBgColor?: string;
+  border?: { left?: CellBorderSide; right?: CellBorderSide; top?: CellBorderSide; bottom?: CellBorderSide; diagonal?: CellBorderSide; diagonalUp?: boolean; diagonalDown?: boolean };
+  alignH?: string; alignV?: string; wrap?: boolean; indent?: number; rotation?: number; shrink?: boolean;
 }
-export interface StyledCell { text: string; style?: CellStyleInfo; colSpan?: number; rowSpan?: number; covered?: boolean }
+export interface RichRun { text: string; style?: CellStyleInfo }
+export interface StyledCell { text: string; style?: CellStyleInfo; runs?: RichRun[]; colSpan?: number; rowSpan?: number; covered?: boolean }
 export interface StyledSheet {
   cells: StyledCell[][];
   colWidthsPx: Array<number | null>;
@@ -271,11 +298,16 @@ export function parseStylesXml(xml: string, theme: string[] = []): CellStyleInfo
   });
   const fills = sectionItems(xml, 'fills', 'fill').map((raw) => {
     const inner = raw.split('\u0001')[1] ?? '';
+    const gradColors = [...inner.matchAll(/<stop[^>]*>[\s\S]*?<color(\s[^>]*?)\/>/g)]
+      .map((m) => colorFromAttrs(m[1], theme)).filter(Boolean) as string[];
+    if (gradColors.length) return { fillColor: gradColors[0], fillBgColor: gradColors[gradColors.length - 1], fillPattern: 'gradient' };
     const pattern = /<patternFill[^>]*patternType="([^"]+)"/.exec(inner)?.[1] ?? '';
     if (!pattern || pattern === 'none') return undefined;
     const fg = /<fgColor(\s[^>]*?)\/>/.exec(inner)?.[1] ?? '';
     const bg = /<bgColor(\s[^>]*?)\/>/.exec(inner)?.[1] ?? '';
-    return colorFromAttrs(fg, theme) ?? colorFromAttrs(bg, theme);
+    const fgC = colorFromAttrs(fg, theme), bgC = colorFromAttrs(bg, theme);
+    if (pattern === 'solid') return fgC ? { fillColor: fgC } : undefined;
+    return { fillColor: bgC ?? fgC, fillBgColor: fgC, fillPattern: pattern };
   });
   const borders = sectionItems(xml, 'borders', 'border').map((raw) => {
     const inner = raw.split('\u0001')[1] ?? '';
@@ -287,21 +319,26 @@ export function parseStylesXml(xml: string, theme: string[] = []): CellStyleInfo
       const colorAttrs = /<color(\s[^>]*?)\/>/.exec(m[2] ?? '')?.[1] ?? '';
       return { style, color: colorAttrs ? colorFromAttrs(colorAttrs, theme) : undefined };
     };
-    return { left: side('left'), right: side('right'), top: side('top'), bottom: side('bottom') };
+    const borderAttrs = raw.split('\u0001')[0] ?? '';
+    return { left: side('left'), right: side('right'), top: side('top'), bottom: side('bottom'), diagonal: side('diagonal'),
+      diagonalUp: /\bdiagonalUp="(?:1|true)"/.test(borderAttrs), diagonalDown: /\bdiagonalDown="(?:1|true)"/.test(borderAttrs) };
   });
   return sectionItems(xml, 'cellXfs', 'xf').map((raw) => {
     const [attrs, inner] = raw.split('\u0001');
     const font = fonts[parseInt(/\bfontId="([0-9]+)"/.exec(attrs)?.[1] ?? '0', 10)] ?? {};
-    const fillColor = fills[parseInt(/\bfillId="([0-9]+)"/.exec(attrs)?.[1] ?? '0', 10)];
+    const fill = fills[parseInt(/\bfillId="([0-9]+)"/.exec(attrs)?.[1] ?? '0', 10)];
     const border = borders[parseInt(/\bborderId="([0-9]+)"/.exec(attrs)?.[1] ?? '0', 10)];
     const alignAttrs = /<alignment(\s[^>]*?)\/>/.exec(inner ?? '')?.[1] ?? '';
     return {
       ...font,
-      ...(fillColor ? { fillColor } : {}),
-      ...(border && (border.left || border.right || border.top || border.bottom) ? { border } : {}),
+      ...(fill ?? {}),
+      ...(border && (border.left || border.right || border.top || border.bottom || border.diagonal) ? { border } : {}),
       alignH: /\bhorizontal="([^"]+)"/.exec(alignAttrs)?.[1],
       alignV: /\bvertical="([^"]+)"/.exec(alignAttrs)?.[1],
       wrap: /\bwrapText="(?:1|true)"/.test(alignAttrs),
+      indent: parseInt(/\bindent="([0-9]+)"/.exec(alignAttrs)?.[1] ?? '', 10) || undefined,
+      rotation: parseInt(/\btextRotation="([0-9]+)"/.exec(alignAttrs)?.[1] ?? '', 10) || undefined,
+      shrink: /\bshrinkToFit="(?:1|true)"/.test(alignAttrs),
     } as CellStyleInfo;
   });
 }
@@ -315,8 +352,12 @@ function colIndex(letters: string): number {
 export function parseWorksheetStyled(
   xml: string, shared: string[], styles: CellStyleInfo[],
   formattedText?: (r: number, c: number) => string | undefined,
-  maxRows = 500, maxCols = 50,
+  maxRows = 500, maxCols = 50, sharedRich?: RichRun[][],
 ): StyledSheet {
+  const fmtAttrs = /<sheetFormatPr(\s[^>]*?)\/>/.exec(xml)?.[1] ?? '';
+  const defaultColW = parseFloat(/\bdefaultColWidth="([0-9.]+)"/.exec(fmtAttrs)?.[1] ?? '');
+  const baseColW = parseFloat(/\bbaseColWidth="([0-9]+)"/.exec(fmtAttrs)?.[1] ?? '');
+  const defaultRowH = parseFloat(/\bdefaultRowHeight="([0-9.]+)"/.exec(fmtAttrs)?.[1] ?? '');
   // 열 너비 (Excel 단위 → px 근사: width*7+5)
   const colWidthsPx: Array<number | null> = [];
   const hiddenCols: boolean[] = [];
@@ -360,7 +401,8 @@ export function parseWorksheetStyled(
     if (formatted != null && formatted !== '') text = formatted;
     const styleIdx = parseInt(/\bs="([0-9]+)"/.exec(attrs)?.[1] ?? '', 10);
     const style = isFinite(styleIdx) ? styles[styleIdx] : undefined;
-    grid.set(r + ',' + c, { text, ...(style ? { style } : {}) });
+    const runs = type === 's' && v != null ? sharedRich?.[parseInt(v, 10)] : undefined;
+    grid.set(r + ',' + c, { text, ...(style ? { style } : {}), ...(runs && runs.length > 1 ? { runs } : {}) });
     if (text.trim() !== '' || style?.fillColor || style?.border) { maxR = Math.max(maxR, r); maxC = Math.max(maxC, c); }
   }
   // 병합
@@ -377,6 +419,9 @@ export function parseWorksheetStyled(
     maxR = Math.max(maxR, Math.min(r2, maxRows - 1)); maxC = Math.max(maxC, Math.min(c2, maxCols - 1));
   }
   if (maxR < 0) return { cells: [], colWidthsPx, rowHeightsPx, hiddenCols, hiddenRows, totalRows: 0, totalCols: 0 };
+  const defColPx = isFinite(defaultColW) ? Math.round(defaultColW * 7 + 5) : isFinite(baseColW) ? Math.round((baseColW + 0.71) * 7 + 5) : null;
+  if (defColPx) for (let c = 0; c <= maxC; c++) if (colWidthsPx[c] == null) colWidthsPx[c] = defColPx;
+  if (isFinite(defaultRowH)) for (let r = 0; r <= maxR; r++) if (rowHeightsPx[r] == null) rowHeightsPx[r] = Math.round(defaultRowH * 4 / 3);
   const cells: StyledCell[][] = Array.from({ length: maxR + 1 }, (_, r) =>
     Array.from({ length: maxC + 1 }, (_, c) => grid.get(r + ',' + c) ?? { text: '' }));
   return { cells, colWidthsPx, rowHeightsPx, hiddenCols, hiddenRows, totalRows: maxR + 1, totalCols: maxC + 1 };

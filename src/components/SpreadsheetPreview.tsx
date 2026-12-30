@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Loader2, TriangleAlert } from 'lucide-react';
-import { sniffSpreadsheetKind, parseHtmlTables, decodeTextBuffer, extractSheetRowsAny, parseSharedStrings, parseWorksheetXml, parseDrawingTexts, extractBinaryStrings, parseWorksheetStyled, parseStylesXml, parseThemeColors, type StyledSheet } from '../lib/spreadsheetParse';
+import { sniffSpreadsheetKind, parseHtmlTables, decodeTextBuffer, extractSheetRowsAny, parseSharedStrings, parseWorksheetXml, parseDrawingTexts, extractBinaryStrings, parseWorksheetStyled, parseStylesXml, parseThemeColors, parseSharedRichStrings, type StyledSheet, type CellStyleInfo } from '../lib/spreadsheetParse';
 
 /** 엑셀/CSV 미리보기로 열 수 있는 확장자인지 확인합니다. */
 export function isSpreadsheetPreviewable(mimeType: string, name: string): boolean {
@@ -15,9 +15,34 @@ export function isSpreadsheetPreviewable(mimeType: string, name: string): boolea
 }
 
 function borderCss(side: { style: string; color?: string }): string {
-  const width = side.style === 'medium' ? 2 : side.style === 'thick' ? 3 : 1;
+  const width = side.style.startsWith('medium') ? 2 : side.style === 'thick' ? 3 : 1;
   const kind = side.style === 'double' ? 'double' : side.style.includes('dash') ? 'dashed' : side.style.includes('dot') ? 'dotted' : 'solid';
-  return `${width}px ${kind} ${side.color ?? '#94a3b8'}`;
+  return `${width}px ${kind} ${side.color ?? '#334155'}`;
+}
+const FONT_FALLBACK: Record<string,string> = {
+  '맑은 고딕': "'Malgun Gothic','Apple SD Gothic Neo',sans-serif",
+  '굴림': "Gulim,'Apple SD Gothic Neo',sans-serif",
+  '돋움': "Dotum,'Apple SD Gothic Neo',sans-serif",
+  '바탕': "Batang,serif", '궁서': "Gungsuh,serif",
+  'Calibri': "Calibri,'Malgun Gothic',sans-serif",
+  'Arial': "Arial,'Malgun Gothic',sans-serif",
+};
+function fontFamilyCss(name?: string): string | undefined {
+  if (!name) return undefined;
+  return FONT_FALLBACK[name] ?? `'${name.replace(/'/g,'')}','Malgun Gothic','Apple SD Gothic Neo',sans-serif`;
+}
+function fillCss(st?: CellStyleInfo): string | undefined {
+  if (!st?.fillColor) return undefined;
+  if (st.fillPattern === 'gradient' && st.fillBgColor) return `linear-gradient(135deg, ${st.fillColor}, ${st.fillBgColor})`;
+  if (st.fillPattern && st.fillPattern !== 'solid' && st.fillBgColor)
+    return `repeating-linear-gradient(45deg, ${st.fillBgColor} 0 2px, ${st.fillColor} 2px 5px)`;
+  return st.fillColor;
+}
+function alignCss(h?: string): React.CSSProperties['textAlign'] {
+  if (h === 'center' || h === 'centerContinuous') return 'center';
+  if (h === 'right') return 'right';
+  if (h === 'justify' || h === 'distributed') return 'justify';
+  return undefined;
 }
 
 const MAX_ROWS = 500;
@@ -72,7 +97,7 @@ export function SpreadsheetPreview({ blob, fileName }: SpreadsheetPreviewProps) 
         // (첫 성공 결과가 빈 시트인 경우가 있어, 성공만으로 멈추지 않습니다.)
         const readVariants: Array<Record<string, unknown>> = [
           { type: 'array', ...(isCsv ? { codepage: 949 } : {}) },
-          { type: 'array', codepage: 949, cellDates: true },
+          { type: 'array', codepage: 949, cellDates: true, cellStyles: true },
           { type: 'array', codepage: 949, cellFormula: false, cellHTML: false, cellStyles: false },
           { type: 'array', dense: true, codepage: 949 },
           { type: 'array', sheetStubs: true, codepage: 949 },
@@ -205,18 +230,33 @@ export function SpreadsheetPreview({ blob, fileName }: SpreadsheetPreviewProps) 
                 const wsObj = best?.wb?.Sheets?.[m[1]];
                 const stylesXml = await zip.file('xl/styles.xml')?.async('string');
                 const themeXml = await zip.file('xl/theme/theme1.xml')?.async('string');
-                const styles = stylesXml ? parseStylesXml(stylesXml, themeXml ? parseThemeColors(themeXml) : []) : [];
+                const theme = themeXml ? parseThemeColors(themeXml) : [];
+                const styles = stylesXml ? parseStylesXml(stylesXml, theme) : [];
+                const sharedRich = sharedFile ? parseSharedRichStrings(await sharedFile.async('string'), theme) : undefined;
                 const styled = parseWorksheetStyled(await file.async('string'), shared, styles, (r, c) => {
                   const cell = wsObj?.[XLSX.utils.encode_cell({ r, c })];
                   return cell ? String(cell.w ?? cell.v ?? '') : undefined;
-                }, MAX_ROWS, MAX_COLS);
+                }, MAX_ROWS, MAX_COLS, sharedRich);
                 if (styled.cells.some((row) => row.some((cell) => cell.text.trim() !== ''))) sheetData.styled = styled;
               }
             } else if (best?.wb) {
               for (const sheetData of parsed) {
                 const wsObj = best.wb.Sheets?.[sheetData.name];
                 if (!wsObj || Array.isArray(wsObj)) continue;
-                const cells = sheetData.rows.map((row) => row.map((text) => ({ text })));
+                const cells = sheetData.rows.map((row, r) => row.map((text, c) => {
+                  const st = wsObj[XLSX.utils.encode_cell({ r, c })]?.s;
+                  if (!st || typeof st !== 'object') return { text };
+                  const side = (b: any) => b?.style ? { style: b.style, color: b.color?.rgb ? '#' + String(b.color.rgb).slice(-6) : undefined } : undefined;
+                  return { text, style: {
+                    fontName: st.font?.name, fontSizePt: st.font?.sz, bold: st.font?.bold, italic: st.font?.italic,
+                    underline: !!st.font?.underline, strike: st.font?.strike,
+                    fontColor: st.font?.color?.rgb ? '#' + String(st.font.color.rgb).slice(-6) : undefined,
+                    fillColor: st.fill?.fgColor?.rgb ? '#' + String(st.fill.fgColor.rgb).slice(-6) : undefined,
+                    border: { left: side(st.border?.left), right: side(st.border?.right), top: side(st.border?.top), bottom: side(st.border?.bottom) },
+                    alignH: st.alignment?.horizontal, alignV: st.alignment?.vertical, wrap: st.alignment?.wrapText,
+                    indent: st.alignment?.indent, rotation: st.alignment?.textRotation,
+                  } as CellStyleInfo };
+                }));
                 for (const merge of (wsObj['!merges'] ?? [])) {
                   const { s: ms, e: me } = merge;
                   if (!cells[ms.r]?.[ms.c]) continue;
@@ -326,10 +366,12 @@ export function SpreadsheetPreview({ blob, fileName }: SpreadsheetPreviewProps) 
                           key={colIdx}
                           colSpan={cell.colSpan}
                           rowSpan={cell.rowSpan}
-                          className="border border-slate-200 px-1.5 py-0.5 text-slate-800 align-middle overflow-hidden"
+                          className="border border-slate-200 px-1 py-0.5 text-slate-900 align-middle"
                           style={{
-                            backgroundColor: cell.style?.fillColor,
+                            background: fillCss(cell.style),
                             color: cell.style?.fontColor,
+                            fontFamily: fontFamilyCss(cell.style?.fontName),
+                            paddingLeft: cell.style?.indent ? 4 + cell.style.indent * 10 : undefined,
                             fontWeight: cell.style?.bold ? 700 : undefined,
                             fontStyle: cell.style?.italic ? 'italic' : undefined,
                             fontSize: cell.style?.fontSizePt ? Math.round(cell.style.fontSizePt * 4 / 3) : undefined,
@@ -338,13 +380,23 @@ export function SpreadsheetPreview({ blob, fileName }: SpreadsheetPreviewProps) 
                             borderRight: cell.style?.border?.right ? borderCss(cell.style.border.right) : undefined,
                             borderTop: cell.style?.border?.top ? borderCss(cell.style.border.top) : undefined,
                             borderBottom: cell.style?.border?.bottom ? borderCss(cell.style.border.bottom) : undefined,
-                            textAlign: (cell.style?.alignH as React.CSSProperties['textAlign']) || undefined,
+                            textAlign: alignCss(cell.style?.alignH),
                             verticalAlign: cell.style?.alignV === 'top' ? 'top' : cell.style?.alignV === 'bottom' ? 'bottom' : 'middle',
-                            whiteSpace: cell.style?.wrap ? 'normal' : 'nowrap',
-                            textOverflow: 'ellipsis',
+                            whiteSpace: cell.style?.wrap || cell.text.includes('\n') ? 'pre-wrap' : 'nowrap',
+                            wordBreak: cell.style?.wrap ? 'break-word' : undefined,
+                            overflow: 'visible',
                           }}
                         >
-                          {cell.text}
+                          {cell.style?.rotation ? (
+                            <span style={{ display: 'inline-block', transform: `rotate(${cell.style.rotation === 255 ? -90 : cell.style.rotation > 90 ? cell.style.rotation - 180 : -cell.style.rotation}deg)` }}>{cell.text}</span>
+                          ) : cell.runs ? cell.runs.map((run, i) => (
+                            <span key={i} style={{
+                              fontFamily: fontFamilyCss(run.style?.fontName), color: run.style?.fontColor,
+                              fontWeight: run.style?.bold ? 700 : undefined, fontStyle: run.style?.italic ? 'italic' : undefined,
+                              fontSize: run.style?.fontSizePt ? Math.round(run.style.fontSizePt * 4 / 3) : undefined,
+                              textDecoration: [run.style?.underline ? 'underline' : '', run.style?.strike ? 'line-through' : ''].filter(Boolean).join(' ') || undefined,
+                            }}>{run.text}</span>
+                          )) : cell.text}
                         </td>
                       ))}
                     </tr>

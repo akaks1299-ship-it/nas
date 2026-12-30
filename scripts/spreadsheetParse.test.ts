@@ -49,3 +49,18 @@ test('theme colors and tint',()=>{
  assert.equal(theme[0],'FFFFFF'); assert.equal(theme[4],'4472C4');
  assert.equal(applyTint('000000',0.5),'#808080');
 });
+
+import { parseSharedRichStrings } from '../src/lib/spreadsheetParse.ts';
+test('full styles: font, pattern fill, diagonal, indent, rotation, rich runs',()=>{
+ const styles=parseStylesXml('<styleSheet><fonts count="1"><font><b/><sz val="14"/><color rgb="FFFF0000"/><name val="맑은 고딕"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"><fgColor rgb="FF000000"/><bgColor rgb="FFFFFF00"/></patternFill></fill></fills><borders count="2"><border/><border diagonalUp="1"><left style="medium"><color rgb="FF0000FF"/></left><diagonal style="thin"/></border></borders><cellXfs count="2"><xf fontId="0" fillId="0" borderId="0"/><xf fontId="0" fillId="1" borderId="1"><alignment horizontal="right" indent="2" textRotation="45" shrinkToFit="1"/></xf></cellXfs></styleSheet>');
+ const st=styles[1];
+ assert.equal(st.fontName,'맑은 고딕'); assert.equal(st.fontSizePt,14); assert.equal(st.bold,true);
+ assert.equal(st.fontColor,'#ff0000'); assert.equal(st.fillPattern,'gray125'); assert.equal(st.fillColor,'#ffff00');
+ assert.equal(st.border?.left?.style,'medium'); assert.equal(st.border?.diagonalUp,true);
+ assert.equal(st.indent,2); assert.equal(st.rotation,45); assert.equal(st.shrink,true);
+ const rich=parseSharedRichStrings('<sst><si><r><rPr><b/><color rgb="FF0000FF"/></rPr><t>동화</t></r><r><t>유통</t></r></si></sst>');
+ assert.equal(rich[0][0].style?.bold,true); assert.equal(rich[0][0].style?.fontColor,'#0000ff');
+ const sh=parseWorksheetStyled('<worksheet><sheetFormatPr defaultColWidth="12" defaultRowHeight="20"/><sheetData><row r="1"><c r="A1" t="s" s="1"><v>0</v></c></row></sheetData></worksheet>',['동화유통'],styles,undefined,500,50,rich);
+ assert.equal(sh.cells[0][0].runs?.length,2);
+ assert.ok((sh.colWidthsPx[0]??0)>80); assert.equal(sh.rowHeightsPx[0],27);
+});
