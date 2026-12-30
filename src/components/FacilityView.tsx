@@ -1515,13 +1515,15 @@ export function FacilityView({
                       }
                       setSelected(key); setOpenId(null); setTab('cards');
                     }}
-                    className={`relative rounded-lg px-1.5 py-1.5 text-left min-h-[92px] sm:min-h-[148px] cursor-pointer transition-colors overflow-hidden ${
-                      dragOverDate === key ? 'bg-slate-100 ring-2 ring-slate-400'
-                      : key === selected ? 'bg-slate-50 ring-1 ring-slate-300' : 'bg-white hover:bg-slate-50'}`}>
-                    <span className="flex items-center h-6 pr-6">
-                      <span className={`text-base sm:text-lg font-extrabold tabular-nums ${key === todayKey() ? 'bg-slate-900 text-white rounded-full px-1.5' : 'text-slate-800'}`}>
+                    className={`relative rounded-lg border-2 px-1.5 py-1.5 text-left min-h-[92px] sm:min-h-[148px] cursor-pointer transition-colors overflow-hidden ${
+                      dragOverDate === key ? 'bg-slate-100 border-slate-400'
+                      : key === todayKey() ? 'bg-amber-50 border-slate-900 shadow-[inset_0_0_0_1px_#0f172a]'
+                      : key === selected ? 'bg-slate-50 border-slate-300' : 'bg-white border-transparent hover:bg-slate-50'}`}>
+                    <span className="flex items-center gap-1.5 h-6 pr-6 min-w-0">
+                      <span className={`shrink-0 text-base sm:text-lg font-extrabold tabular-nums ${key === todayKey() ? 'bg-slate-900 text-white rounded-full px-1.5' : hol ? 'text-red-600' : 'text-slate-800'}`}>
                         {Number(key.slice(8))}
                       </span>
+                      {hol && <span className="min-w-0 text-xs sm:text-sm font-extrabold text-red-600 truncate">{hol}</span>}
                     </span>
                     <span className={`block w-full text-left text-[13px] sm:text-[15px] font-extrabold px-2 py-1 truncate rounded ${dutyCalendarClass(gunchimDutyFor(key))}`}>
                       {gunchimDutyFor(key)}
@@ -1533,7 +1535,6 @@ export function FacilityView({
                         <Plus className="w-4 h-4" />
                       </button>
                     )}
-                    {hol && <span className="block text-xs sm:text-sm font-extrabold text-red-600 truncate mt-1">{hol}</span>}
                     {(leaves[key] ?? []).map((l) => (
                       <span key={`${l.who}-${l.note}`}
                         className="block text-xs sm:text-sm font-extrabold text-slate-900 bg-pink-50 border-l-4 border-pink-500 rounded px-2 py-1 truncate mt-1.5">
