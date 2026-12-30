@@ -134,7 +134,7 @@ function parseCard(id: string, data: Record<string, unknown>): FacilityCard | nu
 }
 
 const KIND_STYLES: Record<FacilityKind, string> = {
-  일일: 'bg-red-50 text-red-700',
+  일일: 'bg-red-50 text-slate-700 border border-red-400',
   클린데이: 'bg-teal-50 text-teal-700',
   민원: 'bg-amber-50 text-amber-700',
   추가: 'bg-violet-50 text-violet-700',
@@ -730,7 +730,7 @@ export function FacilityView({
                       <button key={c.id} type="button"
                         onClick={(e) => { e.stopPropagation(); setSelected(key); setModalCard(c); }}
                         className={`hidden sm:block w-full text-left text-[13px] leading-snug rounded px-1.5 py-0.5 mt-0.5 truncate ${
-                          c.kind === '일일' ? 'bg-red-100 text-red-800 font-bold'
+                          c.kind === '일일' ? 'bg-red-50 text-slate-800 font-bold border border-red-400'
                           : c.done ? 'bg-slate-100 text-slate-400 line-through' : 'bg-blue-100 text-blue-800'}`}>
                         {CATEGORY_ICONS[c.category ?? '기타']}{c.title}
                       </button>
