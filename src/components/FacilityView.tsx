@@ -203,6 +203,7 @@ export function FacilityView({
   const [showUnregistered, setShowUnregistered] = useState(false);
   const [dragCard, setDragCard] = useState<FacilityCard | null>(null);
   const [dragOverDate, setDragOverDate] = useState<string | null>(null);
+  const [moveModeCard, setMoveModeCard] = useState<FacilityCard | null>(null);
   const [newCycle, setNewCycle] = useState<FacilityCycle>('weekly');
   const [showTemplates, setShowTemplates] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -1084,6 +1085,12 @@ export function FacilityView({
                 </button>
               )}
             </div>
+            {moveModeCard && (
+              <p className="text-sm font-bold text-amber-800 bg-amber-50 border border-amber-300 rounded-lg px-3 py-2">
+                '{moveModeCard.title}' 옮길 날짜를 눌러주세요.
+                <button type="button" onClick={() => setMoveModeCard(null)} className="ml-2 underline">취소</button>
+              </p>
+            )}
             <div className="flex flex-wrap gap-1.5">
               {['차주임','진과장','장과장','장주임'].map((n) => (
                 <span key={n} className={`px-2.5 py-0.5 rounded-full text-xs sm:text-sm font-bold ${dutyColorClass(n)}`}>{n}</span>
@@ -1101,8 +1108,15 @@ export function FacilityView({
                 const monday = dow === 1;
                 const totalCount = dayCards.length + (monday ? 1 : 0);
                 return (
-                  <div key={key}
-                    onClick={() => { setSelected(key); setOpenId(null); setTab('cards'); }}
+                  <div key={key} data-cal-date={key}
+                    onClick={() => {
+                      if (moveModeCard) {
+                        const card = moveModeCard; setMoveModeCard(null);
+                        if (card.date !== key && canEdit) { void patchCard(card, { date: key }); onToast(`'${card.title}' 날짜를 ${key}로 옮겼습니다.`); }
+                        setSelected(key); return;
+                      }
+                      setSelected(key); setOpenId(null); setTab('cards');
+                    }}
                     onDragOver={(e) => { if (dragCard && dragCard.date !== key) { e.preventDefault(); setDragOverDate(key); } }}
                     onDragLeave={() => setDragOverDate((v) => (v === key ? null : v))}
                     onDrop={(e) => {
@@ -1160,10 +1174,31 @@ export function FacilityView({
                         <button key={c.id} type="button"
                           draggable={canEdit}
                           title="끌어서 다른 날짜로 옮길 수 있습니다"
-                          onDragStart={(e) => { e.stopPropagation(); setDragCard(c); e.dataTransfer.effectAllowed = 'move'; }}
+                          onDragStart={(e) => { e.stopPropagation(); setDragCard(c); e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', c.id); }}
+                          onPointerDown={(e) => {
+                            if (!canEdit || e.pointerType === 'mouse') return;
+                            const startX = e.clientX; const startY = e.clientY; let moved = false;
+                            const move = (ev: PointerEvent) => {
+                              if (Math.abs(ev.clientX - startX) + Math.abs(ev.clientY - startY) > 12) moved = true;
+                              if (!moved) return;
+                              const el = document.elementFromPoint(ev.clientX, ev.clientY)?.closest('[data-cal-date]');
+                              setDragOverDate(el?.getAttribute('data-cal-date') ?? null);
+                            };
+                            const up = (ev: PointerEvent) => {
+                              window.removeEventListener('pointermove', move);
+                              window.removeEventListener('pointerup', up);
+                              setDragOverDate(null);
+                              if (!moved) return;
+                              const el = document.elementFromPoint(ev.clientX, ev.clientY)?.closest('[data-cal-date]');
+                              const target = el?.getAttribute('data-cal-date');
+                              if (target && target !== key) { void patchCard(c, { date: target }); onToast(`'${c.title}' 날짜를 ${target}로 옮겼습니다.`); }
+                            };
+                            window.addEventListener('pointermove', move);
+                            window.addEventListener('pointerup', up);
+                          }}
                           onDragEnd={() => { setDragCard(null); setDragOverDate(null); }}
                           onClick={(e) => { e.stopPropagation(); setSelected(key); setModalCard(c); }}
-                          className={`block w-full text-left text-[13px] leading-snug rounded px-1.5 py-0.5 mt-0.5 truncate ${
+                          className={`block w-full text-left text-[13px] leading-snug rounded px-1.5 py-0.5 mt-0.5 truncate touch-none cursor-grab ${
                             c.kind === '일일' ? 'bg-red-50 text-slate-800 font-bold border border-red-400'
                             : 'bg-blue-100 text-blue-800'}`}>
                           {c.done && <Check className="inline w-3.5 h-3.5 mr-0.5 text-blue-600" aria-label="완료" />}
@@ -1262,9 +1297,10 @@ export function FacilityView({
                   </button>
                 )}
                 {sortCards(monthCards.filter((c) => c.date === dayListDate)).map((c) => (
-                  <button key={c.id} type="button"
+                  <div key={c.id} className="flex gap-2">
+                  <button type="button"
                     onClick={() => { setSelected(dayListDate); setModalCard(c); setDayListDate(null); }}
-                    className={`w-full text-left border-2 rounded-2xl px-4 py-3 ${
+                    className={`flex-1 min-w-0 text-left border-2 rounded-2xl px-4 py-3 ${
                       c.kind === '일일' ? 'border-red-500 bg-red-50'
                       : 'border-slate-200'}`}>
                     <span className="text-lg sm:text-xl font-bold text-slate-900">
@@ -1275,6 +1311,14 @@ export function FacilityView({
                       {c.category ?? '기타'} · {c.kind ?? '기타'}
                     </span>
                   </button>
+                  {canEdit && (
+                    <button type="button" aria-label="날짜 옮기기"
+                      onClick={() => { setMoveModeCard(c); setDayListDate(null); setTab('calendar'); }}
+                      className="shrink-0 px-3 rounded-2xl bg-amber-100 text-amber-800 text-sm font-bold">
+                      날짜<br />옮기기
+                    </button>
+                  )}
+                  </div>
                 ))}
                 {monthCards.filter((c) => c.date === dayListDate).length === 0 && !isMondayKey(dayListDate) && (
                   <p className="text-sm text-slate-500">이 날짜 카드가 없습니다.</p>
