@@ -127,7 +127,7 @@ interface FacilityViewProps {
 
 const MAX_TEXT_LENGTH = 20000;
 
-function parseCard(id: string, data: Record<string, unknown>): FacilityCard | null {
+function parseCard(id: string, data: Record<string, unknown>, isPrivate = false): FacilityCard | null {
   if (typeof data.date !== 'string' || typeof data.title !== 'string') return null;
   return {
     id,
@@ -147,6 +147,8 @@ function parseCard(id: string, data: Record<string, unknown>): FacilityCard | nu
     materialDone: data.materialDone === true,
     paymentDone: data.paymentDone === true,
     companyUploadedDate: typeof data.companyUploadedDate === 'string' ? data.companyUploadedDate : '',
+    isPrivate,
+    ownerUid: typeof data.ownerUid === 'string' ? data.ownerUid : '',
   };
 }
 
@@ -161,11 +163,28 @@ const KIND_STYLES: Record<FacilityKind, string> = {
   기타: 'bg-slate-100 text-slate-600',
 };
 
-// 달력 카드: 연한 파스텔 배경으로만 구분 (일일은 연한 노랑, 테두리 없음)
+// 달력 카드 (v80 시안 3번): 흰 배경 + 왼쪽 색 띠로만 구분.
+// 당직·연차·일일만 아주 연한 배경을 함께 쓰고 나머지는 흰 배경, 추가·기타는 회색 띠.
 const CALENDAR_STYLE: Record<FacilityKind, string> = {
-  일일: 'bg-yellow-100 text-yellow-900', 클린데이: 'bg-teal-50 text-teal-800', 민원: 'bg-rose-50 text-rose-800',
-  추가: 'bg-slate-50 text-slate-600', 공사: 'bg-orange-50 text-orange-800', 정기: 'bg-blue-50 text-blue-800', 기타: 'bg-slate-50 text-slate-600',
+  일일: 'bg-amber-50 border-l-4 border-amber-500 text-slate-800',
+  클린데이: 'bg-white border-l-4 border-teal-500 text-slate-800',
+  민원: 'bg-white border-l-4 border-rose-500 text-slate-800',
+  추가: 'bg-white border-l-4 border-slate-300 text-slate-500',
+  공사: 'bg-white border-l-4 border-orange-500 text-slate-800',
+  정기: 'bg-white border-l-4 border-indigo-500 text-slate-800',
+  기타: 'bg-white border-l-4 border-slate-300 text-slate-500',
 };
+
+// 달력 당직: 사람별 왼쪽 색 띠 + 아주 연한 배경 (시안 3번)
+const DUTY_CALENDAR_STYLE: Record<string, string> = {
+  '차주임': 'bg-blue-50 border-l-4 border-blue-500 text-slate-800',
+  '진과장': 'bg-emerald-50 border-l-4 border-emerald-500 text-slate-800',
+  '장과장': 'bg-violet-50 border-l-4 border-violet-500 text-slate-800',
+  '장주임': 'bg-orange-50 border-l-4 border-orange-500 text-slate-800',
+};
+function dutyCalendarClass(name: string): string {
+  return DUTY_CALENDAR_STYLE[name] ?? 'bg-white border-l-4 border-slate-300 text-slate-700';
+}
 
 const CYCLE_LABELS: Record<FacilityCycle, string> = {
   none: '자동화 없음', daily: '매일', weekly: '매주', biweekly: '격주', every4days: '4일마다',
@@ -208,6 +227,9 @@ export function FacilityView({
   const [newText, setNewText] = useState('');
   const [newAsTemplate, setNewAsTemplate] = useState(false);
   const [newCompanyWaiting, setNewCompanyWaiting] = useState(false);
+  const [newPrivate, setNewPrivate] = useState(false);
+  const [calAddPrivate, setCalAddPrivate] = useState(false);
+  const [privateCards, setPrivateCards] = useState<FacilityCard[]>([]);
   const [waitingCards, setWaitingCards] = useState<FacilityCard[]>([]);
   const [showUnregistered, setShowUnregistered] = useState(false);
   const suppressChipClickRef = useRef(0);
@@ -330,6 +352,16 @@ export function FacilityView({
       snap.forEach((d) => { const c = parseCard(d.id, d.data()); if (c) next.push(c); });
       setWaitingCards(next.sort((a, b) => a.date.localeCompare(b.date)));
     }, () => undefined), [workspaceId]);
+
+  // 개인 카드: 본인 것만 구독 (규칙에서도 본인만 읽기 가능)
+  useEffect(() => onSnapshot(
+    query(collection(db, 'workspaces', workspaceId, 'facilityPrivateCards'),
+      where('ownerUid', '==', user.uid), limit(1000)),
+    (snap) => {
+      const next: FacilityCard[] = [];
+      snap.forEach((d) => { const c = parseCard(d.id, d.data(), true); if (c) next.push(c); });
+      setPrivateCards(next);
+    }, () => undefined), [workspaceId, user.uid]);
 
   // 노션 템플릿 주기 반영: 아직 주기 없음+꺼짐인 노션 템플릿만 추정 주기로 켠다 (한 번만)
   const cycleMigratedRef = useRef(false);
@@ -658,7 +690,7 @@ export function FacilityView({
     const daily = findDailyWorkFolder(nodes);
     const month = daily ? findMonthFolder(nodes, daily.id, dateObj) : null;
     const auto: FacilityCard[] = [];
-    const mergedStored = [...stored];
+    const mergedStored = [...stored, ...privateCards.filter((c) => c.date === selected)];
     if (month) {
       for (const n of nodes) {
         if (n.type !== 'folder' || n.isTrashed || n.parentId !== month.id) continue;
@@ -689,8 +721,10 @@ export function FacilityView({
     }
     return sortCards([...mergedStored, ...auto]);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [stored, nodes, selected]);
+  }, [stored, privateCards, nodes, selected]);
 
+  const allWaitingCards = [...waitingCards, ...privateCards.filter((c) => isCompanyWaiting(c))]
+    .sort((a, b) => a.date.localeCompare(b.date));
   const childrenOf = (folderId: string) =>
     nodes.filter((n) => n.parentId === folderId && !n.isTrashed)
       .sort((a, b) => a.name.localeCompare(b.name, 'ko'));
@@ -716,7 +750,7 @@ export function FacilityView({
     try {
       const real = await materialize({ ...card, ...patch });
       if (!card.auto) {
-        await updateDoc(doc(db, 'workspaces', workspaceId, 'facilityCards', real.id), {
+        await updateDoc(doc(db, 'workspaces', workspaceId, real.isPrivate ? 'facilityPrivateCards' : 'facilityCards', real.id), {
           ...patch, updatedBy: nickname || '팀원', updatedAt: serverTimestamp(),
         });
       }
@@ -734,7 +768,7 @@ export function FacilityView({
     }
     if (!window.confirm(`'${card.title}' 카드를 삭제할까요? 연결된 폴더와 파일은 그대로 남습니다.`)) return;
     try {
-      await deleteDoc(doc(db, 'workspaces', workspaceId, 'facilityCards', card.id));
+      await deleteDoc(doc(db, 'workspaces', workspaceId, card.isPrivate ? 'facilityPrivateCards' : 'facilityCards', card.id));
       if (openId === card.id) setOpenId(null);
       if (modalCard?.id === card.id) setModalCard(null);
       setSearchResults((prev) => prev?.filter((c) => c.id !== card.id) ?? prev);
@@ -744,7 +778,7 @@ export function FacilityView({
     }
   };
 
-  const addCard = async (date: string, titleRaw: string, category: FacilityCategory, kind: FacilityKind, text = '', asTemplateCycle: FacilityCycle | null = null, companyWaiting = false): Promise<boolean> => {
+  const addCard = async (date: string, titleRaw: string, category: FacilityCategory, kind: FacilityKind, text = '', asTemplateCycle: FacilityCycle | null = null, companyWaiting = false, isPrivate = false): Promise<boolean> => {
     const title = titleRaw.trim();
     if (!title || busy) return false;
     setBusy(true);
@@ -753,16 +787,17 @@ export function FacilityView({
         ? cards.filter((c) => !c.done).length
         : monthCards.filter((c) => c.date === date && !c.done).length;
       const inferred = inferFacilityClassification(title, category, kind);
-      await addDoc(collection(db, 'workspaces', workspaceId, 'facilityCards'), {
+      await addDoc(collection(db, 'workspaces', workspaceId, isPrivate ? 'facilityPrivateCards' : 'facilityCards'), {
         date, title, folderId: '',
         text: text.slice(0, MAX_TEXT_LENGTH), done: false, order, source: 'manual',
         category: inferred.category, kind: inferred.kind, notionId: '', templateId: '',
         companyStatus: companyWaiting ? 'waiting' : '', materialDone: false,
         paymentDone: false, companyUploadedDate: '',
+        ...(isPrivate ? { ownerUid: user.uid } : {}),
         createdBy: nickname || '팀원', updatedBy: nickname || '팀원',
         createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
       });
-      if (asTemplateCycle) {
+      if (asTemplateCycle && !isPrivate) {
         const d = parseDateKey(date) ?? new Date();
         await addDoc(collection(db, 'workspaces', workspaceId, 'facilityTemplates'), {
           title, text: text.slice(0, MAX_TEXT_LENGTH), category: inferred.category, kind: inferred.kind,
@@ -782,14 +817,14 @@ export function FacilityView({
     } finally { setBusy(false); }
   };
   const handleAddCard = async () => {
-    if (await addCard(selected, newTitle, newCategory, newKind, newText, newAsTemplate ? newCycle : null, newCompanyWaiting)) {
-      setNewTitle(''); setNewText(''); setNewAsTemplate(false); setNewCompanyWaiting(false);
+    if (await addCard(selected, newTitle, newCategory, newKind, newText, newAsTemplate ? newCycle : null, newCompanyWaiting, newPrivate)) {
+      setNewTitle(''); setNewText(''); setNewAsTemplate(false); setNewCompanyWaiting(false); setNewPrivate(false);
     }
   };
   const handleCalAddCard = async () => {
     if (!calAddDate) return;
-    if (await addCard(calAddDate, calAddTitle, calAddCategory, calAddKind, calAddText)) {
-      setCalAddTitle(''); setCalAddText(''); setCalAddDate(null);
+    if (await addCard(calAddDate, calAddTitle, calAddCategory, calAddKind, calAddText, null, false, calAddPrivate)) {
+      setCalAddTitle(''); setCalAddText(''); setCalAddDate(null); setCalAddPrivate(false);
     }
   };
 
@@ -816,6 +851,11 @@ export function FacilityView({
         const c = parseCard(d.id, d.data());
         if (c && (!q || c.title.includes(q) || c.text.includes(q))) hits.push(c);
       });
+      for (const c of privateCards) {
+        if (from && c.date < from) continue;
+        if (to && c.date > to) continue;
+        if (!q || c.title.includes(q) || c.text.includes(q)) hits.push(c);
+      }
       setSearchResults(hits.sort((a, b) => b.date.localeCompare(a.date)));
     } catch { onToast('검색에 실패했습니다.', 'error'); }
   };
@@ -911,17 +951,17 @@ export function FacilityView({
               <WaterCard workspaceId={workspaceId} nickname={nickname} canEdit={canEdit}
                 selected={selected} onToast={onToast} />
             )}
-            {waitingCards.length > 0 && (
+            {allWaitingCards.length > 0 && (
               <section className="bg-amber-50 rounded-2xl overflow-hidden">
                 <button type="button" onClick={() => setShowUnregistered((v) => !v)} aria-expanded={showUnregistered}
                   className="w-full flex items-center gap-2 px-4 h-14 text-left">
                   <span className="text-base sm:text-lg font-bold text-slate-900">미등록 작업</span>
-                  <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-sm font-bold">{waitingCards.length}건</span>
+                  <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-sm font-bold">{allWaitingCards.length}건</span>
                   <span className="ml-auto text-slate-400">{showUnregistered ? <ChevronUp className="w-5 h-5" /> : <ChevronDown className="w-5 h-5" />}</span>
                 </button>
                 {showUnregistered && (
                   <div className="border-t border-slate-100 divide-y divide-slate-100">
-                    {waitingCards.map((c) => (
+                    {allWaitingCards.map((c) => (
                       <div key={c.id} className="flex items-center gap-2 px-4 py-3">
                         <button type="button" className="flex-1 min-w-0 text-left"
                           onClick={() => { setSelected(c.date); setModalCard(c); }}>
@@ -1030,6 +1070,7 @@ export function FacilityView({
                             {searchResults && <span>{card.date}</span>}
                             {card.source === 'plan' && <span>주간 계획서</span>}
                             {isCompanyWaiting(card) && <span className="px-1.5 py-0.5 rounded font-bold bg-amber-100 text-amber-800">미등록</span>}
+                            {card.isPrivate && <span className="px-1.5 py-0.5 rounded font-bold bg-slate-200 text-slate-700">🔒 개인</span>}
                             <span>사진 {photos.length}장 · 파일 {kids.length}개</span>
                           </p>
                         </button>
@@ -1083,6 +1124,12 @@ export function FacilityView({
                       onChange={(e) => setNewCompanyWaiting(e.target.checked)}
                       className="w-5 h-5 accent-amber-600" />
                     미등록
+                  </label>
+                  <label className="flex items-center gap-2 text-sm font-bold text-slate-700">
+                    <input type="checkbox" checked={newPrivate}
+                      onChange={(e) => setNewPrivate(e.target.checked)}
+                      className="w-5 h-5 accent-slate-700" />
+                    🔒 개인 카드 (나만 보기)
                   </label>
                   {newAsTemplate && (
                     <select value={newCycle} onChange={(e) => setNewCycle(e.target.value as FacilityCycle)}
@@ -1165,7 +1212,7 @@ export function FacilityView({
             )}
             <div className="flex flex-wrap gap-1.5">
               {['차주임','진과장','장과장','장주임'].map((n) => (
-                <span key={n} className={`px-2.5 py-0.5 rounded-full text-xs sm:text-sm font-bold ${dutyColorClass(n)}`}>{n}</span>
+                <span key={n} className={`px-2.5 py-0.5 rounded text-xs sm:text-sm font-bold ${dutyCalendarClass(n)}`}>{n}</span>
               ))}
             </div>
             <div className={`grid ${showWeekend ? 'grid-cols-7' : 'grid-cols-5'} gap-1 text-center text-sm font-bold text-slate-400`}>
@@ -1184,11 +1231,10 @@ export function FacilityView({
               }}>
               {visibleCalendarCells(calendarCells(calCursor.year, calCursor.month), showWeekend).map((key, i) => {
                 if (key === null) return <div key={`empty-${i}`} />;
-                const dayCards = sortCards(monthCards.filter((c) => c.date === key));
+                const dayCards = sortCards([...monthCards, ...privateCards].filter((c) => c.date === key));
                 const hol = holidayFor(key);
                 const dow = (parseDateKey(key) ?? new Date()).getDay();
                 const monday = dow === 1;
-                const totalCount = dayCards.length + (monday ? 1 : 0);
                 return (
                   <div key={key} data-cal-date={key}
                     onClick={() => {
@@ -1207,7 +1253,7 @@ export function FacilityView({
                         {Number(key.slice(8))}
                       </span>
                     </span>
-                    <span className={`block w-full text-left text-xs sm:text-sm font-bold px-1 py-0.5 truncate rounded ${dutyColorClass(gunchimDutyFor(key))}`}>
+                    <span className={`block w-full text-left text-xs sm:text-sm font-bold px-1.5 py-0.5 truncate rounded ${dutyCalendarClass(gunchimDutyFor(key))}`}>
                       {gunchimDutyFor(key)}
                     </span>
                     {canEdit && (
@@ -1220,32 +1266,24 @@ export function FacilityView({
                     {hol && <span className="block text-[11px] sm:text-xs font-bold text-slate-500 truncate mt-0.5">{hol}</span>}
                     {(leaves[key] ?? []).map((l) => (
                       <span key={`${l.who}-${l.note}`}
-                        className="block text-[11px] sm:text-xs font-bold text-rose-800 bg-rose-100 rounded px-0.5 truncate mt-0.5">
+                        className="block text-[11px] sm:text-xs font-bold text-slate-800 bg-pink-50 border-l-4 border-pink-500 rounded px-1.5 py-0.5 truncate mt-1">
                         {l.who} {l.note || '휴가'}
                       </span>
                     ))}
-                    {/* 모바일: 카드 제목 대신 개수만 */}
-                    {totalCount > 0 && (
-                      <button type="button"
-                        onClick={(e) => { e.stopPropagation(); setDayListDate(key); }}
-                        className="sm:hidden block w-full text-left text-xs font-bold text-slate-600 bg-slate-100 rounded px-1.5 py-1 mt-1">
-                        카드 {totalCount}개
-                      </button>
-                    )}
-                    {/* 큰 화면: 카드 제목 표시 */}
-                    <span className="hidden sm:block">
+                    {/* 모든 카드 제목 표시 (모바일·큰 화면, 숨김/개수 없음) */}
+                    <span className="block">
                       {monday && (
                         <button type="button"
                           onClick={(e) => { e.stopPropagation(); setModalWaterDate(key); }}
-                          className="block w-full text-left text-[13px] leading-snug rounded px-1.5 py-0.5 mt-0.5 truncate bg-sky-50 text-sky-800 font-bold">
+                          className="block w-full text-left text-[11px] sm:text-[13px] leading-snug rounded px-1.5 py-0.5 mt-1 break-words bg-white border-l-4 border-sky-500 text-slate-800 font-bold">
                           💧 물 입고
                         </button>
                       )}
-                      {dayCards.slice(0, 5).map((c) => (
+                      {dayCards.map((c) => (
                         <button key={c.id} type="button"
                           title="끌어서 다른 날짜로 옮길 수 있습니다"
                           onPointerDown={(e) => {
-                            if (!canEdit) return;
+                            if (!canEdit || e.pointerType === 'touch') return;
                             const startX = e.clientX; const startY = e.clientY; let moved = false;
                             const move = (ev: PointerEvent) => {
                               if (Math.abs(ev.clientX - startX) + Math.abs(ev.clientY - startY) > 12) moved = true;
@@ -1267,16 +1305,12 @@ export function FacilityView({
                             window.addEventListener('pointerup', up);
                           }}
                           onClick={(e) => { e.stopPropagation(); if (Date.now() - suppressChipClickRef.current < 400) return; setSelected(key); setModalCard(c); }}
-                          className={`block w-full text-left text-[13px] leading-snug rounded px-1.5 py-0.5 mt-0.5 truncate touch-none select-none cursor-grab active:cursor-grabbing ${CALENDAR_STYLE[c.kind ?? '기타']} ${c.kind === '일일' ? 'font-bold' : ''}`}>
+                          className={`block w-full text-left text-[11px] sm:text-[13px] leading-snug rounded px-1.5 py-0.5 mt-1 break-words select-none cursor-grab active:cursor-grabbing ${CALENDAR_STYLE[c.kind ?? '기타']} ${c.kind === '일일' ? 'font-bold' : ''}`}>
                           {isCompanyWaiting(c) && <span className="px-1 rounded bg-slate-200 text-slate-700 font-bold" aria-label="미등록">미등록</span> }
+                          {c.isPrivate && <span aria-label="개인 카드">🔒 </span>}
                           {c.title}
                         </button>
                       ))}
-                      {dayCards.length > 5 && (
-                        <button type="button"
-                          onClick={(e) => { e.stopPropagation(); setDayListDate(key); }}
-                          className="block text-xs font-bold text-slate-500">+{dayCards.length - 5}개 더보기</button>
-                      )}
                     </span>
                   </div>
                 );
@@ -1354,19 +1388,19 @@ export function FacilityView({
             )}
 
             {dayListDate && !modalCard && !modalWaterDate && (
-              <div className="p-4 space-y-2">
+              <div className="p-4 space-y-3">
                 {isMondayKey(dayListDate) && (
                   <button type="button" onClick={() => { setModalWaterDate(dayListDate); setDayListDate(null); }}
-                    className="w-full text-left bg-sky-50 rounded-2xl px-4 py-3">
+                    className="w-full text-left bg-white border-l-4 border-sky-500 rounded px-4 py-3">
                     <span className="text-base sm:text-lg font-bold text-slate-900">💧 물 입고</span>
                     <span className="block text-xs sm:text-sm text-slate-500 mt-0.5">매주 월요일 · 수량 체크</span>
                   </button>
                 )}
-                {sortCards(monthCards.filter((c) => c.date === dayListDate)).map((c) => (
+                {sortCards([...monthCards, ...privateCards].filter((c) => c.date === dayListDate)).map((c) => (
                   <div key={c.id} className="flex gap-2">
                   <button type="button"
                     onClick={() => { setSelected(dayListDate); setModalCard(c); setDayListDate(null); }}
-                    className={`flex-1 min-w-0 text-left rounded-2xl px-4 py-3 ${CALENDAR_STYLE[c.kind ?? '기타']}`}>
+                    className={`flex-1 min-w-0 text-left rounded px-4 py-3 ${CALENDAR_STYLE[c.kind ?? '기타']}`}>
                     <span className="text-lg sm:text-xl font-bold text-slate-900">
                       {CATEGORY_ICONS[c.category ?? '기타']} {c.title}
                     </span>
@@ -1438,6 +1472,12 @@ export function FacilityView({
                   maxLength={MAX_TEXT_LENGTH} rows={4} placeholder="내용 (선택)"
                   aria-label="새 카드 내용"
                   className="block w-full resize-y rounded-2xl border border-slate-200 px-4 py-3 text-base leading-relaxed text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/40" />
+                <label className="flex items-center gap-2 text-sm font-bold text-slate-700">
+                  <input type="checkbox" checked={calAddPrivate}
+                    onChange={(e) => setCalAddPrivate(e.target.checked)}
+                    className="w-5 h-5 accent-slate-700" />
+                  🔒 개인 카드 (나만 보기)
+                </label>
                 <div className="flex gap-2">
                   <select value={calAddCategory} onChange={(e) => setCalAddCategory(e.target.value as FacilityCategory)}
                     aria-label="1차 분류" className="flex-1 min-w-0 h-12 px-2 rounded-xl border border-slate-200 bg-white text-base font-bold">

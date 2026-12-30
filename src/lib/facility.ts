@@ -251,6 +251,9 @@ export interface FacilityCard {
   companyUploadedDate?: string;
   /** 폴더에서 자동 표시된 카드(아직 문서 없음) */
   auto?: boolean;
+  /** 개인 카드: 만든 사람 본인만 볼 수 있다 (facilityPrivateCards에 따로 저장) */
+  isPrivate?: boolean;
+  ownerUid?: string;
 }
 
 export function sortCards<T extends Pick<FacilityCard, 'done' | 'order' | 'title' | 'kind'>>(cards: T[]): T[] {
