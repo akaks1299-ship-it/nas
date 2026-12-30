@@ -29,7 +29,6 @@ import {
   LayoutTemplate,
   Loader2,
   Pencil,
-  Building2,
   Plus,
   Search,
   Wallet,
@@ -37,7 +36,7 @@ import {
 } from 'lucide-react';
 import type { GitHubStorageConfig, NasNode } from '../types/nas';
 import { db } from '../lib/firebase';
-import { uploadNasFile } from '../lib/nasService';
+import { trashOrRestoreNode, uploadNasFile } from '../lib/nasService';
 import { compressImageForUpload, isCompressibleImage } from '../lib/imageCompression';
 import { findDailyWorkFolder, findMonthFolder } from '../lib/workPhotoPath';
 import { FACILITY_SEED } from '../lib/facilitySeed';
@@ -72,8 +71,6 @@ import {
   normalizeCardTitleKey,
   planDuplicateCardCleanup,
   isCompanyWaiting,
-  companyWaitingDays,
-  companyReady,
   weeklyReportNextDate,
   sortCards,
   templateDueOn,
@@ -203,6 +200,7 @@ export function FacilityView({
   const [newAsTemplate, setNewAsTemplate] = useState(false);
   const [newCompanyWaiting, setNewCompanyWaiting] = useState(false);
   const [waitingCards, setWaitingCards] = useState<FacilityCard[]>([]);
+  const [showUnregistered, setShowUnregistered] = useState(false);
   const [dragCard, setDragCard] = useState<FacilityCard | null>(null);
   const [dragOverDate, setDragOverDate] = useState<string | null>(null);
   const [newCycle, setNewCycle] = useState<FacilityCycle>('weekly');
@@ -594,6 +592,8 @@ export function FacilityView({
       for (const n of nodes) {
         if (n.type !== 'folder' || n.isTrashed || n.parentId !== month.id) continue;
         if (!isWorkFolderForDate(n.name, selected) || linked.has(n.id)) continue;
+        // 빈 폴더는 카드로 만들지 않는다 (작업 등록이 폴더를 만드는 게 아님)
+        if (!nodes.some((x) => x.parentId === n.id && !x.isTrashed)) continue;
         const title = cardTitleFromFolder(n.name, selected);
         const sameIndex = mergedStored.findIndex((c) => normalizeCardTitleKey(c.title) === normalizeCardTitleKey(title));
         if (sameIndex >= 0) {
@@ -754,6 +754,20 @@ export function FacilityView({
     setSearchFrom(range.from); setSearchTo(range.to);
     void runSearch(range.from, range.to);
   };
+  const emptyWorkFolders = useMemo(() => {
+    const daily = findDailyWorkFolder(nodes);
+    if (!daily) return [] as NasNode[];
+    const monthIds = new Set(nodes.filter((n) => n.type === 'folder' && !n.isTrashed && n.parentId === daily.id).map((n) => n.id));
+    return nodes.filter((n) => n.type === 'folder' && !n.isTrashed && monthIds.has(n.parentId)
+      && !nodes.some((x) => x.parentId === n.id && !x.isTrashed));
+  }, [nodes]);
+  const cleanupEmptyFolders = async () => {
+    if (!window.confirm(`빈 작업 폴더 ${emptyWorkFolders.length}개를 휴지통으로 보낼까요? 파일이 있는 폴더는 건드리지 않습니다.`)) return;
+    try {
+      for (const f of emptyWorkFolders) await trashOrRestoreNode(workspaceId, f, true, user);
+      onToast(`빈 작업 폴더 ${emptyWorkFolders.length}개를 휴지통으로 보냈습니다.`);
+    } catch { onToast('빈 폴더 정리에 실패했습니다.', 'error'); }
+  };
   const displayCards = searchResults ?? cards;
   const tabButton = (id: typeof tab, label: string, Icon: typeof ClipboardList) => (
     <button type="button" onClick={() => setTab(id)}
@@ -828,55 +842,39 @@ export function FacilityView({
                 selected={selected} onToast={onToast} />
             )}
             {waitingCards.length > 0 && (
-              <section className="bg-amber-50 border-2 border-amber-400 rounded-2xl p-3 space-y-2">
-                <p className="flex items-center gap-2 text-base sm:text-lg font-bold text-amber-900">
-                  <Building2 className="w-5 h-5" /> 회사 올리기 대기 {waitingCards.length}건
-                  <span className="text-xs sm:text-sm font-bold text-amber-700">자재·결제 끝나면 회사에 올리고 체크하세요</span>
-                </p>
-                {waitingCards.map((c) => {
-                  const kids = c.folderId ? childrenOf(c.folderId) : [];
-                  const photos = kids.filter((n) => n.type === 'file' && (n.mimeType ?? '').startsWith('image/'));
-                  const days = companyWaitingDays(c);
-                  return (
-                    <div key={c.id} className="bg-white border border-amber-200 rounded-xl px-3 py-2.5 space-y-1.5">
-                      <button type="button" className="w-full text-left"
-                        onClick={() => { setSelected(c.date); setModalCard(c); }}>
-                        <span className="text-base font-bold text-slate-900 break-words">
-                          {CATEGORY_ICONS[c.category ?? '기타']} {c.title}
-                        </span>
-                        <span className="block text-xs sm:text-sm text-slate-500 mt-0.5">
-                          {c.date} · {days === 0 ? '오늘' : `${days}일 지남`} · 사진 {photos.length}장
-                          {c.folderId ? ` · 폴더 ${nodeById.get(c.folderId)?.name ?? ''}` : ' · ⚠️ 사진 폴더 연결 안 됨'}
-                        </span>
-                      </button>
-                      <div className="flex gap-2 flex-wrap items-center text-sm font-bold">
-                        <label className="flex items-center gap-1.5 text-slate-700">
-                          <input type="checkbox" disabled={!canEdit} checked={c.materialDone === true}
-                            onChange={(e) => void patchCard(c, { materialDone: e.target.checked })}
-                            className="w-5 h-5 accent-amber-600" /> 자재 등록
+              <section className="bg-white border-2 border-amber-400 rounded-2xl overflow-hidden">
+                <button type="button" onClick={() => setShowUnregistered((v) => !v)} aria-expanded={showUnregistered}
+                  className="w-full flex items-center gap-2 px-4 h-14 text-left">
+                  <span className="text-base sm:text-lg font-bold text-slate-900">미등록 작업</span>
+                  <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-sm font-bold">{waitingCards.length}건</span>
+                  <span className="ml-auto text-slate-400">{showUnregistered ? <ChevronUp className="w-5 h-5" /> : <ChevronDown className="w-5 h-5" />}</span>
+                </button>
+                {showUnregistered && (
+                  <div className="border-t border-slate-100 divide-y divide-slate-100">
+                    {waitingCards.map((c) => (
+                      <div key={c.id} className="flex items-center gap-2 px-4 py-3">
+                        <button type="button" className="flex-1 min-w-0 text-left"
+                          onClick={() => { setSelected(c.date); setModalCard(c); }}>
+                          <span className="block text-base font-bold text-slate-900 break-words">{CATEGORY_ICONS[c.category ?? '기타']} {c.title}</span>
+                          <span className="block text-xs sm:text-sm text-slate-500 mt-0.5">{c.date}</span>
+                        </button>
+                        <label className="flex items-center gap-1.5 text-sm font-bold text-amber-800 shrink-0">
+                          <input type="checkbox" disabled={!canEdit} checked
+                            onChange={() => void patchCard(c, { companyStatus: '' })}
+                            className="w-5 h-5 accent-amber-600" /> 미등록
                         </label>
-                        <label className="flex items-center gap-1.5 text-slate-700">
-                          <input type="checkbox" disabled={!canEdit} checked={c.paymentDone === true}
-                            onChange={(e) => void patchCard(c, { paymentDone: e.target.checked })}
-                            className="w-5 h-5 accent-amber-600" /> 대금 결제
-                        </label>
-                        {canEdit && (
-                          <button type="button"
-                            onClick={() => {
-                              if (!companyReady(c) && !window.confirm('자재 등록·대금 결제가 아직 체크 안 됐습니다. 그래도 회사에 올린 것으로 할까요?')) return;
-                              void patchCard(c, { companyStatus: 'uploaded', companyUploadedDate: todayKey() });
-                              onToast('회사에 올린 것으로 표시했습니다.');
-                            }}
-                            className={`ml-auto h-9 px-3.5 rounded-lg text-sm font-bold ${
-                              companyReady(c) ? 'bg-amber-500 text-white hover:bg-amber-600' : 'bg-slate-100 text-slate-600'}`}>
-                            회사에 올렸음
-                          </button>
-                        )}
                       </div>
-                    </div>
-                  );
-                })}
+                    ))}
+                  </div>
+                )}
               </section>
+            )}
+
+            {canEdit && emptyWorkFolders.length > 0 && (
+              <button type="button" onClick={() => void cleanupEmptyFolders()}
+                className="w-full h-11 rounded-2xl bg-white border border-slate-200 text-sm font-bold text-slate-600 hover:bg-slate-50">
+                빈 작업 폴더 {emptyWorkFolders.length}개 휴지통으로 정리
+              </button>
             )}
 
             <section className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
@@ -958,7 +956,7 @@ export function FacilityView({
                             <span>{card.category ?? '기타'}</span>
                             {searchResults && <span>{card.date}</span>}
                             {card.source === 'plan' && <span>주간 계획서</span>}
-                            {isCompanyWaiting(card) && <span className="px-1.5 py-0.5 rounded font-bold bg-amber-100 text-amber-800">회사 대기</span>}
+                            {isCompanyWaiting(card) && <span className="px-1.5 py-0.5 rounded font-bold bg-amber-100 text-amber-800">미등록</span>}
                             <span>사진 {photos.length}장 · 파일 {kids.length}개</span>
                           </p>
                         </button>
@@ -1011,7 +1009,7 @@ export function FacilityView({
                     <input type="checkbox" checked={newCompanyWaiting}
                       onChange={(e) => setNewCompanyWaiting(e.target.checked)}
                       className="w-5 h-5 accent-amber-600" />
-                    회사 올리기 대기 (자재·결제 후 올림)
+                    미등록
                   </label>
                   {newAsTemplate && (
                     <select value={newCycle} onChange={(e) => setNewCycle(e.target.value as FacilityCycle)}
@@ -1169,7 +1167,7 @@ export function FacilityView({
                             c.kind === '일일' ? 'bg-red-50 text-slate-800 font-bold border border-red-400'
                             : 'bg-blue-100 text-blue-800'}`}>
                           {c.done && <Check className="inline w-3.5 h-3.5 mr-0.5 text-blue-600" aria-label="완료" />}
-                          {isCompanyWaiting(c) && <span aria-label="회사 올리기 대기">⏳</span>}
+                          {isCompanyWaiting(c) && <span className="px-1 rounded bg-amber-100 text-amber-800 font-bold" aria-label="미등록">미등록</span> }
                           {c.title}
                         </button>
                       ))}
@@ -1444,72 +1442,12 @@ function CardDetail({
         </p>
       )}
 
-      <div className={`rounded-xl border px-3 py-2.5 space-y-2 ${
-        isCompanyWaiting(card) ? 'bg-amber-50 border-amber-300' : 'bg-slate-50 border-slate-200'}`}>
-        <p className="flex items-center gap-2 text-sm sm:text-base font-bold text-slate-800">
-          <Building2 className="w-4 h-4" /> 회사 올리기
-          {card.companyStatus === 'uploaded' && (
-            <span className="text-xs font-bold text-emerald-700">
-              올림 완료{card.companyUploadedDate ? ` (${card.companyUploadedDate})` : ''}
-            </span>
-          )}
-          {isCompanyWaiting(card) && (
-            <span className="text-xs font-bold text-amber-800">
-              대기 중 · {companyWaitingDays(card) === 0 ? '오늘 작업' : `${companyWaitingDays(card)}일 지남`}
-            </span>
-          )}
-        </p>
-        {isCompanyWaiting(card) ? (
-          <>
-            <div className="flex gap-3 flex-wrap text-sm font-bold text-slate-700">
-              <label className="flex items-center gap-1.5">
-                <input type="checkbox" disabled={!canEdit} checked={card.materialDone === true}
-                  onChange={(e) => onPatch({ materialDone: e.target.checked })}
-                  className="w-5 h-5 accent-amber-600" /> 자재 등록됨
-              </label>
-              <label className="flex items-center gap-1.5">
-                <input type="checkbox" disabled={!canEdit} checked={card.paymentDone === true}
-                  onChange={(e) => onPatch({ paymentDone: e.target.checked })}
-                  className="w-5 h-5 accent-amber-600" /> 대금 결제됨
-              </label>
-            </div>
-            {!card.folderId && (
-              <p className="text-xs sm:text-sm font-bold text-red-600">
-                ⚠️ 사진 폴더가 연결 안 됐습니다. 아래에서 작업사진 폴더를 골라 연결해 두면 나중에 사진 찾기 쉽습니다.
-              </p>
-            )}
-            {canEdit && (
-              <div className="flex gap-2 flex-wrap">
-                <button type="button"
-                  onClick={() => {
-                    if (!companyReady(card) && !window.confirm('자재 등록·대금 결제가 아직 체크 안 됐습니다. 그래도 회사에 올린 것으로 할까요?')) return;
-                    onPatch({ companyStatus: 'uploaded', companyUploadedDate: todayKey() });
-                    onToast('회사에 올린 것으로 표시했습니다.');
-                  }}
-                  className={`h-10 px-4 rounded-lg text-sm font-bold ${
-                    companyReady(card) ? 'bg-amber-500 text-white hover:bg-amber-600' : 'bg-slate-200 text-slate-600'}`}>
-                  회사에 올렸음
-                </button>
-                <button type="button" onClick={() => onPatch({ companyStatus: '' })}
-                  className="h-10 px-3.5 rounded-lg bg-white border border-slate-200 text-slate-600 text-sm font-bold">
-                  대기 해제
-                </button>
-              </div>
-            )}
-          </>
-        ) : canEdit && (
-          <button type="button"
-            onClick={() => onPatch({ companyStatus: 'waiting', materialDone: false, paymentDone: false, companyUploadedDate: '' })}
-            className="h-10 px-4 rounded-lg bg-amber-500 text-white text-sm font-bold hover:bg-amber-600">
-            회사 올리기 대기로 등록
-          </button>
-        )}
-        {!isCompanyWaiting(card) && (
-          <p className="text-xs text-slate-500">
-            자재를 미리 받아 일 먼저 했으면 대기로 등록해 두세요. 오늘 업무 맨 위에 계속 떠서 까먹지 않습니다.
-          </p>
-        )}
-      </div>
+      <label className="flex items-center gap-2 text-base font-bold text-slate-800">
+        <input type="checkbox" disabled={!canEdit} checked={isCompanyWaiting(card)}
+          onChange={(e) => onPatch({ companyStatus: e.target.checked ? 'waiting' : '' })}
+          className="w-5 h-5 accent-amber-600" />
+        미등록
+      </label>
 
       <textarea value={draft} onChange={(e) => handleText(e.target.value)} readOnly={!canEdit}
         maxLength={MAX_TEXT_LENGTH} rows={5}

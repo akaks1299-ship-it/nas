@@ -1798,7 +1798,7 @@ export function FileExplorer({
     try {
       // 1) 필요한 폴더(빈 폴더 포함)를 얕은 쪽부터 모두 만듭니다.
       const dirPaths = Array.from(
-        new Set([...entries.map((entry) => entry.dirPath).filter(Boolean), ...emptyDirs])
+        new Set(entries.map((entry) => entry.dirPath).filter(Boolean)) // 빈 폴더는 만들지 않는다
       ).sort((a, b) => a.split('/').length - b.split('/').length);
       for (const dirPath of dirPaths) {
         await ensureFolderPath(dirPath);
