@@ -422,6 +422,24 @@ export function FacilityView({
     }
   };
 
+  const deleteCard = async (card: FacilityCard) => {
+    if (!canEdit) return;
+    if (card.auto) {
+      onToast('작업사진 폴더에서 자동으로 뜬 카드라 카드만 지울 수 없습니다. 폴더를 지우면 카드도 사라집니다.', 'error');
+      return;
+    }
+    if (!window.confirm(`'${card.title}' 카드를 삭제할까요? 연결된 폴더와 파일은 그대로 남습니다.`)) return;
+    try {
+      await deleteDoc(doc(db, 'workspaces', workspaceId, 'facilityCards', card.id));
+      if (openId === card.id) setOpenId(null);
+      if (modalCard?.id === card.id) setModalCard(null);
+      setSearchResults((prev) => prev?.filter((c) => c.id !== card.id) ?? prev);
+      onToast('카드를 삭제했습니다.');
+    } catch {
+      onToast('카드를 삭제하지 못했습니다.', 'error');
+    }
+  };
+
   const addCard = async (date: string, titleRaw: string, category: FacilityCategory, kind: FacilityKind): Promise<boolean> => {
     const title = titleRaw.trim();
     if (!title || busy) return false;
@@ -616,12 +634,6 @@ export function FacilityView({
                           </p>
                         </button>
                         {canEdit && (
-                          <button type="button" aria-label="카드 수정" onClick={() => openEditCard(card)}
-                            className="shrink-0 w-9 h-9 rounded-lg bg-slate-100 text-slate-600 hover:bg-blue-100 hover:text-blue-700 flex items-center justify-center">
-                            <Pencil className="w-4 h-4" />
-                          </button>
-                        )}
-                        {canEdit && (
                           <div className="flex flex-col shrink-0">
                             <button type="button" aria-label="위로" onClick={() => void moveCard(index, -1)}
                               className="p-0.5 text-slate-400 hover:text-slate-800"><ChevronUp className="w-4 h-4" /></button>
@@ -637,6 +649,8 @@ export function FacilityView({
                           nodeById={nodeById} onToast={onToast}
                           onSaveText={(text) => void patchCard(card, { text })}
                           onPatch={(patch) => void patchCard(card, patch)}
+                          onEdit={() => openEditCard(card)}
+                          onDelete={() => void deleteCard(card)}
                           folders={nodes.filter((n) => n.type === 'folder' && !n.isTrashed)}
                           onOpenFolder={onOpenFolder}
                         />
@@ -648,24 +662,26 @@ export function FacilityView({
             )}
 
             {canEdit && (
-              <section className="flex gap-2 flex-wrap">
-                <select value={newCategory} onChange={(e) => setNewCategory(e.target.value as FacilityCategory)}
-                  aria-label="1차 분류" className="h-11 px-1 rounded-xl border border-slate-200 bg-white text-xs font-bold">
-                  {FACILITY_CATEGORIES.map((c) => <option key={c} value={c}>{CATEGORY_ICONS[c]} {c}</option>)}
-                </select>
-                <select value={newKind} onChange={(e) => setNewKind(e.target.value as FacilityKind)}
-                  aria-label="2차 분류" className="h-11 px-1 rounded-xl border border-slate-200 bg-white text-xs font-bold">
-                  {FACILITY_KINDS.map((k) => <option key={k} value={k}>{k}</option>)}
-                </select>
+              <section className="bg-white border border-slate-200 rounded-2xl p-3 space-y-2.5">
                 <input value={newTitle} onChange={(e) => setNewTitle(e.target.value)}
                   onKeyDown={(e) => { if (e.key === 'Enter') void handleAddCard(); }}
                   placeholder="새 카드 제목"
-                  className="flex-1 min-w-[180px] h-12 px-3 rounded-xl border border-slate-200 bg-white text-lg font-bold text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/40" />
-                <button type="button" disabled={busy || !newTitle.trim()} onClick={() => void handleAddCard()}
-                  className="flex items-center gap-1.5 h-11 px-4 rounded-xl bg-blue-600 text-white text-xs font-bold hover:bg-blue-700 disabled:opacity-50">
-                  {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />}
-                  카드 추가
-                </button>
+                  className="block w-full h-16 sm:h-[72px] px-4 rounded-2xl border-2 border-slate-200 bg-white text-2xl sm:text-3xl font-bold text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/40" />
+                <div className="flex gap-2">
+                  <select value={newCategory} onChange={(e) => setNewCategory(e.target.value as FacilityCategory)}
+                    aria-label="1차 분류" className="flex-1 min-w-0 h-12 px-2 rounded-xl border border-slate-200 bg-white text-base font-bold">
+                    {FACILITY_CATEGORIES.map((c) => <option key={c} value={c}>{CATEGORY_ICONS[c]} {c}</option>)}
+                  </select>
+                  <select value={newKind} onChange={(e) => setNewKind(e.target.value as FacilityKind)}
+                    aria-label="2차 분류" className="flex-1 min-w-0 h-12 px-2 rounded-xl border border-slate-200 bg-white text-base font-bold">
+                    {FACILITY_KINDS.map((k) => <option key={k} value={k}>{k}</option>)}
+                  </select>
+                  <button type="button" disabled={busy || !newTitle.trim()} onClick={() => void handleAddCard()}
+                    className="shrink-0 flex items-center gap-1.5 h-12 px-5 rounded-xl bg-blue-600 text-white text-base font-bold hover:bg-blue-700 disabled:opacity-50">
+                    {busy ? <Loader2 className="w-5 h-5 animate-spin" /> : <Plus className="w-5 h-5" />}
+                    카드 추가
+                  </button>
+                </div>
               </section>
             )}
           </>
@@ -819,14 +835,6 @@ export function FacilityView({
                     </button>
                   )}
                 </div>
-                {canEdit && (
-                  <div className="px-4 pt-2">
-                    <button type="button" onClick={() => openEditCard(modalCard)}
-                      className="h-9 px-3 rounded-lg bg-slate-100 text-slate-700 text-sm font-bold inline-flex items-center gap-1.5">
-                      <Pencil className="w-4 h-4" /> 카드 수정
-                    </button>
-                  </div>
-                )}
                 <CardDetail
                   card={modalCard}
                   kids={modalCard.folderId ? childrenOf(modalCard.folderId) : []}
@@ -835,6 +843,8 @@ export function FacilityView({
                   nodeById={nodeById} onToast={onToast}
                   onSaveText={(text) => void patchCard(modalCard, { text })}
                   onPatch={(patch) => { setModalCard({ ...modalCard, ...patch }); void patchCard(modalCard, patch); }}
+                  onEdit={() => openEditCard(modalCard)}
+                  onDelete={() => void deleteCard(modalCard)}
                   folders={nodes.filter((n) => n.type === 'folder' && !n.isTrashed)}
                   onOpenFolder={onOpenFolder}
                 />
@@ -919,25 +929,25 @@ export function FacilityView({
                     onChange={(e) => { if (parseDateKey(e.target.value)) setCalAddDate(e.target.value); }}
                     className="mt-1 block w-full h-12 px-3 rounded-xl border border-slate-200 text-base text-slate-900" />
                 </label>
-                <div className="flex gap-2">
-                  <select value={calAddCategory} onChange={(e) => setCalAddCategory(e.target.value as FacilityCategory)}
-                    aria-label="1차 분류" className="h-12 px-2 rounded-xl border border-slate-200 bg-white text-sm font-bold">
-                    {FACILITY_CATEGORIES.map((c) => <option key={c} value={c}>{CATEGORY_ICONS[c]} {c}</option>)}
-                  </select>
-                  <select value={calAddKind} onChange={(e) => setCalAddKind(e.target.value as FacilityKind)}
-                    aria-label="2차 분류" className="h-12 px-2 rounded-xl border border-slate-200 bg-white text-sm font-bold">
-                    {FACILITY_KINDS.map((k) => <option key={k} value={k}>{k}</option>)}
-                  </select>
-                </div>
                 <input value={calAddTitle} onChange={(e) => setCalAddTitle(e.target.value)}
                   onKeyDown={(e) => { if (e.key === 'Enter') void handleCalAddCard(); }}
                   placeholder="새 카드 제목" autoFocus
-                  className="w-full h-12 px-3 rounded-xl border border-slate-200 text-base text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/40" />
-                <button type="button" disabled={busy || !calAddTitle.trim()} onClick={() => void handleCalAddCard()}
-                  className="w-full h-12 rounded-2xl bg-blue-600 text-white text-base font-bold disabled:opacity-50 flex items-center justify-center gap-2">
-                  {busy ? <Loader2 className="w-5 h-5 animate-spin" /> : <Plus className="w-5 h-5" />}
-                  {formatDateLabel(calAddDate)}에 카드 추가
-                </button>
+                  className="block w-full h-16 sm:h-[72px] px-4 rounded-2xl border-2 border-slate-200 text-2xl sm:text-3xl font-bold text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/40" />
+                <div className="flex gap-2">
+                  <select value={calAddCategory} onChange={(e) => setCalAddCategory(e.target.value as FacilityCategory)}
+                    aria-label="1차 분류" className="flex-1 min-w-0 h-12 px-2 rounded-xl border border-slate-200 bg-white text-base font-bold">
+                    {FACILITY_CATEGORIES.map((c) => <option key={c} value={c}>{CATEGORY_ICONS[c]} {c}</option>)}
+                  </select>
+                  <select value={calAddKind} onChange={(e) => setCalAddKind(e.target.value as FacilityKind)}
+                    aria-label="2차 분류" className="flex-1 min-w-0 h-12 px-2 rounded-xl border border-slate-200 bg-white text-base font-bold">
+                    {FACILITY_KINDS.map((k) => <option key={k} value={k}>{k}</option>)}
+                  </select>
+                  <button type="button" disabled={busy || !calAddTitle.trim()} onClick={() => void handleCalAddCard()}
+                    className="shrink-0 h-12 px-5 rounded-xl bg-blue-600 text-white text-base font-bold disabled:opacity-50 flex items-center justify-center gap-1.5">
+                    {busy ? <Loader2 className="w-5 h-5 animate-spin" /> : <Plus className="w-5 h-5" />}
+                    카드 추가
+                  </button>
+                </div>
               </div>
             )}
           </div>
@@ -948,7 +958,7 @@ export function FacilityView({
 }
 
 function CardDetail({
-  card, kids, canEdit, workspaceId, user, githubConfig, nodeById, onToast, onSaveText, onPatch, folders, onOpenFolder,
+  card, kids, canEdit, workspaceId, user, githubConfig, nodeById, onToast, onSaveText, onPatch, onEdit, onDelete, folders, onOpenFolder,
 }: {
   card: FacilityCard;
   kids: NasNode[];
@@ -960,6 +970,8 @@ function CardDetail({
   onToast: (message: string, kind?: 'default' | 'error') => void;
   onSaveText: (text: string) => void;
   onPatch: (patch: Partial<FacilityCard>) => void;
+  onEdit: () => void;
+  onDelete: () => void;
   folders: NasNode[];
   onOpenFolder?: (folderId: string) => void;
 }) {
@@ -1069,6 +1081,18 @@ function CardDetail({
             <input ref={fileRef} type="file" multiple className="hidden"
               onChange={(e) => void handleUpload(e.target.files)} />
           </>
+        )}
+        {canEdit && (
+          <div className="ml-auto flex gap-2">
+            <button type="button" onClick={onEdit}
+              className="flex items-center gap-1.5 h-10 px-3.5 rounded-lg bg-slate-100 text-slate-700 text-sm font-bold hover:bg-blue-100 hover:text-blue-700">
+              <Pencil className="w-4 h-4" /> 카드 수정
+            </button>
+            <button type="button" onClick={onDelete}
+              className="flex items-center gap-1.5 h-10 px-3.5 rounded-lg bg-red-50 text-red-700 text-sm font-bold hover:bg-red-100">
+              카드 삭제
+            </button>
+          </div>
         )}
         {card.folderId && onOpenFolder && (
           <button type="button" onClick={() => onOpenFolder(card.folderId)}
