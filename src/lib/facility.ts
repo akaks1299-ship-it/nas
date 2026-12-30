@@ -88,7 +88,8 @@ export function searchRangeForMonths(months: number, today = todayKey()): { from
 
 /** '주간 보고' 카드인지 (공백 차이 허용) */
 export function isWeeklyReportTitle(title: string): boolean {
-  return title.replace(/\s+/g, '') === '주간보고';
+  const t = title.replace(/\s+/g, '');
+  return t === '주간보고' || t === '주간작업' || t.includes('주간보고') || t.includes('주간작업');
 }
 
 /** 주간 보고 다음 주 날짜 */

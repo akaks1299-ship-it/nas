@@ -552,7 +552,12 @@ export function FacilityView({
   const weeklyRef = useRef<Set<string>>(new Set());
   useEffect(() => {
     if (!canEdit || !loaded) return;
-    for (const c of stored) {
+    const folderCards: FacilityCard[] = nodes
+      .filter((n) => n.type === 'folder' && !n.isTrashed && isWorkFolderForDate(n.name, selected))
+      .map((n) => ({ id: `auto:${n.id}`, date: selected, title: cardTitleFromFolder(n.name, selected),
+        folderId: n.id, text: '', done: false, order: 1000, source: 'workPhoto' as const, auto: true,
+        category: '기타' as FacilityCategory, kind: '일일' as FacilityKind, notionId: '', templateId: '' }));
+    for (const c of [...stored, ...folderCards]) {
       if (!isWeeklyReportTitle(c.title)) continue;
       const nextDate = weeklyReportNextDate(c.date);
       const id = `weekly-report-${nextDate}`;
@@ -578,7 +583,7 @@ export function FacilityView({
         });
       })().catch(() => weeklyRef.current.delete(id));
     }
-  }, [stored, canEdit, loaded, workspaceId, nickname]);
+  }, [stored, nodes, selected, canEdit, loaded, workspaceId, nickname]);
 
   const nodeById = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes]);
 

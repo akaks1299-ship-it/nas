@@ -249,6 +249,7 @@ test('주간 보고 다음 주', () => {
   assert.equal(isWeeklyReportTitle('주간 보고'), true);
   assert.equal(isWeeklyReportTitle('주간보고'), true);
   assert.equal(isWeeklyReportTitle('주간 계획'), false);
+  assert.equal(isWeeklyReportTitle('주간작업'), true);
   assert.equal(weeklyReportNextDate('2026-12-31'), '2027-01-07');
 });
 
