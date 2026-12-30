@@ -209,6 +209,41 @@ export function visibleCalendarCells(cells: (string | null)[], showWeekend: bool
   return cells.filter((_, i) => i % 7 >= 1 && i % 7 <= 5);
 }
 
+/**
+ * 연속 달력 날짜 키 목록 (v90): 월 경계에 빈칸을 두지 않는다.
+ * 31일 다음 칸에 바로 다음 달 1일이 오도록, 시작 달 1일이 속한 주의
+ * 첫날(주말 표시 시 일요일, 숨김 시 월요일)부터 마지막 달 말일이 속한
+ * 주의 마지막 날(토요일/금요일)까지 날짜를 빠짐없이 이어 붙인다.
+ * 앞뒤로 붙는 이웃 달 날짜도 실제 날짜 칸으로 표시된다(중복 없음).
+ */
+export function continuousCalendarCells(
+  year: number,
+  monthIndex: number,
+  monthCount: number,
+  showWeekend: boolean,
+): string[] {
+  const first = new Date(year, monthIndex, 1);
+  const last = new Date(year, monthIndex + Math.max(1, monthCount), 0);
+  const start = new Date(first);
+  if (showWeekend) {
+    start.setDate(first.getDate() - first.getDay()); // 그 주 일요일
+  } else {
+    start.setDate(first.getDate() - ((first.getDay() + 6) % 7)); // 그 주 월요일
+  }
+  const end = new Date(last);
+  if (showWeekend) {
+    end.setDate(last.getDate() + (6 - last.getDay())); // 그 주 토요일
+  } else {
+    end.setDate(last.getDate() + ((5 - last.getDay() + 7) % 7)); // 그 주 금요일
+  }
+  const cells: string[] = [];
+  for (const d = new Date(start); d <= end; d.setDate(d.getDate() + 1)) {
+    if (!showWeekend && (d.getDay() === 0 || d.getDay() === 6)) continue;
+    cells.push(toDateKey(d));
+  }
+  return cells;
+}
+
 /** 월요일인지 (물 입고 카드가 뜨는 날) */
 export function isMondayKey(dateKey: string): boolean {
   const d = parseDateKey(dateKey);

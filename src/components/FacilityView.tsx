@@ -52,8 +52,7 @@ import {
   FACILITY_CATEGORIES,
   FACILITY_KINDS,
   addDaysKey,
-  calendarCells,
-  visibleCalendarCells,
+  continuousCalendarCells,
   isMondayKey,
   cardTitleFromFolder,
   dutyForDate,
@@ -329,9 +328,10 @@ export function FacilityView({
   // 달력용 그 달 카드 제목
   useEffect(() => {
     if (tab !== 'calendar') return;
-    const start = `${calCursor.year}-${String(calCursor.month + 1).padStart(2, '0')}-01`;
+    // 월 경계 빈칸 없이 이웃 달 날짜까지 이어 붙이므로 조회 범위도 앞뒤로 넓힌다 (v90)
+    const start = addDaysKey(`${calCursor.year}-${String(calCursor.month + 1).padStart(2, '0')}-01`, -7);
     const endDate = new Date(calCursor.year, calCursor.month + calMonthCount, 1);
-    const next = `${endDate.getFullYear()}-${String(endDate.getMonth() + 1).padStart(2, '0')}-01`;
+    const next = addDaysKey(`${endDate.getFullYear()}-${String(endDate.getMonth() + 1).padStart(2, '0')}-01`, 7);
     const q = query(collection(db, 'workspaces', workspaceId, 'facilityCards'),
       where('date', '>=', start), where('date', '<', next), limit(3000));
     return onSnapshot(q, (snap) => {
@@ -351,7 +351,7 @@ export function FacilityView({
       else if (dow === 6) target = addDaysKey(date, -1);
     }
     const cell = box.querySelector<HTMLElement>(`[data-cal-date="${target}"]`)
-      ?? box.querySelector<HTMLElement>(`[data-cal-month="${date.slice(0, 7)}"]`);
+      ?? box.querySelector<HTMLElement>(`[data-cal-date="${date.slice(0, 7)}-01"]`);
     cell?.scrollIntoView({ block: 'start', behavior });
   };
   const requestCalScroll = (date: string) => {
@@ -403,11 +403,12 @@ export function FacilityView({
     if (tab !== 'calendar') return;
     const box = facilityScrollRef.current;
     if (!box) return;
-    const sections = box.querySelectorAll<HTMLElement>('[data-cal-month]');
+    // 연속 달력(v90): 매월 1일 칸이 상단 기준선을 지나면 그 달로 표시를 바꾼다
+    const firstCells = box.querySelectorAll<HTMLElement>('[data-cal-date$="-01"]');
     let visible: { year: number; month: number } | null = null;
-    sections.forEach((sec) => {
+    firstCells.forEach((sec) => {
       if (sec.getBoundingClientRect().top <= box.getBoundingClientRect().top + 170) {
-        const [y, m] = (sec.getAttribute('data-cal-month') ?? '').split('-').map(Number);
+        const [y, m] = (sec.getAttribute('data-cal-date') ?? '').split('-').map(Number);
         if (y && m) visible = { year: y, month: m - 1 };
       }
     });
@@ -423,10 +424,8 @@ export function FacilityView({
       setCalMonthCount((n) => Math.min(18, n + 1));
     }
   };
-  const calMonths = Array.from({ length: calMonthCount }, (_, i) => {
-    const d = new Date(calCursor.year, calCursor.month + i, 1);
-    return { year: d.getFullYear(), month: d.getMonth() };
-  });
+  // 월 경계 빈칸 없이 날짜가 연속으로 이어지는 달력 셀 (v90)
+  const calCells = continuousCalendarCells(calCursor.year, calCursor.month, calMonthCount, showWeekend);
   const calCardsByDate = useMemo(() => {
     const map = new Map<string, FacilityCard[]>();
     const source = privateOnly ? privateCards : [...monthCards, ...privateCards];
@@ -1599,14 +1598,11 @@ export function FacilityView({
                 <span key={n} className={`px-2.5 py-1 rounded text-sm sm:text-base font-extrabold ${dutyCalendarClass(n)}`}>{n}</span>
               ))}
             </div>
-            {calMonths.map((cm) => (
-            <div key={`${cm.year}-${cm.month}`}
-              data-cal-month={`${cm.year}-${String(cm.month + 1).padStart(2, '0')}`}
-              className="scroll-mt-28 space-y-1 pt-3 first:pt-0">
-              <p className="text-lg sm:text-xl font-extrabold text-slate-900">{cm.year}년 {cm.month + 1}월</p>
-              <div className={`grid ${showWeekend ? 'grid-cols-7' : 'grid-cols-5'} gap-1 text-center text-base font-extrabold text-slate-500`}>
-                {(showWeekend ? ['일', '월', '화', '수', '목', '금', '토'] : ['월', '화', '수', '목', '금']).map((w) => <div key={w} className="py-1">{w}</div>)}
-              </div>
+            {/* 연속 달력 (v90): 월이 바뀌어도 빈칸 없이 31일 다음 칸에 바로 1일이 온다.
+                년월은 매월 1일 칸 위쪽 표시로 구분한다. */}
+            <div className={`grid ${showWeekend ? 'grid-cols-7' : 'grid-cols-5'} gap-1 text-center text-base font-extrabold text-slate-500`}>
+              {(showWeekend ? ['일', '월', '화', '수', '목', '금', '토'] : ['월', '화', '수', '목', '금']).map((w) => <div key={w} className="py-1">{w}</div>)}
+            </div>
             <div className={`grid ${showWeekend ? 'grid-cols-7' : 'grid-cols-5'} gap-1`}
               onClickCapture={(e) => {
                 if (!moveModeCard) return;
@@ -1618,8 +1614,7 @@ export function FacilityView({
                 if (card.date !== target && canEdit) { void patchCard(card, { date: target }); onToast(`'${card.title}' 날짜를 ${target}로 옮겼습니다.`); }
                 setSelected(target);
               }}>
-              {visibleCalendarCells(calendarCells(cm.year, cm.month), showWeekend).map((key, i) => {
-                if (key === null) return <div key={`empty-${i}`} />;
+              {calCells.map((key) => {
                 const dayCards = calCardsByDate.get(key) ?? [];
                 const hol = holidayFor(key);
                 const dow = (parseDateKey(key) ?? new Date()).getDay();
@@ -1719,8 +1714,6 @@ export function FacilityView({
                 );
               })}
             </div>
-            </div>
-            ))}
           </section>
         )}
 

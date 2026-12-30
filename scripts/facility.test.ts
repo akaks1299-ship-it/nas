@@ -164,7 +164,7 @@ test('검침 연동 당직·공휴일', () => {
   assert.equal(holidayFor('2026-12-30'), '');
 });
 
-import { visibleCalendarCells, isMondayKey } from '../src/lib/facility.ts';
+import { visibleCalendarCells, isMondayKey, continuousCalendarCells } from '../src/lib/facility.ts';
 test('달력 토·일 숨기기 / 월요일 판정 (v56)', () => {
   const cells = calendarCells(2026, 11); // 2026-12
   assert.equal(visibleCalendarCells(cells, true).length, cells.length);
@@ -326,4 +326,22 @@ test('회사 올리기 대기: 경과일·준비 완료', () => {
   // 일일 아닌 일반 작업은 추가
   assert.deepEqual(inferFacilityClassification('펌프 교체', '기타', '기타'), { category: '기계', kind: '추가' });
   assert.deepEqual(inferFacilityClassification('작업계획서 작성', '기타', '기타'), { category: '기타', kind: '일일' });
+});
+
+test('연속 달력: 월 경계 빈칸 없이 31일 다음에 바로 1일 (v90)', () => {
+  const cells = continuousCalendarCells(2026, 11, 3, true); // 2026-12부터 3개월
+  assert.ok(cells.every((k) => typeof k === 'string'));
+  assert.equal(new Set(cells).size, cells.length); // 중복 없음
+  assert.equal(cells.length % 7, 0);
+  const i = cells.indexOf('2026-12-31');
+  assert.ok(i >= 0);
+  assert.equal(cells[i + 1], '2027-01-01'); // 빈칸 없이 바로 다음 칸
+  assert.equal(cells[cells.indexOf('2027-01-31') + 1], '2027-02-01');
+  // 날짜가 하루씩 빠짐없이 이어진다
+  for (let n = 1; n < cells.length; n++) assert.equal(addDaysKey(cells[n - 1], 1), cells[n]);
+  // 토·일 숨김: 평일만, 그래도 12/31(목) 다음 칸이 1/1(금)
+  const weekdays = continuousCalendarCells(2026, 11, 3, false);
+  assert.equal(weekdays.length % 5, 0);
+  assert.ok(weekdays.every((k) => ![0, 6].includes(new Date(k + 'T00:00:00').getDay())));
+  assert.equal(weekdays[weekdays.indexOf('2026-12-31') + 1], '2027-01-01');
 });
