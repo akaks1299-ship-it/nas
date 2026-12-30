@@ -30,7 +30,7 @@
 5. **Viewer File Upload**: User with `role: "viewer"` attempts to create a `NasNode` in `/workspaces/{wsId}/nodes/{nodeId}`. -> `PERMISSION_DENIED`.
 6. **Editor Overwriting GitHub Token**: User with `role: "editor"` attempts to update `/workspaces/{wsId}/storageConfig/github`. -> `PERMISSION_DENIED`.
 7. **Cross-User PII Leak**: Authenticated non-admin user attempts `get` on `/users/{otherUid}`. -> `PERMISSION_DENIED`.
-8. **Unverified Admin Email Spoof**: Request with `email: "akaks1299@gmail.com"` and `email_verified: false` attempts admin access. -> `PERMISSION_DENIED`.
+8. **Unverified Admin Email Spoof**: Request with `email: "<admin-email>"` and `email_verified: false` attempts admin access. -> `PERMISSION_DENIED`.
 9. **ID Poisoning / Resource Exhaustion**: Attacker creates a node with 200-char invalid ID containing spaces/symbols (`"../hack!!..."`). -> `PERMISSION_DENIED` (`isValidId`).
 10. **Value Poisoning on Allowed Key**: Editor updates `name` on a `NasNode` with a 10KB string or boolean `true`. -> `PERMISSION_DENIED` (`isValidNasNode`).
 11. **Backdated Timestamp Forge**: Editor creates a `NasNode` with client timestamp `createdAt: 2020-01-01T00:00:00Z` instead of `request.time`. -> `PERMISSION_DENIED`.
