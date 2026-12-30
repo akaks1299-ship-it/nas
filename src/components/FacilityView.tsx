@@ -46,6 +46,7 @@ import {
   dutyForDate,
   GUNCHIM_DUTY_LEAVES_URL,
   gunchimDutyFor,
+  dutyColorClass,
   holidayFor,
   type DutyLeave,
   formatDateLabel,
@@ -422,7 +423,7 @@ export function FacilityView({
 
   return (
     <div className="flex-1 min-w-0 overflow-y-auto">
-      <div className={`${tab === 'calendar' ? 'max-w-5xl' : 'max-w-3xl'} mx-auto px-3 sm:px-4 py-4 space-y-3`}>
+      <div className={`${tab === 'calendar' ? 'max-w-none px-1 sm:px-3' : 'max-w-3xl px-3 sm:px-4'} mx-auto py-4 space-y-3`}>
         <div className="flex items-center gap-2 flex-wrap">
           <h1 className="text-base font-bold text-slate-900 mr-1">시설관리</h1>
           {tabButton('cards', '오늘 업무', ClipboardList)}
@@ -451,7 +452,7 @@ export function FacilityView({
                     {isToday && <span className="ml-1.5 text-[11px] text-blue-600">오늘</span>}
                   </p>
                   <p className="text-[11px] text-slate-500">
-                      {selected} · 당직 {gunchimDutyFor(selected)}
+                      {selected} · 당직 <span className={`px-1.5 py-0.5 rounded font-bold ${dutyColorClass(gunchimDutyFor(selected))}`}>{gunchimDutyFor(selected)}</span>
                       {holidayFor(selected) && <span className="text-red-600 font-bold"> · {holidayFor(selected)}</span>}
                       {(leaves[selected] ?? []).map((l) => (
                         <span key={`${l.who}-${l.note}`} className="ml-1 px-1 rounded bg-amber-100 text-amber-800 font-bold">
@@ -594,6 +595,11 @@ export function FacilityView({
                 onClick={() => setCalCursor((p) => { const d = new Date(p.year, p.month + 1, 1); return { year: d.getFullYear(), month: d.getMonth() }; })}
                 className="p-1.5 text-slate-500 hover:text-slate-900 rounded-md"><ChevronRight className="w-5 h-5" /></button>
             </div>
+            <div className="flex flex-wrap gap-1.5">
+              {['차주임','진과장','장과장','장주임'].map((n) => (
+                <span key={n} className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${dutyColorClass(n)}`}>{n}</span>
+              ))}
+            </div>
             <div className="grid grid-cols-7 gap-1 text-center text-[11px] font-bold text-slate-400">
               {['일', '월', '화', '수', '목', '금', '토'].map((w) => <div key={w} className="py-1">{w}</div>)}
             </div>
@@ -606,31 +612,35 @@ export function FacilityView({
                 return (
                   <div key={key}
                     onClick={() => { setSelected(key); setOpenId(null); setTab('cards'); }}
-                    className={`rounded-lg border px-1 py-1 text-left min-h-[76px] cursor-pointer transition-colors overflow-hidden ${
+                    className={`rounded-lg border px-1 py-1 text-left min-h-[64px] sm:min-h-[132px] cursor-pointer transition-colors overflow-hidden ${
                       key === selected ? 'border-blue-500 bg-blue-50' : 'border-slate-100 hover:bg-slate-50'}`}>
                     <span className={`text-xs font-bold ${key === todayKey() ? 'text-blue-600' : hol || dow === 0 ? 'text-red-600' : dow === 6 ? 'text-blue-500' : 'text-slate-800'}`}>
                       {Number(key.slice(8))}
                     </span>
-                    <span className="block text-[9px] text-slate-500 truncate">
-                      {gunchimDutyFor(key)}{hol ? ` · ${hol}` : ''}
+                    <span className={`inline-block text-[10px] sm:text-[11px] font-bold rounded px-1 truncate max-w-full ${dutyColorClass(gunchimDutyFor(key))}`}>
+                      {gunchimDutyFor(key)}
                     </span>
+                    {hol && <span className="block text-[9px] sm:text-[10px] font-bold text-red-600 truncate">{hol}</span>}
+                    {dayCards.length > 0 && (
+                      <span className="block sm:hidden text-[11px] font-bold text-slate-600 mt-1">카드 {dayCards.length}개</span>
+                    )}
                     {(leaves[key] ?? []).map((l) => (
                       <span key={`${l.who}-${l.note}`}
                         className="block text-[9px] font-bold text-amber-800 bg-amber-100 rounded px-0.5 truncate">
                         {l.who} {l.note || '휴가'}
                       </span>
                     ))}
-                    {dayCards.slice(0, 3).map((c) => (
+                    {dayCards.slice(0, 5).map((c) => (
                       <button key={c.id} type="button"
                         onClick={(e) => { e.stopPropagation(); setSelected(key); setOpenId(c.id); setTab('cards'); }}
-                        className={`block w-full text-left text-[9px] leading-tight rounded px-0.5 py-0.5 mt-0.5 truncate ${
+                        className={`hidden sm:block w-full text-left text-[11px] leading-snug rounded px-1 py-0.5 mt-0.5 truncate ${
                           c.kind === '일일' ? 'bg-red-100 text-red-800 font-bold'
                           : c.done ? 'bg-slate-100 text-slate-400 line-through' : 'bg-blue-100 text-blue-800'}`}>
                         {CATEGORY_ICONS[c.category ?? '기타']}{c.title}
                       </button>
                     ))}
-                    {dayCards.length > 3 && (
-                      <span className="block text-[9px] text-slate-400">+{dayCards.length - 3}개</span>
+                    {dayCards.length > 5 && (
+                      <span className="hidden sm:block text-[10px] text-slate-400">+{dayCards.length - 5}개</span>
                     )}
                   </div>
                 );

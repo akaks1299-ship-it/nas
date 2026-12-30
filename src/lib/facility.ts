@@ -281,6 +281,15 @@ export function mondayOf(dateKey: string): string {
 
 /** 검침 앱(GUNCHIM) 당직·공휴일 읽기 연동 (v54): 순환·공휴일은 검침 앱과 동일 기준 */
 export const GUNCHIM_DUTY_CYCLE = ['차주임', '진과장', '장과장', '장주임'];
+export const DUTY_COLORS: Record<string,string> = {
+  '차주임': 'bg-blue-100 text-blue-800',
+  '진과장': 'bg-emerald-100 text-emerald-800',
+  '장과장': 'bg-violet-100 text-violet-800',
+  '장주임': 'bg-orange-100 text-orange-800',
+};
+export function dutyColorClass(name: string): string {
+  return DUTY_COLORS[name] ?? 'bg-slate-100 text-slate-700';
+}
 export function gunchimDutyFor(dateKey: string): string {
   const diff = diffDays(dateKey, '2026-12-18'); // 검침 앱 기준일 = 차주임
   return GUNCHIM_DUTY_CYCLE[((diff % 4) + 4) % 4];
