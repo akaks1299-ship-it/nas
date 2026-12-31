@@ -359,7 +359,16 @@ export function FacilityView({
     }
     const cell = box.querySelector<HTMLElement>(`[data-cal-date="${target}"]`)
       ?? box.querySelector<HTMLElement>(`[data-cal-date="${date.slice(0, 7)}-01"]`);
-    cell?.scrollIntoView({ block: 'start', behavior });
+    if (!cell) return;
+    // 모바일에서는 달력 상단 바가 두 줄로 접혀 고정 메뉴가 더 높아진다.
+    // 고정된 상단 메뉴·달력 바의 실제 높이를 재서, 날짜 줄이 그 아래에
+    // 잘리지 않고 보이도록 스크롤 위치를 직접 맞춘다 (v95).
+    const boxRect = box.getBoundingClientRect();
+    const stickyBottom = ['[data-facility-header]', '[data-calendar-toolbar]']
+      .map((sel) => box.querySelector<HTMLElement>(sel)?.getBoundingClientRect().bottom ?? boxRect.top)
+      .reduce((max, bottom) => Math.max(max, bottom - boxRect.top), 0);
+    const top = box.scrollTop + cell.getBoundingClientRect().top - boxRect.top - stickyBottom - 6;
+    box.scrollTo({ top: Math.max(0, top), behavior });
   };
   const requestCalScroll = (date: string) => {
     pendingCalScrollRef.current = { date, until: Date.now() + 1500 };
@@ -1309,7 +1318,7 @@ export function FacilityView({
 
   return (
     <div ref={facilityScrollRef} onScroll={onFacilityScroll} className="flex-1 min-w-0 overflow-y-auto">
-      <div className="sticky top-0 z-40 bg-slate-50/95 backdrop-blur border-b border-slate-200">
+      <div data-facility-header className="sticky top-0 z-40 bg-slate-50/95 backdrop-blur border-b border-slate-200">
         <div className="max-w-3xl px-3 sm:px-4 mx-auto py-2.5 flex items-center gap-2 flex-nowrap overflow-x-auto">
           <h1 className="text-xl font-bold text-slate-900 mr-1 shrink-0">시설관리</h1>
           {tabButton('cards', '오늘 업무', ClipboardList)}
@@ -1338,16 +1347,9 @@ export function FacilityView({
             ].map((step) => (
               <div key={step.label} className="flex-1 min-w-0">
                 <div className={`h-3 rounded-full transition-colors ${step.done ? step.color : 'bg-slate-200'}`} />
-                <p className={`mt-1 text-center text-[11px] sm:text-xs font-bold truncate ${step.done ? 'text-slate-900' : 'text-slate-400'}`}>
-                  {step.done ? '✓ ' : ''}{step.label}
-                </p>
               </div>
             ))}
           </div>
-          <p className="mt-1.5 text-xs sm:text-sm text-slate-500">
-            일일 사진 {Math.min(2, weeklyGoal.dailyPhotoCount)}/2 · 안전점검·클린데이 {formatDateLabel(weeklyGoal.cleanDate)} {weeklyGoal.cleanDone ? '사진 있음' : '사진 대기'}
-            <span className="text-slate-400"> · 미등록·사진 없는 카드는 제외</span>
-          </p>
         </section>
 
         {loadError && (
@@ -1669,7 +1671,7 @@ export function FacilityView({
 
         {tab === 'calendar' && (
           <section className="bg-white border border-slate-200 rounded-2xl p-3 sm:p-4 space-y-3">
-            <div className="sticky top-[57px] z-20 bg-white/95 backdrop-blur flex items-center gap-1.5 flex-wrap py-2 -my-1">
+            <div data-calendar-toolbar className="sticky top-[57px] z-20 bg-white/95 backdrop-blur flex items-center gap-1.5 flex-wrap py-2 -my-1">
               <button type="button" aria-label="이전 달"
                 onClick={() => jumpCalMonth(-1)}
                 className="p-1.5 text-slate-500 hover:text-slate-900 rounded-md"><ChevronLeft className="w-6 h-6" /></button>
@@ -1741,7 +1743,7 @@ export function FacilityView({
                       if (window.innerWidth < 640) { setDayListDate(key); return; }
                       setOpenId(null); setTab('cards');
                     }}
-                    className={`relative scroll-mt-32 rounded-lg border-2 px-1.5 py-1.5 text-left min-h-[92px] sm:min-h-[148px] cursor-pointer transition-colors overflow-hidden ${
+                    className={`relative scroll-mt-44 sm:scroll-mt-32 rounded-lg border-2 px-1.5 py-1.5 text-left min-h-[92px] sm:min-h-[148px] cursor-pointer transition-colors overflow-hidden ${
                       dragOverDate === key ? 'bg-slate-100 border-slate-400'
                       : key === todayKey() ? 'bg-blue-50 border-blue-600 shadow-[inset_0_0_0_1px_#2563eb]'
                       : key === selected ? 'bg-slate-50 border-slate-300' : 'bg-white border-transparent hover:bg-slate-50'}`}>
