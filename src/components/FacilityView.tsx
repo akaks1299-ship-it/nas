@@ -118,6 +118,8 @@ import {
   type FacilityExpense,
 } from '../lib/facility';
 import { NodeThumbnail } from './NodeThumbnail';
+import { MarkdownEditor, MarkdownText } from './Markdown';
+import { toggleMarkdownCheckbox } from '../lib/markdown';
 
 /**
  * 시설관리 카드 (v52)
@@ -1777,10 +1779,9 @@ export function FacilityView({
                   onKeyDown={(e) => { if (e.key === 'Enter') void handleAddCard(); }}
                   placeholder="새 카드 제목"
                   className="block w-full h-14 sm:h-16 px-4 rounded-2xl border-2 border-slate-200 bg-white text-xl sm:text-2xl font-bold text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/40" />
-                <textarea value={newText} onChange={(e) => setNewText(e.target.value)}
+                <MarkdownEditor value={newText} onChange={setNewText}
                   maxLength={MAX_TEXT_LENGTH} rows={4} placeholder="내용 (선택)"
-                  aria-label="새 카드 내용"
-                  className="block w-full resize-y rounded-2xl border border-slate-200 px-4 py-3 text-base leading-relaxed text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/40" />
+                  ariaLabel="새 카드 내용" />
                 <PhotoAttachPicker files={newFiles} onChange={setNewFiles} disabled={busy} />
                 <div className="flex gap-2 flex-wrap items-center">
                   <label className="flex items-center gap-2 text-sm font-bold text-slate-700">
@@ -2209,10 +2210,9 @@ export function FacilityView({
                   onKeyDown={(e) => { if (e.key === 'Enter') void handleCalAddCard(); }}
                   placeholder="새 카드 제목" autoFocus
                   className="block w-full h-14 sm:h-16 px-4 rounded-2xl border-2 border-slate-200 text-xl sm:text-2xl font-bold text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/40" />
-                <textarea value={calAddText} onChange={(e) => setCalAddText(e.target.value)}
+                <MarkdownEditor value={calAddText} onChange={setCalAddText}
                   maxLength={MAX_TEXT_LENGTH} rows={4} placeholder="내용 (선택)"
-                  aria-label="새 카드 내용"
-                  className="block w-full resize-y rounded-2xl border border-slate-200 px-4 py-3 text-base leading-relaxed text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/40" />
+                  ariaLabel="새 카드 내용" />
                 <PhotoAttachPicker files={calAddFiles} onChange={setCalAddFiles} disabled={busy} />
                 <label className="flex items-center gap-2 text-sm font-bold text-slate-700">
                   <input type="checkbox" checked={calAddPrivate}
@@ -2312,11 +2312,12 @@ function CardDetail({
   onOpenFolder?: (folderId: string) => void;
 }) {
   const [draft, setDraft] = useState(card.text);
+  const [editingText, setEditingText] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
   const timerRef = useRef<number | null>(null);
 
-  useEffect(() => { setDraft(card.text); }, [card.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { setDraft(card.text); setEditingText(false); }, [card.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const handleText = (value: string) => {
     setDraft(value);
@@ -2379,10 +2380,38 @@ function CardDetail({
         미등록
       </label>
 
-      <textarea value={draft} onChange={(e) => handleText(e.target.value)} readOnly={!canEdit}
-        maxLength={MAX_TEXT_LENGTH} rows={5}
-        placeholder="이 업무 내용을 입력하세요. 입력하면 자동 저장됩니다."
-        className="w-full resize-y rounded-xl border border-slate-200 px-3 py-2.5 text-base leading-relaxed text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/40 read-only:bg-slate-50" />
+      {draft.trim() && !editingText ? (
+        <div className="space-y-2">
+          <div className="rounded-xl border border-slate-100 bg-white px-3 py-2.5">
+            <MarkdownText text={draft} canEdit={canEdit}
+              onToggleCheckbox={(line) => {
+                const next = toggleMarkdownCheckbox(draft, line);
+                setDraft(next);
+                if (canEdit) onSaveText(next);
+              }} />
+          </div>
+          {canEdit && (
+            <button type="button" onClick={() => setEditingText(true)}
+              className="flex items-center gap-1.5 h-10 px-3.5 rounded-lg bg-slate-100 text-slate-700 text-sm font-bold hover:bg-blue-100 hover:text-blue-700">
+              <Pencil className="w-4 h-4" /> 내용 수정
+            </button>
+          )}
+        </div>
+      ) : (
+        <div className="space-y-2">
+          <MarkdownEditor value={draft} onChange={handleText} readOnly={!canEdit}
+            maxLength={MAX_TEXT_LENGTH} rows={5}
+            placeholder="이 업무 내용을 입력하세요. 입력하면 자동 저장됩니다."
+            ariaLabel="카드 내용"
+            className="w-full resize-y rounded-xl border border-slate-200 px-3 py-2.5 text-base leading-relaxed text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/40 read-only:bg-slate-50" />
+          {draft.trim() && (
+            <button type="button" onClick={() => setEditingText(false)}
+              className="h-10 px-3.5 rounded-lg bg-slate-100 text-slate-700 text-sm font-bold hover:bg-blue-100 hover:text-blue-700">
+              보기
+            </button>
+          )}
+        </div>
+      )}
 
       {canEdit && (
         <div className="flex gap-2 flex-wrap items-center">
@@ -2496,9 +2525,11 @@ function FacilitySettingsForm({
           새 카드를 만들 때 글 칸에 미리 들어갑니다. {'{날짜}'} {'{요일}'} {'{당직}'} 자리는 자동으로 채워집니다.
           주간 계획서를 NAS에 올려두면 Muse가 보고 날짜별 카드를 추가할 수 있습니다.
         </p>
-        <textarea value={template} onChange={(e) => setTemplate(e.target.value)} readOnly={!canEdit}
-          maxLength={10000} rows={8}
-          className="mt-2 w-full resize-y rounded-xl border border-slate-200 px-3 py-2.5 text-sm sm:text-base leading-relaxed text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/40 read-only:bg-slate-50" />
+        <div className="mt-2">
+          <MarkdownEditor value={template} onChange={setTemplate} readOnly={!canEdit}
+            maxLength={10000} rows={8} ariaLabel="카드 템플릿 내용"
+            className="w-full resize-y rounded-xl border border-slate-200 px-3 py-2.5 text-sm sm:text-base leading-relaxed text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/40 read-only:bg-slate-50" />
+        </div>
       </div>
       <TemplateManager workspaceId={workspaceId} nickname={nickname} canEdit={canEdit}
         templates={templates} onToast={onToast} />
@@ -2672,10 +2703,10 @@ function TemplateManager({
           <input value={title} onChange={(e) => setTitle(e.target.value)}
             placeholder="새 템플릿 제목" aria-label="새 템플릿 제목"
             className="block w-full h-12 px-3 rounded-xl border border-slate-200 text-base sm:text-lg font-bold text-slate-900 placeholder:text-slate-400" />
-          <textarea value={text} onChange={(e) => setText(e.target.value)}
+          <MarkdownEditor value={text} onChange={setText}
             maxLength={MAX_TEXT_LENGTH} rows={4} placeholder="템플릿 내용 (선택)"
-            aria-label="새 템플릿 내용"
-            className="block w-full resize-y rounded-xl border border-slate-200 px-3 py-2.5 text-base leading-relaxed text-slate-900 placeholder:text-slate-400" />
+            ariaLabel="새 템플릿 내용"
+            className="block w-full resize-y rounded-xl border border-slate-200 px-3 py-2.5 text-base leading-relaxed text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/40" />
           <div className="flex gap-2 flex-wrap items-center">
             <select value={category} onChange={(e) => setCategory(e.target.value as FacilityCategory)}
               aria-label="1차 분류" className="h-11 px-2 rounded-xl border border-slate-200 bg-white text-sm font-bold">
@@ -2727,15 +2758,15 @@ function TemplateTextEditor({ template, canEdit, onSave }: {
   const timer = useRef<number | null>(null);
   useEffect(() => { setDraft(template.text); }, [template.id]); // eslint-disable-line react-hooks/exhaustive-deps
   return (
-    <textarea value={draft} readOnly={!canEdit} rows={5} maxLength={MAX_TEXT_LENGTH}
-      placeholder="템플릿 내용"
-      onChange={(e) => {
-        setDraft(e.target.value);
+    <MarkdownEditor value={draft} readOnly={!canEdit} rows={5} maxLength={MAX_TEXT_LENGTH}
+      placeholder="템플릿 내용" ariaLabel="템플릿 내용"
+      onChange={(value) => {
+        setDraft(value);
         if (!canEdit) return;
         if (timer.current !== null) window.clearTimeout(timer.current);
-        timer.current = window.setTimeout(() => onSave(e.target.value), 700);
+        timer.current = window.setTimeout(() => onSave(value), 700);
       }}
-      className="w-full resize-y rounded-xl border border-slate-200 px-3 py-2.5 text-sm sm:text-base leading-relaxed read-only:bg-slate-50" />
+      className="w-full resize-y rounded-xl border border-slate-200 px-3 py-2.5 text-sm sm:text-base leading-relaxed focus:outline-none focus:ring-2 focus:ring-blue-500/40 read-only:bg-slate-50" />
   );
 }
 
