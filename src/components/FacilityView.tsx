@@ -43,9 +43,15 @@ import {
 } from 'lucide-react';
 import type { FacilityTab, GitHubStorageConfig, NasNode } from '../types/nas';
 import { db } from '../lib/firebase';
-import { trashOrRestoreNode, uploadNasFile } from '../lib/nasService';
+import { createFolder, trashOrRestoreNode, updateNasNodeMeta, uploadNasFile } from '../lib/nasService';
 import { compressImageForUpload, isCompressibleImage } from '../lib/imageCompression';
-import { findDailyWorkFolder, findMonthFolder } from '../lib/workPhotoPath';
+import {
+  DAILY_WORK_FOLDER_DEFAULT,
+  buildWorkFolderTitleForDateKey,
+  findDailyWorkFolder,
+  findMonthFolder,
+  monthFolderDefaultName,
+} from '../lib/workPhotoPath';
 import { FACILITY_SEED } from '../lib/facilitySeed';
 import { FACILITY_EXPENSE_SEED } from '../lib/facilityExpenseSeed';
 import {
@@ -132,6 +138,80 @@ function ToggleSwitch({ label, checked, onChange }: { label: string; checked: bo
       </span>
       {label}
     </button>
+  );
+}
+
+interface PhotoUploadResult {
+  folderId: string;
+  successCount: number;
+  failedFiles: File[];
+}
+
+/** 사진 여러 장 선택 + 미리보기. 선택만 하고, 실제 업로드는 카드 등록/상세 버튼에서 한다. */
+function PhotoAttachPicker({
+  files, onChange, disabled = false, label = '사진 여러 장 첨부', accept = 'image/*',
+}: {
+  files: File[];
+  onChange: (files: File[]) => void;
+  disabled?: boolean;
+  label?: string;
+  accept?: string;
+}) {
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const previews = useMemo(() => files.map((file) => ({
+    file,
+    url: file.type.startsWith('image/') ? URL.createObjectURL(file) : '',
+  })), [files]);
+  useEffect(() => () => {
+    previews.forEach((item) => { if (item.url) URL.revokeObjectURL(item.url); });
+  }, [previews]);
+
+  const addFiles = (picked: FileList | null) => {
+    if (!picked || picked.length === 0) return;
+    const next = [...files];
+    for (const file of Array.from(picked)) {
+      if (!next.some((f) => f.name === file.name && f.size === file.size && f.lastModified === file.lastModified)) {
+        next.push(file);
+      }
+    }
+    onChange(next);
+    if (inputRef.current) inputRef.current.value = '';
+  };
+
+  return (
+    <div className="space-y-2">
+      <div className="flex items-center gap-2 flex-wrap">
+        <button type="button" disabled={disabled} onClick={() => inputRef.current?.click()}
+          className="flex items-center gap-1.5 h-11 px-4 rounded-xl bg-slate-100 text-slate-800 text-sm font-bold hover:bg-blue-100 hover:text-blue-700 disabled:opacity-50">
+          <FileUp className="w-4 h-4" /> {label}
+        </button>
+        <span className="text-sm text-slate-500">
+          {files.length > 0 ? `${files.length}장 선택됨` : '여러 장을 한 번에 고를 수 있습니다'}
+        </span>
+        <input ref={inputRef} type="file" accept={accept} multiple className="hidden"
+          aria-label={label} onChange={(e) => addFiles(e.target.files)} />
+      </div>
+      {previews.length > 0 && (
+        <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
+          {previews.map(({ file, url }, index) => (
+            <div key={`${file.name}-${file.size}-${file.lastModified}-${index}`}
+              className="relative rounded-xl border border-slate-200 overflow-hidden bg-slate-50">
+              {url ? (
+                <img src={url} alt={file.name} className="w-full h-24 object-cover" />
+              ) : (
+                <div className="h-24 flex items-center justify-center text-3xl" aria-hidden="true">📄</div>
+              )}
+              <p className="px-1.5 py-1 text-xs text-slate-600 truncate">{file.name}</p>
+              <button type="button" disabled={disabled} aria-label={`${file.name} 선택 취소`}
+                onClick={() => onChange(files.filter((_, i) => i !== index))}
+                className="absolute top-1 right-1 w-7 h-7 rounded-full bg-black/60 text-white flex items-center justify-center disabled:opacity-50">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -265,6 +345,7 @@ export function FacilityView({
   const [newAsTemplate, setNewAsTemplate] = useState(false);
   const [newCompanyWaiting, setNewCompanyWaiting] = useState(false);
   const [newPrivate, setNewPrivate] = useState(false);
+  const [newFiles, setNewFiles] = useState<File[]>([]);
   const [calAddPrivate, setCalAddPrivate] = useState(false);
   const [privateCards, setPrivateCards] = useState<FacilityCard[]>([]);
   const [waitingCards, setWaitingCards] = useState<FacilityCard[]>([]);
@@ -306,10 +387,67 @@ export function FacilityView({
   const [calAddCategory, setCalAddCategory] = useState<FacilityCategory>('기타');
   const [calAddKind, setCalAddKind] = useState<FacilityKind>('추가');
   const [calAddText, setCalAddText] = useState('');
+  const [calAddFiles, setCalAddFiles] = useState<File[]>([]);
   useEffect(() => { localStorage.setItem('facility-show-weekend-v69', showWeekend ? '1' : '0'); }, [showWeekend]);
-  const closeModal = () => { setModalCard(null); setModalWaterDate(null); setDayListDate(null); setCalAddDate(null); setEditCard(null); };
+  const closeModal = () => { setModalCard(null); setModalWaterDate(null); setDayListDate(null); setCalAddDate(null); setCalAddFiles([]); setEditCard(null); };
   const openEditCard = (card: FacilityCard) => { setEditCard(card); setEditTitle(card.title); setEditDate(card.date); setEditCategory(card.category ?? '기타'); setEditKind(card.kind ?? '기타'); };
-  const saveEditCard = async () => { if (!editCard || !editTitle.trim() || !parseDateKey(editDate)) return; const patch = { title: editTitle.trim(), date: editDate, category: editCategory, kind: editKind }; await patchCard(editCard, patch); if (modalCard?.id === editCard.id) setModalCard({ ...modalCard, ...patch }); setEditCard(null); onToast('카드를 수정했습니다.'); };
+  const saveEditCard = async () => {
+    if (!editCard || !editTitle.trim() || !parseDateKey(editDate) || busy) return;
+    const title = editTitle.trim();
+    const patch = { title, date: editDate, category: editCategory, kind: editKind };
+    const folder = editCard.folderId ? nodes.find((n) => n.id === editCard.folderId && n.type === 'folder' && !n.isTrashed) : undefined;
+    const parentFolder = folder ? nodes.find((n) => n.id === folder.parentId && n.type === 'folder' && !n.isTrashed) : undefined;
+    const grandParentFolder = parentFolder ? nodes.find((n) => n.id === parentFolder.parentId && n.type === 'folder' && !n.isTrashed) : undefined;
+    const dailyFolder = findDailyWorkFolder(nodes);
+    const isWorkPhotoFolder = !!folder && (
+      (!!dailyFolder && grandParentFolder?.id === dailyFolder.id)
+      || (isWorkFolderForDate(folder.name, editCard.date)
+        && normalizeCardTitleKey(cardTitleFromFolder(folder.name, editCard.date)) === normalizeCardTitleKey(editCard.title))
+    );
+    let renamedFolder = false;
+    let oldFolderName = '';
+    let oldFolderParentId = '';
+    setBusy(true);
+    try {
+      if (folder && isWorkPhotoFolder && (title !== editCard.title || editDate !== editCard.date)) {
+        const desiredName = buildWorkFolderTitleForDateKey(title, editDate);
+        let desiredParentId = folder.parentId;
+        if (editDate !== editCard.date) {
+          // 날짜가 바뀌면 새 날짜의 월 폴더 아래로 폴더도 함께 옮긴다.
+          const dateObj = parseDateKey(editDate) ?? new Date();
+          let dailyFolderId = dailyFolder?.id ?? null;
+          if (!dailyFolderId) {
+            dailyFolderId = await createFolder(workspaceId, 'root', DAILY_WORK_FOLDER_DEFAULT, user, { getOrCreate: true });
+          }
+          desiredParentId = findMonthFolder(nodes, dailyFolderId, dateObj)?.id
+            ?? await createFolder(workspaceId, dailyFolderId, monthFolderDefaultName(dateObj), user, { getOrCreate: true });
+        }
+        if (folder.name !== desiredName || folder.parentId !== desiredParentId) {
+          oldFolderName = folder.name;
+          oldFolderParentId = folder.parentId;
+          await updateNasNodeMeta(workspaceId, folder.id, { name: desiredName, parentId: desiredParentId }, user);
+          renamedFolder = true;
+        }
+      }
+      const saved = await patchCard(editCard, patch);
+      if (!saved) {
+        if (renamedFolder && folder) {
+          try {
+            await updateNasNodeMeta(workspaceId, folder.id, { name: oldFolderName, parentId: oldFolderParentId }, user);
+          } catch { /* 카드 저장 실패 안내를 우선한다 */ }
+        }
+        return;
+      }
+      if (modalCard?.id === editCard.id) setModalCard({ ...modalCard, ...patch });
+      setEditCard(null);
+      onToast(renamedFolder ? '카드 제목과 연결 폴더 이름을 함께 수정했습니다.' : '카드를 수정했습니다.');
+    } catch (err) {
+      console.error('saveEditCard folder rename failed', err);
+      onToast('연결 폴더 이름을 바꾸지 못해 카드 수정도 중단했습니다.', 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') { setCardMenu(null); closeModal(); } };
     window.addEventListener('keydown', onKey);
@@ -1000,8 +1138,8 @@ export function FacilityView({
     return { ...card, id: ref.id, auto: false };
   };
 
-  const patchCard = async (card: FacilityCard, patch: Partial<FacilityCard>) => {
-    if (!canEdit) return;
+  const patchCard = async (card: FacilityCard, patch: Partial<FacilityCard>): Promise<boolean> => {
+    if (!canEdit) return false;
     try {
       const real = await materialize({ ...card, ...patch });
       if (!card.auto) {
@@ -1010,10 +1148,67 @@ export function FacilityView({
         });
       }
       if (openId === card.id) setOpenId(real.id);
+      return true;
     } catch {
       onToast('카드를 저장하지 못했습니다.', 'error');
+      return false;
     }
   };
+
+  /** 카드 날짜·제목 기준 작업사진 폴더(일일작업/월/날짜 제목)를 찾거나 만든다. */
+  const ensureWorkPhotoFolder = async (date: string, title: string): Promise<string> => {
+    const dateObj = parseDateKey(date) ?? new Date();
+    let dailyFolderId = findDailyWorkFolder(nodes)?.id ?? null;
+    if (!dailyFolderId) {
+      dailyFolderId = await createFolder(workspaceId, 'root', DAILY_WORK_FOLDER_DEFAULT, user, { getOrCreate: true });
+    }
+    let monthFolderId = findMonthFolder(nodes, dailyFolderId, dateObj)?.id ?? null;
+    if (!monthFolderId) {
+      monthFolderId = await createFolder(workspaceId, dailyFolderId, monthFolderDefaultName(dateObj), user, { getOrCreate: true });
+    }
+    return createFolder(workspaceId, monthFolderId, buildWorkFolderTitleForDateKey(title, date), user, { getOrCreate: true });
+  };
+
+  /** 여러 장을 한 장씩 올리고 성공/실패를 나눠 돌려준다. 한 장 실패해도 나머지는 계속 올린다. */
+  const uploadFilesToFolder = async (files: File[], folderId: string): Promise<PhotoUploadResult> => {
+    let successCount = 0;
+    const failedFiles: File[] = [];
+    for (const original of files) {
+      try {
+        let file = original;
+        if (isCompressibleImage(original)) {
+          try { file = (await compressImageForUpload(original)).file; } catch { file = original; }
+        }
+        await uploadNasFile(workspaceId, folderId, file, user, githubConfig);
+        successCount += 1;
+      } catch (err) {
+        console.error('facility photo upload failed', original.name, err);
+        failedFiles.push(original);
+      }
+    }
+    return { folderId, successCount, failedFiles };
+  };
+
+  /** 카드 상세 첨부: 연결 폴더가 있으면 그 폴더에, 없으면 작업사진 폴더를 만들어 연결한다. */
+  const attachPhotosToCard = async (card: FacilityCard, files: File[]): Promise<PhotoUploadResult> => {
+    const folderId = card.folderId || await ensureWorkPhotoFolder(card.date, card.title);
+    const result = await uploadFilesToFolder(files, folderId);
+    if (!card.folderId) {
+      const linked = await patchCard(card, { folderId });
+      if (!linked) {
+        onToast('사진은 폴더에 올렸지만 카드 연결에 실패했습니다. 폴더 연결에서 직접 골라주세요.', 'error');
+      } else if (modalCard?.id === card.id) {
+        setModalCard({ ...modalCard, folderId });
+      }
+    }
+    if (result.failedFiles.length > 0) {
+      onToast(`사진 ${result.successCount}장 성공, ${result.failedFiles.length}장 실패했습니다. 실패한 사진은 남겨뒀으니 다시 올려보세요.`, 'error');
+    } else {
+      onToast(`사진 ${result.successCount}장을 카드 폴더에 올렸습니다.`);
+    }
+    return result;
+  };
+
 
   // 삭제는 다시 묻지 않고 바로 휴지통으로 (복구 가능). 연결 폴더·파일은 그대로 남는다.
   const deleteCard = async (card: FacilityCard) => {
@@ -1186,7 +1381,7 @@ export function FacilityView({
   });
   const menuClickSuppressed = () => Date.now() - suppressCardClickRef.current < 500;
 
-  const addCard = async (date: string, titleRaw: string, category: FacilityCategory, kind: FacilityKind, text = '', asTemplateCycle: FacilityCycle | null = null, companyWaiting = false, isPrivate = false): Promise<boolean> => {
+  const addCard = async (date: string, titleRaw: string, category: FacilityCategory, kind: FacilityKind, text = '', asTemplateCycle: FacilityCycle | null = null, companyWaiting = false, isPrivate = false, files: File[] = []): Promise<boolean> => {
     const title = titleRaw.trim();
     if (!title || busy) return false;
     setBusy(true);
@@ -1216,6 +1411,28 @@ export function FacilityView({
         };
         setPrivateCards((prev) => prev.some((c) => c.id === mine.id) ? prev : [...prev, mine]);
       }
+      let photoMessage = '';
+      let photoFailed = false;
+      if (files.length > 0) {
+        try {
+          const folderId = await ensureWorkPhotoFolder(date, title);
+          const result = await uploadFilesToFolder(files, folderId);
+          await updateDoc(doc(db, 'workspaces', workspaceId, isPrivate ? 'facilityPrivateCards' : 'facilityCards', addedRef.id), {
+            folderId, updatedBy: (nickname || '팀원').slice(0, 50), updatedAt: serverTimestamp(),
+          });
+          if (isPrivate) {
+            setPrivateCards((prev) => prev.map((c) => c.id === addedRef.id ? { ...c, folderId } : c));
+          }
+          photoFailed = result.failedFiles.length > 0;
+          photoMessage = photoFailed
+            ? ` 사진 ${result.successCount}장 성공, ${result.failedFiles.length}장 실패했습니다. 실패한 사진은 카드 상세에서 다시 첨부해 주세요.`
+            : ` 사진 ${result.successCount}장도 함께 올렸습니다.`;
+        } catch (err) {
+          console.error('addCard photo attach failed', err);
+          photoFailed = true;
+          photoMessage = ` 사진 ${files.length}장은 올리지 못했습니다. 카드 상세에서 다시 첨부해 주세요.`;
+        }
+      }
       if (asTemplateCycle && !isPrivate) {
         const d = parseDateKey(date) ?? new Date();
         await addDoc(collection(db, 'workspaces', workspaceId, 'facilityTemplates'), {
@@ -1228,7 +1445,7 @@ export function FacilityView({
           createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
         });
       }
-      onToast(`'${title}' 카드를 추가했습니다.`);
+      onToast(`'${title}' 카드를 추가했습니다.${photoMessage}`, photoFailed ? 'error' : 'default');
       return true;
     } catch (err) {
       onToast(err instanceof Error ? err.message : '카드 추가에 실패했습니다.', 'error');
@@ -1236,14 +1453,14 @@ export function FacilityView({
     } finally { setBusy(false); }
   };
   const handleAddCard = async () => {
-    if (await addCard(selected, newTitle, newCategory, newKind, newText, newAsTemplate ? newCycle : null, newCompanyWaiting, newPrivate)) {
-      setNewTitle(''); setNewText(''); setNewAsTemplate(false); setNewCompanyWaiting(false); setNewPrivate(false);
+    if (await addCard(selected, newTitle, newCategory, newKind, newText, newAsTemplate ? newCycle : null, newCompanyWaiting, newPrivate, newFiles)) {
+      setNewTitle(''); setNewText(''); setNewFiles([]); setNewAsTemplate(false); setNewCompanyWaiting(false); setNewPrivate(false);
     }
   };
   const handleCalAddCard = async () => {
     if (!calAddDate) return;
-    if (await addCard(calAddDate, calAddTitle, calAddCategory, calAddKind, calAddText, null, false, calAddPrivate)) {
-      setCalAddTitle(''); setCalAddText(''); setCalAddDate(null); setCalAddPrivate(false);
+    if (await addCard(calAddDate, calAddTitle, calAddCategory, calAddKind, calAddText, null, false, calAddPrivate, calAddFiles)) {
+      setCalAddTitle(''); setCalAddText(''); setCalAddFiles([]); setCalAddDate(null); setCalAddPrivate(false);
     }
   };
 
@@ -1543,6 +1760,7 @@ export function FacilityView({
                           onPatch={(patch) => void patchCard(card, patch)}
                           onEdit={() => openEditCard(card)}
                           onDelete={() => void deleteCard(card)}
+                          onAttachPhotos={(files) => attachPhotosToCard(card, files)}
                           folders={nodes.filter((n) => n.type === 'folder' && !n.isTrashed)}
                           onOpenFolder={onOpenFolder}
                         />
@@ -1563,6 +1781,7 @@ export function FacilityView({
                   maxLength={MAX_TEXT_LENGTH} rows={4} placeholder="내용 (선택)"
                   aria-label="새 카드 내용"
                   className="block w-full resize-y rounded-2xl border border-slate-200 px-4 py-3 text-base leading-relaxed text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/40" />
+                <PhotoAttachPicker files={newFiles} onChange={setNewFiles} disabled={busy} />
                 <div className="flex gap-2 flex-wrap items-center">
                   <label className="flex items-center gap-2 text-sm font-bold text-slate-700">
                     <input type="checkbox" checked={newAsTemplate}
@@ -1894,6 +2113,7 @@ export function FacilityView({
                   onPatch={(patch) => { setModalCard({ ...modalCard, ...patch }); void patchCard(modalCard, patch); }}
                   onEdit={() => openEditCard(modalCard)}
                   onDelete={() => void deleteCard(modalCard)}
+                  onAttachPhotos={(files) => attachPhotosToCard(modalCard, files)}
                   folders={nodes.filter((n) => n.type === 'folder' && !n.isTrashed)}
                   onOpenFolder={onOpenFolder}
                 />
@@ -1970,9 +2190,9 @@ export function FacilityView({
                     {FACILITY_KINDS.map((k) => <option key={k} value={k}>{k}</option>)}
                   </select>
                 </div>
-                <button type="button" disabled={!editTitle.trim() || !parseDateKey(editDate)} onClick={() => void saveEditCard()}
+                <button type="button" disabled={busy || !editTitle.trim() || !parseDateKey(editDate)} onClick={() => void saveEditCard()}
                   className="w-full h-12 rounded-2xl bg-blue-600 text-white text-base font-bold disabled:opacity-50">
-                  수정 저장
+                  {busy ? '저장 중…' : '수정 저장'}
                 </button>
               </div>
             )}
@@ -1993,6 +2213,7 @@ export function FacilityView({
                   maxLength={MAX_TEXT_LENGTH} rows={4} placeholder="내용 (선택)"
                   aria-label="새 카드 내용"
                   className="block w-full resize-y rounded-2xl border border-slate-200 px-4 py-3 text-base leading-relaxed text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/40" />
+                <PhotoAttachPicker files={calAddFiles} onChange={setCalAddFiles} disabled={busy} />
                 <label className="flex items-center gap-2 text-sm font-bold text-slate-700">
                   <input type="checkbox" checked={calAddPrivate}
                     onChange={(e) => setCalAddPrivate(e.target.checked)}
@@ -2072,7 +2293,7 @@ export function FacilityView({
 }
 
 function CardDetail({
-  card, kids, canEdit, workspaceId, user, githubConfig, nodeById, onToast, onSaveText, onPatch, onEdit, onDelete, folders, onOpenFolder,
+  card, kids, canEdit, workspaceId, githubConfig, nodeById, onToast, onSaveText, onPatch, onEdit, onDelete, onAttachPhotos, folders, onOpenFolder,
 }: {
   card: FacilityCard;
   kids: NasNode[];
@@ -2086,12 +2307,13 @@ function CardDetail({
   onPatch: (patch: Partial<FacilityCard>) => void;
   onEdit: () => void;
   onDelete: () => void;
+  onAttachPhotos: (files: File[]) => Promise<PhotoUploadResult>;
   folders: NasNode[];
   onOpenFolder?: (folderId: string) => void;
 }) {
   const [draft, setDraft] = useState(card.text);
   const [uploading, setUploading] = useState(false);
-  const fileRef = useRef<HTMLInputElement | null>(null);
+  const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
   const timerRef = useRef<number | null>(null);
 
   useEffect(() => { setDraft(card.text); }, [card.id]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -2103,25 +2325,17 @@ function CardDetail({
     timerRef.current = window.setTimeout(() => { timerRef.current = null; onSaveText(value); }, 700);
   };
 
-  const handleUpload = async (files: FileList | null) => {
-    if (!files || files.length === 0 || !card.folderId) return;
+  const handleUpload = async () => {
+    if (selectedFiles.length === 0 || uploading) return;
     setUploading(true);
     try {
-      let count = 0;
-      for (const original of Array.from(files)) {
-        let file = original;
-        if (isCompressibleImage(original)) {
-          try { file = (await compressImageForUpload(original)).file; } catch { file = original; }
-        }
-        await uploadNasFile(workspaceId, card.folderId, file, user, githubConfig);
-        count += 1;
-      }
-      onToast(`파일 ${count}개를 카드 폴더에 올렸습니다.`);
+      const result = await onAttachPhotos(selectedFiles);
+      // 실패한 사진만 남겨 바로 다시 올릴 수 있게 한다.
+      setSelectedFiles(result.failedFiles);
     } catch (err) {
-      onToast(err instanceof Error ? err.message : '업로드에 실패했습니다.', 'error');
+      onToast(err instanceof Error ? err.message : '사진 업로드에 실패했습니다. 선택한 사진은 남겨뒀습니다.', 'error');
     } finally {
       setUploading(false);
-      if (fileRef.current) fileRef.current.value = '';
     }
   };
 
@@ -2154,7 +2368,7 @@ function CardDetail({
 
       {kids.length === 0 && (
         <p className="text-xs sm:text-sm text-slate-400">
-          {card.folderId ? '연결된 폴더가 비어 있습니다.' : '연결된 폴더가 없습니다. 작업사진 폴더가 생기면 카드로 뜨고, 아래에서 기존 폴더를 골라 연결할 수도 있습니다.'}
+          {card.folderId ? '연결된 폴더가 비어 있습니다.' : '연결된 폴더가 없습니다. 사진을 첨부하면 작업사진 폴더를 만들어 연결합니다.'}
         </p>
       )}
 
@@ -2192,16 +2406,18 @@ function CardDetail({
       )}
 
       <div className="flex gap-2 flex-wrap">
-        {canEdit && card.folderId && (
-          <>
-            <button type="button" disabled={uploading} onClick={() => fileRef.current?.click()}
-              className="flex items-center gap-1.5 h-10 px-3.5 rounded-lg bg-blue-600 text-white text-sm font-bold hover:bg-blue-700 disabled:opacity-50">
-              {uploading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileUp className="w-3.5 h-3.5" />}
-              사진·파일 올리기
-            </button>
-            <input ref={fileRef} type="file" multiple className="hidden"
-              onChange={(e) => void handleUpload(e.target.files)} />
-          </>
+        {canEdit && (
+          <div className="w-full space-y-2">
+            <PhotoAttachPicker files={selectedFiles} onChange={setSelectedFiles} disabled={uploading}
+              label="사진·파일 여러 개 첨부" accept="image/*,.pdf,.xlsx,.xls,.hwp,.hwpx" />
+            {selectedFiles.length > 0 && (
+              <button type="button" disabled={uploading} onClick={() => void handleUpload()}
+                className="flex items-center gap-1.5 h-11 px-4 rounded-xl bg-blue-600 text-white text-sm font-bold hover:bg-blue-700 disabled:opacity-50">
+                {uploading ? <Loader2 className="w-4 h-4 animate-spin" /> : <FileUp className="w-4 h-4" />}
+                {uploading ? '올리는 중…' : `선택한 ${selectedFiles.length}개 올리기`}
+              </button>
+            )}
+          </div>
         )}
         {canEdit && (
           <div className="ml-auto flex gap-2">

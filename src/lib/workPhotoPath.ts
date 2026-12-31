@@ -169,3 +169,22 @@ export function resolveWorkPhotoPathPreview(nodes: NasNode[], date: Date): WorkP
     datePrefix: workDatePrefix(date),
   };
 }
+
+
+/** 카드 제목을 폴더 이름으로 쓸 수 있게 정리합니다. 카드 제목 자체는 바꾸지 않습니다. */
+export function sanitizeWorkFolderTitle(title: string): string {
+  const cleaned = String(title ?? '')
+    .replace(/[\\/:*?"<>|\u0000-\u001f]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/[. ]+$/g, '');
+  return cleaned || '작업';
+}
+
+/** 날짜 키(YYYY-MM-DD) 기준 작업 폴더 이름. 제목 변경 시 폴더 이름 연동에도 씁니다. */
+export function buildWorkFolderTitleForDateKey(title: string, dateKey: string): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateKey);
+  if (!m) return buildWorkFolderTitle(sanitizeWorkFolderTitle(title), new Date());
+  const date = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  return buildWorkFolderTitle(sanitizeWorkFolderTitle(title), date);
+}

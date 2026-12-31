@@ -3,6 +3,7 @@ import test from 'node:test';
 import {
   DAILY_WORK_FOLDER_DEFAULT,
   buildWorkFolderTitle,
+  buildWorkFolderTitleForDateKey,
   findDailyWorkFolder,
   findMonthFolder,
   formatWorkPhotoPathLabel,
@@ -160,4 +161,11 @@ test('미리보기 경로: 기존 폴더가 있으면 그 이름을, 없으면 �
     }),
     '1일작업 / 2026-12 / 21일 변압기 점검'
   );
+});
+
+
+test('카드 제목 변경 시 폴더 이름: 날짜 접두사와 금지 문자 정리', () => {
+  assert.equal(buildWorkFolderTitleForDateKey('새 제목', '2027-01-04'), '4일 새 제목');
+  assert.equal(buildWorkFolderTitleForDateKey('점검/수리:완료', '2026-12-31'), '31일 점검 수리 완료');
+  assert.equal(buildWorkFolderTitleForDateKey('31일 새 제목', '2026-12-31'), '31일 새 제목');
 });
