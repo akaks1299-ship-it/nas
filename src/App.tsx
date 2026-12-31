@@ -14,6 +14,7 @@ import type {
   ActivityLog,
   GitHubStorageConfig,
   NasNode,
+  FacilityTab,
   NavSection,
   ShareLink,
   StorageEngine,
@@ -149,6 +150,7 @@ function NasWorkspaceApp() {
   const [activities, setActivities] = useState<ActivityLog[]>([]);
 
   const [activeNav, setActiveNav] = useState<NavSection>('drive');
+  const [facilityTab, setFacilityTab] = useState<FacilityTab>('cards');
   const [currentFolderId, setCurrentFolderId] = useState<string>('root');
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -1341,6 +1343,8 @@ function NasWorkspaceApp() {
           setActiveNav(nav);
           if (nav !== 'drive') setSelectedNodeId(null);
         }}
+        facilityTab={facilityTab}
+        onSelectFacilityTab={(tab) => { setFacilityTab(tab); setActiveNav('facility'); setSelectedNodeId(null); }}
         onSelectWorkspace={handleSelectWorkspace}
         onSignOut={() => void signOutUser()}
         counts={counts}
@@ -1510,6 +1514,8 @@ function NasWorkspaceApp() {
                   nodes={nodes}
                   onToast={showToast}
                   onOpenFolder={(folderId) => { setCurrentFolderId(folderId); setSelectedNodeId(null); setActiveNav('drive'); }}
+                  tab={facilityTab}
+                  onTabChange={setFacilityTab}
                 />
               )}
 

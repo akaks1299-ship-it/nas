@@ -41,7 +41,7 @@ import {
   Wallet,
   X,
 } from 'lucide-react';
-import type { GitHubStorageConfig, NasNode } from '../types/nas';
+import type { FacilityTab, GitHubStorageConfig, NasNode } from '../types/nas';
 import { db } from '../lib/firebase';
 import { trashOrRestoreNode, uploadNasFile } from '../lib/nasService';
 import { compressImageForUpload, isCompressibleImage } from '../lib/imageCompression';
@@ -142,6 +142,8 @@ interface FacilityViewProps {
   nodes: NasNode[];
   onToast: (message: string, kind?: 'default' | 'error') => void;
   onOpenFolder?: (folderId: string) => void;
+  tab: FacilityTab;
+  onTabChange: (tab: FacilityTab) => void;
 }
 
 const MAX_TEXT_LENGTH = 20000;
@@ -231,14 +233,14 @@ function parseTemplate(id: string, data: Record<string, unknown>): FacilityTempl
 }
 
 export function FacilityView({
-  workspaceId, user, nickname, canEdit, githubConfig, nodes, onToast, onOpenFolder,
+  workspaceId, user, nickname, canEdit, githubConfig, nodes, onToast, onOpenFolder, tab, onTabChange,
 }: FacilityViewProps) {
   const [settings, setSettings] = useState<FacilitySettings>(DEFAULT_FACILITY_SETTINGS);
   const [stored, setStored] = useState<FacilityCard[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [loadError, setLoadError] = useState(false);
   const [selected, setSelected] = useState<string>(() => todayKey());
-  const [tab, setTab] = useState<'cards' | 'calendar' | 'expense'>('cards');
+  const setTab = onTabChange;
   const [calCursor, setCalCursor] = useState(() => {
     const now = new Date();
     return { year: now.getFullYear(), month: now.getMonth() };
@@ -359,6 +361,13 @@ export function FacilityView({
   const requestCalScroll = (date: string) => {
     pendingCalScrollRef.current = { date, until: Date.now() + 1500 };
   };
+  const prevTabRef = useRef(tab);
+  useEffect(() => {
+    const prev = prevTabRef.current;
+    prevTabRef.current = tab;
+    if (tab === 'calendar' && prev !== 'calendar') enterCalendar();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab]);
   const enterCalendar = () => {
     const now = new Date();
     const cur = { year: now.getFullYear(), month: now.getMonth() };
@@ -1241,8 +1250,8 @@ export function FacilityView({
 
   return (
     <div ref={facilityScrollRef} onScroll={onFacilityScroll} className="flex-1 min-w-0 overflow-y-auto">
-      <div className="max-w-3xl px-3 sm:px-4 mx-auto pt-4">
-        <div className="flex items-center gap-2 flex-nowrap overflow-x-auto">
+      <div className="sticky top-0 z-40 bg-slate-50/95 backdrop-blur border-b border-slate-200">
+        <div className="max-w-3xl px-3 sm:px-4 mx-auto py-2.5 flex items-center gap-2 flex-nowrap overflow-x-auto">
           <h1 className="text-xl font-bold text-slate-900 mr-1 shrink-0">시설관리</h1>
           {tabButton('cards', '오늘 업무', ClipboardList)}
           {tabButton('calendar', '달력', CalendarDays)}
@@ -1570,7 +1579,7 @@ export function FacilityView({
 
         {tab === 'calendar' && (
           <section className="bg-white border border-slate-200 rounded-2xl p-3 sm:p-4 space-y-3">
-            <div className="sticky top-0 z-20 bg-white/95 backdrop-blur flex items-center gap-1.5 flex-wrap py-2 -my-1">
+            <div className="sticky top-[57px] z-20 bg-white/95 backdrop-blur flex items-center gap-1.5 flex-wrap py-2 -my-1">
               <button type="button" aria-label="이전 달"
                 onClick={() => jumpCalMonth(-1)}
                 className="p-1.5 text-slate-500 hover:text-slate-900 rounded-md"><ChevronLeft className="w-6 h-6" /></button>

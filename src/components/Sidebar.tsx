@@ -1,6 +1,8 @@
 import type { User } from 'firebase/auth';
 import {
   ChevronDown,
+  CalendarDays,
+  ChevronRight,
   ClipboardList,
   Clock,
   FolderOpen,
@@ -12,11 +14,12 @@ import {
   Star,
   Trash2,
   Users,
+  Wallet,
   X,
   Zap,
 } from 'lucide-react';
 import { useState } from 'react';
-import type { NavSection, StorageEngine, UserMembershipRef, Workspace, WorkspaceRole } from '../types/nas';
+import type { FacilityTab, NavSection, StorageEngine, UserMembershipRef, Workspace, WorkspaceRole } from '../types/nas';
 import type { OneDriveQuota } from '../lib/onedriveStorage';
 import { formatBytes, getRoleLabel } from '../lib/validation';
 import { InstallAppButton } from './InstallAppButton';
@@ -29,6 +32,8 @@ interface SidebarProps {
   currentRole: WorkspaceRole | null;
   activeNav: NavSection;
   onSelectNav: (nav: NavSection) => void;
+  facilityTab: FacilityTab;
+  onSelectFacilityTab: (tab: FacilityTab) => void;
   onSelectWorkspace: (workspaceId: string) => void;
   onSignOut: () => void;
   storageEngine?: StorageEngine;
@@ -69,6 +74,8 @@ export function Sidebar({
   currentRole,
   activeNav,
   onSelectNav,
+  facilityTab,
+  onSelectFacilityTab,
   onSelectWorkspace,
   onSignOut,
   counts,
@@ -81,6 +88,7 @@ export function Sidebar({
   onTitleClick,
 }: SidebarProps) {
   const [switcherOpen, setSwitcherOpen] = useState(false);
+  const [facilityOpen, setFacilityOpen] = useState(true);
   const engineLabel =
     storageEngine === 'onedrive'
       ? 'Microsoft OneDrive'
@@ -203,11 +211,13 @@ export function Sidebar({
           {driveItems.map((item) => {
             const Icon = item.icon;
             const active = activeNav === item.id;
+            const isFacility = item.id === 'facility';
             return (
+              <div key={item.id}>
               <button
-                key={item.id}
                 type="button"
                 onClick={() => {
+                  if (isFacility) setFacilityOpen(true);
                   onSelectNav(item.id);
                   onCloseMobile();
                 }}
@@ -230,7 +240,43 @@ export function Sidebar({
                     {item.count}
                   </span>
                 )}
+                {isFacility && (
+                  <span
+                    role="button"
+                    aria-label={facilityOpen ? '시설관리 하위 메뉴 접기' : '시설관리 하위 메뉴 열기'}
+                    onClick={(e) => { e.stopPropagation(); setFacilityOpen((v) => !v); }}
+                    className="p-0.5 -mr-1 shrink-0"
+                  >
+                    {facilityOpen ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
+                  </span>
+                )}
               </button>
+              {isFacility && facilityOpen && (
+                <div className="ml-6 mt-0.5 space-y-0.5 border-l border-slate-200 pl-2">
+                  {([
+                    { id: 'cards', label: '오늘 업무', icon: ClipboardList },
+                    { id: 'calendar', label: '달력', icon: CalendarDays },
+                    { id: 'expense', label: '지출', icon: Wallet },
+                  ] as { id: FacilityTab; label: string; icon: typeof ClipboardList }[]).map((sub) => {
+                    const SubIcon = sub.icon;
+                    const subActive = activeNav === 'facility' && facilityTab === sub.id;
+                    return (
+                      <button
+                        key={sub.id}
+                        type="button"
+                        onClick={() => { onSelectFacilityTab(sub.id); onCloseMobile(); }}
+                        className={`w-full px-2.5 py-1.5 rounded-lg text-sm flex items-center gap-2 transition-colors ${
+                          subActive ? 'bg-blue-600 text-white font-bold' : 'text-slate-600 hover:bg-slate-100'
+                        }`}
+                      >
+                        <SubIcon className="w-3.5 h-3.5 shrink-0" />
+                        <span className="truncate">{sub.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+              </div>
             );
           })}
         </div>
