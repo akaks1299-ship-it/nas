@@ -648,6 +648,75 @@ export const KOREA_HOLIDAYS: Record<string,string> = {
 export function holidayFor(dateKey: string): string { return KOREA_HOLIDAYS[dateKey] ?? ''; }
 
 /**
+ * 주간 목표 게이지 (v94)
+ * - 1단계: 사진이 실제로 연결된 일일 작업 1개
+ * - 2단계: 사진이 실제로 연결된 일일 작업 2개
+ * - 3단계: 금요일(금요일이 법정공휴일이면 목요일) 안전점검·클린데이 사진
+ * 사진이 없거나, 휴지통·개인·미등록(아직 반영 안 된) 카드는 세지 않는다.
+ * 같은 날짜·같은 제목 중복 카드도 한 번만 센다.
+ */
+export interface WeeklyGoalCard {
+  date: string;
+  title: string;
+  kind?: FacilityKind;
+  hasPhoto: boolean;
+  trashedAt?: string;
+  isPrivate?: boolean;
+  companyStatus?: '' | 'waiting' | 'uploaded';
+}
+export interface WeeklyGoalProgress {
+  weekStart: string; // 월요일
+  weekEnd: string; // 금요일
+  cleanDate: string; // 금요일, 금요일 공휴일이면 목요일
+  dailyPhotoCount: number; // 중복·미반영 제외 실제 개수
+  dailySteps: number; // 0~2
+  cleanDone: boolean;
+  completedSteps: number; // 0~3
+  totalSteps: 3;
+  percent: number;
+}
+export function weeklyGoalProgress(cards: WeeklyGoalCard[], dateKey: string): WeeklyGoalProgress {
+  const weekStart = mondayOf(dateKey);
+  const weekEnd = addDaysKey(weekStart, 4); // 금요일
+  const cleanDate = holidayFor(weekEnd) ? addDaysKey(weekEnd, -1) : weekEnd;
+  const seen = new Set<string>();
+  let dailyPhotoCount = 0;
+  let cleanDone = false;
+  for (const card of cards) {
+    if (!card.hasPhoto || card.trashedAt || card.isPrivate || card.companyStatus === 'waiting') continue;
+    if (card.date < weekStart || card.date > weekEnd) continue;
+    const titleKey = normalizeCardTitleKey(card.title);
+    const dedupeKey = `${card.date}|${titleKey}`;
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+    const compactTitle = card.title.replace(/\s+/g, '');
+    const isCleanSafety = card.kind === '클린데이' || /클린데이|안전점검/.test(compactTitle);
+    if (card.date === cleanDate && isCleanSafety) cleanDone = true;
+    if (
+      card.kind === '일일'
+      && !isCleanSafety
+      && !isWeeklyReportTitle(card.title)
+      && !/작업계획서|휴가|반차|공가/.test(compactTitle)
+    ) {
+      dailyPhotoCount += 1;
+    }
+  }
+  const dailySteps = Math.min(2, dailyPhotoCount);
+  const completedSteps = dailySteps + (cleanDone ? 1 : 0);
+  return {
+    weekStart,
+    weekEnd,
+    cleanDate,
+    dailyPhotoCount,
+    dailySteps,
+    cleanDone,
+    completedSteps,
+    totalSteps: 3,
+    percent: Math.round((completedSteps / 3) * 100),
+  };
+}
+
+/**
  * 시설관리 지출 (v58) — 경남 지출정리
  * ------------------------------------------------------------------
  * 데이터 구조: workspaces/{id}/facilityExpenses/{expenseId}

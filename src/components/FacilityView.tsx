@@ -79,6 +79,8 @@ import {
   normalizeCardTitleKey,
   planDuplicateCardCleanup,
   isCompanyWaiting,
+  weeklyGoalProgress,
+  type WeeklyGoalCard,
   weeklyReportNextDate,
   sortCards,
   templateDueOn,
@@ -290,6 +292,7 @@ export function FacilityView({
   const [seedDone, setSeedDone] = useState(false);
   const [leaves, setLeaves] = useState<Record<string, DutyLeave[]>>({});
   const [monthCards, setMonthCards] = useState<FacilityCard[]>([]);
+  const [weekCards, setWeekCards] = useState<FacilityCard[]>([]);
   const [showWeekend, setShowWeekend] = useState<boolean>(() => { const v = localStorage.getItem('facility-show-weekend-v69'); return v === null ? window.innerWidth >= 640 : v === '1'; });
   const [privateOnly, setPrivateOnly] = useState(false);
   const [cardMenu, setCardMenu] = useState<{ card: FacilityCard; x: number; y: number } | null>(null);
@@ -480,6 +483,22 @@ export function FacilityView({
       setLoadError(false);
     }, () => { setLoaded(true); setLoadError(true); });
   }, [workspaceId, selected]);
+
+  // 주간 목표 게이지: 선택 날짜가 속한 주(월~금) 카드를 항상 구독한다
+  const selectedWeekStart = mondayOf(selected);
+  useEffect(() => {
+    const q = query(
+      collection(db, 'workspaces', workspaceId, 'facilityCards'),
+      where('date', '>=', selectedWeekStart),
+      where('date', '<=', addDaysKey(selectedWeekStart, 4)),
+      limit(500),
+    );
+    return onSnapshot(q, (snap) => {
+      const next: FacilityCard[] = [];
+      snap.forEach((d) => { const c = parseCard(d.id, d.data()); if (c && !c.trashedAt) next.push(c); });
+      setWeekCards(next);
+    }, () => undefined);
+  }, [workspaceId, selectedWeekStart]);
 
   useEffect(() => onSnapshot(
     query(collection(db, 'workspaces', workspaceId, 'facilityTemplates'), limit(300)),
@@ -892,6 +911,46 @@ export function FacilityView({
     nodes.filter((n) => n.parentId === folderId && !n.isTrashed)
       .sort((a, b) => a.name.localeCompare(b.name, 'ko'));
 
+  // 주간 목표: 실제로 사진이 연결된 카드만 센다.
+  // 저장 카드에 폴더가 없어도 같은 날짜·제목의 작업사진 폴더가 있으면 사진 있음으로 합친다.
+  const weeklyGoal = useMemo(() => {
+    const folderHasPhoto = (folderId: string) => nodes.some((n) =>
+      n.parentId === folderId && !n.isTrashed && n.type === 'file'
+      && ((n.mimeType ?? '').startsWith('image/')
+        || /\.(png|jpe?g|gif|webp|svg|bmp|ico|heic|heif|avif)$/i.test(n.name)));
+    const list: WeeklyGoalCard[] = weekCards.map((c) => ({
+      date: c.date, title: c.title, kind: c.kind,
+      hasPhoto: !!c.folderId && folderHasPhoto(c.folderId),
+      trashedAt: c.trashedAt, isPrivate: c.isPrivate, companyStatus: c.companyStatus,
+    }));
+    const linkedFolderIds = new Set(weekCards.map((c) => c.folderId).filter(Boolean));
+    const dailyFolder = findDailyWorkFolder(nodes);
+    if (dailyFolder) {
+      for (let offset = 0; offset < 5; offset += 1) {
+        const date = addDaysKey(selectedWeekStart, offset);
+        const dateObjForMonth = parseDateKey(date);
+        if (!dateObjForMonth) continue;
+        const monthFolder = findMonthFolder(nodes, dailyFolder.id, dateObjForMonth);
+        if (!monthFolder) continue;
+        for (const folder of nodes) {
+          if (folder.type !== 'folder' || folder.isTrashed || folder.parentId !== monthFolder.id) continue;
+          if (!isWorkFolderForDate(folder.name, date) || linkedFolderIds.has(folder.id)) continue;
+          if (!folderHasPhoto(folder.id)) continue;
+          const title = cardTitleFromFolder(folder.name, date);
+          const same = list.find((c) => c.date === date
+            && normalizeCardTitleKey(c.title) === normalizeCardTitleKey(title));
+          if (same) {
+            same.hasPhoto = true;
+          } else {
+            const inferred = inferFacilityClassification(title, '기타', '추가');
+            list.push({ date, title, kind: inferred.kind, hasPhoto: true });
+          }
+        }
+      }
+    }
+    return weeklyGoalProgress(list, selected);
+  }, [weekCards, nodes, selected, selectedWeekStart]);
+
 
   // 옛 카드에 긴 제목·내용 등 규칙에 안 맞는 값이 있으면 휴지통 이동(수정)까지 막힌다.
   // 삭제·복구 때는 값을 규칙 범위로 정리해서 저장한다 (v85).
@@ -1259,6 +1318,37 @@ export function FacilityView({
         </div>
       </div>
       <div className={`${tab === 'calendar' || tab === 'expense' ? 'max-w-none px-1 sm:px-3' : 'max-w-3xl px-3 sm:px-4'} mx-auto py-4 space-y-3`}>
+
+        <section aria-label="주간 목표" className="max-w-3xl mx-auto w-full bg-white border border-slate-200 rounded-2xl px-4 py-3 shadow-sm">
+          <div className="flex items-center gap-2 flex-wrap">
+            <h2 className="text-base sm:text-lg font-extrabold text-slate-900">주간 목표</h2>
+            <span className="text-xs sm:text-sm font-bold text-slate-500">
+              {formatDateLabel(weeklyGoal.weekStart)} ~ {formatDateLabel(weeklyGoal.weekEnd)}
+            </span>
+            <span className={`ml-auto text-sm sm:text-base font-extrabold ${weeklyGoal.completedSteps === 3 ? 'text-teal-700' : 'text-slate-700'}`}>
+              {weeklyGoal.completedSteps === 3 ? '완성' : `${weeklyGoal.completedSteps}/3`} · {weeklyGoal.percent}%
+            </span>
+          </div>
+          <div className="mt-2.5 flex gap-1.5" role="progressbar" aria-label="주간 목표 진행률"
+            aria-valuemin={0} aria-valuemax={3} aria-valuenow={weeklyGoal.completedSteps}>
+            {[
+              { label: '사진 1개', done: weeklyGoal.dailySteps >= 1, color: 'bg-amber-400' },
+              { label: '작업 사진 2개', done: weeklyGoal.dailySteps >= 2, color: 'bg-orange-400' },
+              { label: '안전점검·클린데이', done: weeklyGoal.cleanDone, color: 'bg-teal-500' },
+            ].map((step) => (
+              <div key={step.label} className="flex-1 min-w-0">
+                <div className={`h-3 rounded-full transition-colors ${step.done ? step.color : 'bg-slate-200'}`} />
+                <p className={`mt-1 text-center text-[11px] sm:text-xs font-bold truncate ${step.done ? 'text-slate-900' : 'text-slate-400'}`}>
+                  {step.done ? '✓ ' : ''}{step.label}
+                </p>
+              </div>
+            ))}
+          </div>
+          <p className="mt-1.5 text-xs sm:text-sm text-slate-500">
+            일일 사진 {Math.min(2, weeklyGoal.dailyPhotoCount)}/2 · 안전점검·클린데이 {formatDateLabel(weeklyGoal.cleanDate)} {weeklyGoal.cleanDone ? '사진 있음' : '사진 대기'}
+            <span className="text-slate-400"> · 미등록·사진 없는 카드는 제외</span>
+          </p>
+        </section>
 
         {loadError && (
           <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">

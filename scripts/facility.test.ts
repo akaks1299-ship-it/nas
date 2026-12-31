@@ -346,3 +346,45 @@ test('연속 달력: 월 경계 빈칸 없이 31일 다음에 바로 1일 (v90)'
   assert.ok(weekdays.every((k) => ![0, 6].includes(new Date(k + 'T00:00:00').getDay())));
   assert.equal(weekdays[weekdays.indexOf('2026-12-31') + 1], '2027-01-01');
 });
+
+import { weeklyGoalProgress, type WeeklyGoalCard } from '../src/lib/facility.ts';
+test('주간 목표 게이지: 사진 1개 → 작업 사진 2개 → 안전점검·클린데이 (v94)', () => {
+  const daily = (date: string, title: string, extra: Partial<WeeklyGoalCard> = {}): WeeklyGoalCard => ({
+    date, title, kind: '일일', hasPhoto: true, ...extra,
+  });
+  // 2027-01-04(월)~01-08(금) 주
+  assert.equal(weeklyGoalProgress([], '2027-01-06').completedSteps, 0);
+  assert.equal(weeklyGoalProgress([daily('2027-01-04', '화장실 점검')], '2027-01-06').percent, 33);
+  const two = [daily('2027-01-04', '화장실 점검'), daily('2027-01-05', '등기구 점검')];
+  assert.equal(weeklyGoalProgress(two, '2027-01-06').completedSteps, 2);
+  const full = [...two, daily('2027-01-08', '안전점검 및 클린데이 : 승강기 기계실')];
+  const done = weeklyGoalProgress(full, '2027-01-06');
+  assert.equal(done.completedSteps, 3);
+  assert.equal(done.percent, 100);
+  assert.equal(done.cleanDate, '2027-01-08');
+  // 안전점검·클린데이는 일일 사진 2개에 같이 세지 않는다
+  assert.equal(weeklyGoalProgress([daily('2027-01-08', '안전점검 및 클린데이')], '2027-01-08').dailyPhotoCount, 0);
+  // 사진 없음·미등록(미반영)·개인·휴지통·중복은 제외
+  const excluded = [
+    daily('2027-01-04', '사진 없음', { hasPhoto: false }),
+    daily('2027-01-04', '미등록 작업', { companyStatus: 'waiting' }),
+    daily('2027-01-05', '개인 작업', { isPrivate: true }),
+    daily('2027-01-05', '삭제 작업', { trashedAt: '2027-01-05T00:00:00.000Z' }),
+    daily('2027-01-06', '같은 작업'),
+    daily('2027-01-06', '같은작업'),
+  ];
+  assert.equal(weeklyGoalProgress(excluded, '2027-01-06').dailyPhotoCount, 1);
+  // 금요일이 공휴일이면 목요일 클린데이·안전점검 사진으로 완성 (2026-12-25 성탄절 금요일)
+  const holidayWeek = [
+    daily('2026-12-21', '점검 1'),
+    daily('2026-12-22', '점검 2'),
+    { date: '2026-12-24', title: '클린데이', kind: '클린데이' as const, hasPhoto: true },
+  ];
+  const holidayDone = weeklyGoalProgress(holidayWeek, '2026-12-23');
+  assert.equal(holidayDone.cleanDate, '2026-12-24');
+  assert.equal(holidayDone.completedSteps, 3);
+  // 금요일이 공휴일이 아닌 주에 목요일 클린데이는 마지막 단계를 채우지 않는다
+  assert.equal(weeklyGoalProgress([
+    { date: '2027-01-07', title: '클린데이', kind: '클린데이' as const, hasPhoto: true },
+  ], '2027-01-06').cleanDone, false);
+});
