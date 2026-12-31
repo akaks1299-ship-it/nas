@@ -1646,7 +1646,10 @@ export function FacilityView({
                         if (card.date !== key && canEdit) { void patchCard(card, { date: key }); onToast(`'${card.title}' 날짜를 ${key}로 옮겼습니다.`); }
                         setSelected(key); return;
                       }
-                      setSelected(key); setOpenId(null); setTab('cards');
+                      setSelected(key);
+                      // 모바일: 카드 제목 대신 개수만 보이므로 누르면 날짜별 팝업으로 본다.
+                      if (window.innerWidth < 640) { setDayListDate(key); return; }
+                      setOpenId(null); setTab('cards');
                     }}
                     className={`relative scroll-mt-32 rounded-lg border-2 px-1.5 py-1.5 text-left min-h-[92px] sm:min-h-[148px] cursor-pointer transition-colors overflow-hidden ${
                       dragOverDate === key ? 'bg-slate-100 border-slate-400'
@@ -1681,8 +1684,16 @@ export function FacilityView({
                         {l.who} {l.note || '휴가'}
                       </span>
                     ))}
-                    {/* 모든 카드 제목 표시 (모바일·큰 화면, 숨김/개수 없음) */}
-                    <span className="block">
+                    {/* 모바일: 당직·휴가자만 표시하고 나머지는 개수만, 누르면 팝업 */}
+                    {(dayCards.length + (monday ? 1 : 0)) > 0 && (
+                      <button type="button"
+                        onClick={(e) => { e.stopPropagation(); setSelected(key); setDayListDate(key); }}
+                        className="sm:hidden block w-full text-center text-[13px] font-extrabold text-slate-700 bg-slate-100 rounded px-1 py-1.5 mt-1.5">
+                        카드 {dayCards.length + (monday ? 1 : 0)}개
+                      </button>
+                    )}
+                    {/* 큰 화면: 모든 카드 제목 표시 */}
+                    <span className="hidden sm:block">
                       {monday && (
                         <button type="button"
                           onClick={(e) => { e.stopPropagation(); setModalWaterDate(key); }}
