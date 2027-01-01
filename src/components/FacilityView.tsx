@@ -85,19 +85,17 @@ import {
   weeklyReportDeletedId,
   isWeeklyReportDeletedId,
   autoFolderCardSuppressedByTrash,
-  weeklyTitleFromNodeName,
-  weeklyDateFromNodePath,
   inferFacilityClassification,
   normalizeCardTitleKey,
   planDuplicateCardCleanup,
   isCompanyWaiting,
   weeklyGoalProgress,
   type WeeklyGoalCard,
-  weeklyReportNextDate,
   sortCards,
   templateDueOn,
   planTemplatePrecreate,
   futureTemplateCardsToTrash,
+  disabledTemplateCardsToTrash,
   groupTemplatesByCategory,
   templateDeletedId,
   isDeletedRecordId,
@@ -745,27 +743,9 @@ export function FacilityView({
       }
     }), [workspaceId, user.uid, onToast]);
 
-  // 노션 템플릿 주기 반영: 아직 주기 없음+꺼짐인 노션 템플릿만 추정 주기로 켠다 (한 번만)
-  const cycleMigratedRef = useRef(false);
-  useEffect(() => {
-    if (!canEdit || cycleMigratedRef.current || templates.length === 0) return;
-    if (localStorage.getItem(`facility-template-cycles-v71-${workspaceId}`)) return;
-    cycleMigratedRef.current = true;
-    void (async () => {
-      try {
-        for (const t of templates) {
-          const inferred = t.notionId ? NOTION_TEMPLATE_CYCLES[t.notionId] : undefined;
-          if (!inferred || t.trashedAt || t.cycle !== 'none' || t.enabled) continue;
-          await updateDoc(doc(db, 'workspaces', workspaceId, 'facilityTemplates', t.id), {
-            cycle: inferred.cycle, cycleDay: inferred.cycleDay,
-            cycleBaseDate: inferred.cycleBaseDate, enabled: true,
-            updatedBy: nickname || '팀원', updatedAt: serverTimestamp(),
-          });
-        }
-        localStorage.setItem(`facility-template-cycles-v71-${workspaceId}`, '1');
-      } catch { cycleMigratedRef.current = false; }
-    })();
-  }, [templates, canEdit, workspaceId, nickname]);
+  // 노션 템플릿 추정 주기 반영(v71)은 끝났다. 기기마다 따로 도는
+  // 마이그레이션을 남겨두면, 다른 기기에서 처음 열 때 사용자가 꺼둔
+  // 템플릿을 다시 켜 버릴 수 있어 제거했다 (v103M2).
 
   // 노션 시드: 없는 문서만 넣는다 (결정적 ID, 사용자 수정 덮지 않음)
   useEffect(() => {
@@ -988,6 +968,29 @@ export function FacilityView({
         const extraSnap = await getDocs(query(col, where('date', '==', extraDate), limit(200)));
         extraSnap.forEach((d) => { const c = parseCard(d.id, d.data()); if (c) existing.push(c); });
       }
+      // 꺼진 템플릿이 끄기 전에 미리 만들어 둔 오늘 이후 카드는 휴지통으로
+      // 보낸다 (v103M2). 끈 뒤에도 2주치가 남아 있던 문제의 정리다.
+      // 켜진 템플릿이라도 주기가 바뀌어 이제 안 맞는 미래 카드는 함께 정리한다.
+      const trashById = new Map<string, FacilityCard>();
+      for (const c of disabledTemplateCardsToTrash(existing, templates, today)) trashById.set(c.id, c);
+      for (const t of templates) {
+        if (t.trashedAt || !t.enabled || t.cycle === 'none') continue;
+        for (const c of futureTemplateCardsToTrash(existing, t, today,
+          (date) => renderTemplate(t.text, date, dutyForDate(date, settings)))) {
+          trashById.set(c.id, c);
+        }
+      }
+      for (const c of trashById.values()) {
+        try {
+          await updateDoc(doc(col, c.id), {
+            trashedAt: new Date().toISOString(), trashedBy: (nickname || '팀원').slice(0, 50),
+            updatedBy: (nickname || '팀원').slice(0, 50), updatedAt: serverTimestamp(),
+          });
+        } catch { /* 정리 실패한 카드는 다음에 열 때 다시 시도한다 */ }
+      }
+      if (trashById.size > 0) {
+        onToast(`꺼진 템플릿의 미리 만든 카드 ${trashById.size}개를 휴지통으로 보냈습니다.`);
+      }
       const plan = planTemplatePrecreate(templates, existing, today, extraDate || undefined);
       for (const item of plan) {
         if (autoRef.current.has(item.id)) continue;
@@ -1013,110 +1016,10 @@ export function FacilityView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [templates, selected, canEdit, settingsLoaded, workspaceId, nickname]);
 
-  // '주간 보고' 카드가 있으면 다음 주 같은 요일에 그대로 추가 (2차 분류 일일, 중복 방지)
-  const weeklyRef = useRef<Set<string>>(new Set());
-  useEffect(() => {
-    if (!canEdit || !loaded) return;
-    const folderCards: FacilityCard[] = nodes
-      .filter((n) => n.type === 'folder' && !n.isTrashed && isWorkFolderForDate(n.name, selected))
-      .map((n) => ({ id: `auto:${n.id}`, date: selected, title: cardTitleFromFolder(n.name, selected),
-        folderId: n.id, text: '', done: false, order: 1000, source: 'workPhoto' as const, auto: true,
-        category: '기타' as FacilityCategory, kind: '일일' as FacilityKind, notionId: '', templateId: '' }));
-    for (const c of [...stored, ...folderCards]) {
-      if (c.trashedAt || !isWeeklyReportTitle(c.title)) continue;
-      const nextDate = weeklyReportNextDate(c.date);
-      const id = `weekly-report-${nextDate}`;
-      if (weeklyRef.current.has(id)) continue;
-      weeklyRef.current.add(id);
-      void (async () => {
-        const ref = doc(db, 'workspaces', workspaceId, 'facilityCards', id);
-        if ((await getDoc(ref)).exists()) return;
-        // 지운 기록이 있으면 다시 만들지 않는다 (v101M2)
-        if ((await getDoc(doc(db, 'workspaces', workspaceId, 'facilityCards', weeklyReportDeletedId(nextDate)))).exists()) return;
-        // 다음 주에 이미 주간 보고 카드가 있으면 만들지 않는다
-        const snap = await getDocs(query(
-          collection(db, 'workspaces', workspaceId, 'facilityCards'),
-          where('date', '==', nextDate), limit(200)));
-        let exists = false;
-        snap.forEach((d) => { const cc = parseCard(d.id, d.data()); if (cc && isWeeklyReportTitle(cc.title)) exists = true; });
-        if (exists) return;
-        await setDoc(ref, {
-          date: nextDate, title: c.title, folderId: '', text: c.text,
-          done: false, order: c.order, source: 'manual',
-          category: c.category ?? '기타', kind: '일일',
-          notionId: '', templateId: '',
-          createdBy: nickname || '팀원', updatedBy: nickname || '팀원',
-          createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
-        });
-      })().catch(() => { weeklyRef.current.delete(id); onToast('주간작업 다음 주 카드를 만들지 못했습니다.', 'error'); });
-    }
-  }, [stored, nodes, selected, canEdit, loaded, workspaceId, nickname]);
-
-  // 주간작업: 원본 날짜를 열지 않아도 최근 카드를 훑어 다음 주 카드를 만든다.
-  // 원본이 카드가 아니라 NAS 폴더/파일에만 있어도 찾는다.
-  // (노드가 아직 안 불러와졌으면 기다린다 — 빈 목록으로 한 번 돌고 끝나면 안 됨)
-  const weeklyScanRef = useRef(false);
-  useEffect(() => {
-    if (!canEdit || weeklyScanRef.current || nodes.length === 0) return;
-    // 시설관리 메뉴를 오갈 때마다 최근 5주 카드를 다시 읽지 않게,
-    // 같은 브라우저 세션에서는 하루 한 번만 훑는다 (v98).
-    const scanKey = `facility-weekly-scan-${workspaceId}-${todayKey()}`;
-    try {
-      if (sessionStorage.getItem(scanKey)) return;
-    } catch { /* 저장소를 못 쓰면 기존처럼 훑는다 */ }
-    weeklyScanRef.current = true;
-    void (async () => {
-      const today = todayKey();
-      const snap = await getDocs(query(
-        collection(db, 'workspaces', workspaceId, 'facilityCards'),
-        where('date', '>=', addDaysKey(today, -21)), where('date', '<', addDaysKey(today, 14)), limit(600)));
-      const weekly: FacilityCard[] = [];
-      const weeklyAllDates = new Set<string>();
-      snap.forEach((d) => { const c = parseCard(d.id, d.data()); if (c && isWeeklyReportTitle(c.title)) { weeklyAllDates.add(c.date); if (!c.trashedAt) weekly.push(c); } });
-      // NAS 폴더/파일 원본
-      const byId = new Map(nodes.map((n) => [n.id, n]));
-      for (const n of nodes) {
-        if (n.isTrashed || !isWeeklyReportTitle(n.name)) continue;
-        const names: string[] = [n.name];
-        let cur = byId.get(n.parentId);
-        while (cur) { names.unshift(cur.name); cur = byId.get(cur.parentId); }
-        const created = n.createdAt?.toDate ? todayKey(n.createdAt.toDate()) : today;
-        const date = weeklyDateFromNodePath(names, created);
-        if (date < addDaysKey(today, -21) || date > addDaysKey(today, 7)) continue;
-        weekly.push({ id: `node:${n.id}`, date, title: weeklyTitleFromNodeName(n.name) || '주간작업',
-          folderId: n.type === 'folder' ? n.id : '', text: '', done: false, order: 1000,
-          source: 'manual', category: '기타', kind: '일일', notionId: '', templateId: '' });
-      }
-      // 같은 날짜 원본이 여럿이면 하나만
-      const seenDates = new Set<string>();
-      for (const c of weekly.sort((a, b) => b.date.localeCompare(a.date))) {
-        if (seenDates.has(c.date)) continue;
-        seenDates.add(c.date);
-        const nextDate = weeklyReportNextDate(c.date);
-        if (nextDate < addDaysKey(today, -7) || nextDate > addDaysKey(today, 14)) continue;
-        if (weeklyAllDates.has(nextDate)) continue;
-        const id = `weekly-report-${nextDate}`;
-        if (weeklyRef.current.has(id)) continue;
-        weeklyRef.current.add(id);
-        const ref = doc(db, 'workspaces', workspaceId, 'facilityCards', id);
-        if ((await getDoc(ref)).exists()) continue;
-        // 지운 기록이 있으면 다시 만들지 않는다 (v101M2)
-        if ((await getDoc(doc(db, 'workspaces', workspaceId, 'facilityCards', weeklyReportDeletedId(nextDate)))).exists()) continue;
-        await setDoc(ref, {
-          date: nextDate, title: c.title, folderId: '', text: c.text,
-          done: false, order: c.order, source: 'manual',
-          category: c.category ?? '기타', kind: '일일',
-          notionId: '', templateId: '',
-          companyStatus: '', materialDone: false, paymentDone: false, companyUploadedDate: '',
-          createdBy: nickname || '팀원', updatedBy: nickname || '팀원',
-          createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
-        });
-        onToast(`다음 주 주간작업 카드(${nextDate})를 추가했습니다.`);
-      }
-      try { sessionStorage.setItem(scanKey, '1'); } catch { /* 무시 */ }
-    })().catch(() => { weeklyScanRef.current = false; onToast('주간작업 다음 주 카드를 만들지 못했습니다.', 'error'); });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [canEdit, workspaceId, nickname, nodes]);
+  // 주간보고 카드는 자동으로 만들지 않는다 (v103M2).
+  // 예전에는 지난 주 카드·NAS 폴더를 보고 다음 주 카드를 만들었는데,
+  // 지워도 다음 주에 또 생겨 사용자가 원하지 않았다. 필요하면
+  // 템플릿 자동화에 주간보고 템플릿을 만들어 켜면 된다.
 
   const nodeById = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes]);
 
@@ -2864,36 +2767,42 @@ function TemplateManager({
   const patch = async (t: FacilityTemplate, p: Partial<FacilityTemplate>) => {
     try {
       await updateDoc(doc(col, t.id), { ...p, ...stamp });
-      // 끄거나 주기를 바꾸면 미리 만든 미래 카드 중 이제 안 맞는 것을 휴지통으로 보낸다 (v101M2).
-      // 완료·사진 폴더·내용을 고친 카드는 건드리지 않는다.
-      if ('enabled' in p || 'cycle' in p || 'cycleDay' in p || 'cycleBaseDate' in p || 'trashedAt' in p) {
-        const merged = { ...t, ...p };
-        const today = todayKey();
-        const snap = await getDocs(query(
-          collection(db, 'workspaces', workspaceId, 'facilityCards'),
-          where('templateId', '==', t.id), where('date', '>', today), limit(100)));
-        const future: FacilityCard[] = [];
-        snap.forEach((d) => { const c = parseCard(d.id, d.data()); if (c) future.push(c); });
-        const toTrash = futureTemplateCardsToTrash(future, merged, today,
+    } catch { onToast('템플릿 저장에 실패했습니다.', 'error'); return; }
+    // 끄거나 주기를 바꾸면 미리 만든 카드 중 이제 안 맞는 것을 휴지통으로 보낸다.
+    // 완료·사진 폴더가 붙은 카드는 건드리지 않는다.
+    if (!('enabled' in p || 'cycle' in p || 'cycleDay' in p || 'cycleBaseDate' in p || 'trashedAt' in p)) return;
+    try {
+      const merged = { ...t, ...p };
+      const today = todayKey();
+      // templateId와 date를 함께 거는 조회는 Firestore 복합 색인이 없어
+      // 실패했고, 그래서 꺼도 미리 만든 2주치가 남았다 (v103M2 원인).
+      // templateId 하나로만 읽고 날짜는 코드에서 거른다.
+      const snap = await getDocs(query(
+        collection(db, 'workspaces', workspaceId, 'facilityCards'),
+        where('templateId', '==', t.id), limit(1000)));
+      const future: FacilityCard[] = [];
+      snap.forEach((d) => { const c = parseCard(d.id, d.data()); if (c) future.push(c); });
+      const toTrash = (!merged.enabled || merged.trashedAt || merged.cycle === 'none')
+        ? disabledTemplateCardsToTrash(future, [merged], today)
+        : futureTemplateCardsToTrash(future, merged, today,
           (date) => renderTemplate(merged.text, date, dutyForDate(date, settings)));
-        for (const c of toTrash) {
-          await updateDoc(doc(db, 'workspaces', workspaceId, 'facilityCards', c.id), {
-            trashedAt: new Date().toISOString(), trashedBy: (nickname || '팀원').slice(0, 50),
-            updatedBy: (nickname || '팀원').slice(0, 50), updatedAt: serverTimestamp(),
-          });
-        }
-        if (toTrash.length > 0) {
-          onToast(`미리 만든 카드 ${toTrash.length}개를 휴지통으로 보냈습니다.`);
-        }
+      for (const c of toTrash) {
+        await updateDoc(doc(db, 'workspaces', workspaceId, 'facilityCards', c.id), {
+          trashedAt: new Date().toISOString(), trashedBy: (nickname || '팀원').slice(0, 50),
+          updatedBy: (nickname || '팀원').slice(0, 50), updatedAt: serverTimestamp(),
+        });
       }
-    } catch { onToast('템플릿 저장에 실패했습니다.', 'error'); }
+      if (toTrash.length > 0) {
+        onToast(`미리 만든 카드 ${toTrash.length}개를 휴지통으로 보냈습니다.`);
+      }
+    } catch { onToast('템플릿은 저장됐지만 미리 만든 카드 정리에 실패했습니다. 시설관리를 다시 열면 정리됩니다.', 'error'); }
   };
 
   return (
     <div className="space-y-2">
       <h2 className="text-base sm:text-lg font-bold text-slate-900">템플릿 자동화 ({templates.filter((t) => !t.trashedAt).length}개)</h2>
       <p className="text-xs sm:text-sm text-slate-500">
-        켜 둔 템플릿은 오늘부터 2주 뒤까지 카드로 미리 자동 생성됩니다. 끄면 미리 만든 미래 카드는 휴지통으로 갑니다. 노션 템플릿 주기는
+        켜 둔 템플릿은 오늘부터 2주 뒤까지 카드로 미리 자동 생성됩니다. 끄면 오늘 이후 미리 만든 카드는 휴지통으로 갑니다. 주간보고 카드는 자동으로 만들지 않습니다. 노션 템플릿 주기는
         실제 생성된 카드 날짜 패턴으로 추정해 확실한 것만 켜 두었으니, 다르면 여기서 고쳐 주세요.
       </p>
       <div className="space-y-1.5">

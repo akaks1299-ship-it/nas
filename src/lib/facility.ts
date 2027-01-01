@@ -657,6 +657,30 @@ export function futureTemplateCardsToTrash<T extends {
 }
 
 /**
+ * 꺼진 템플릿이 미리 만들어 둔 오늘 이후 카드를 휴지통으로 보낼 목록 (v103M2).
+ * 템플릿을 끄기 전에 2주치가 이미 만들어져 있으면, 끈 뒤에도 그 카드가
+ * 남아 "꺼뒀는데 생겼다"로 보인다. 그래서 앱을 열 때와 끌 때 모두 정리한다.
+ * 완료했거나 사진 폴더가 붙은 카드는 손댄 것으로 보고 건드리지 않는다.
+ * 템플릿 자체가 영구 삭제돼 없는 카드(고아)도 함께 정리한다.
+ */
+export function disabledTemplateCardsToTrash<T extends {
+  id: string; date: string; done: boolean; folderId: string;
+  templateId?: string; trashedAt?: string;
+}>(
+  cards: ReadonlyArray<T>,
+  templates: ReadonlyArray<FacilityTemplate>,
+  today: string
+): T[] {
+  const byId = new Map(templates.map((t) => [t.id, t]));
+  return cards.filter((c) => {
+    if (!c.templateId || c.date < today || c.trashedAt || c.done || c.folderId) return false;
+    if (isDeletedRecordId(c.id)) return false;
+    const t = byId.get(c.templateId);
+    return !t || !!t.trashedAt || !t.enabled || t.cycle === 'none';
+  });
+}
+
+/**
  * 템플릿 목록을 1차 분류(기계·소방·전기·영선·기타)로 묶는다 (v101M2).
  * 휴지통 템플릿은 빼고, 켜짐/꺼짐과 1차 분류로 함께 골라 볼 수 있다 (v102M2).
  * 빈 분류는 보여주지 않는다.

@@ -509,4 +509,37 @@ test('템플릿 목록 분류 묶음·켜짐/꺼짐 골라 보기 (v101M2)', () 
     [['기계', ['3']], ['소방', ['2']], ['영선', ['1']]]);
   assert.deepEqual(groupTemplatesByCategory(list, 'on').map((g) => g.category), ['기계', '영선']);
   assert.deepEqual(groupTemplatesByCategory(list, 'off').map((g) => g.category), ['소방']);
+  // 분류 버튼은 켜짐/꺼짐 필터와 함께 적용된다 (v102M2)
+  assert.deepEqual(groupTemplatesByCategory(list, 'all', '기계').map((g) => [g.category, g.templates.map((t) => t.id)]), [['기계', ['3']]]);
+  assert.deepEqual(groupTemplatesByCategory(list, 'off', '기계'), []);
+  assert.deepEqual(groupTemplatesByCategory(list, 'off', '소방').map((g) => g.category), ['소방']);
+});
+
+import { disabledTemplateCardsToTrash } from '../src/lib/facility.ts';
+
+test('꺼진 템플릿의 미리 만든 오늘 이후 카드 정리 (v103M2)', () => {
+  const cards = [
+    { id: 'today', date: '2027-01-01', done: false, folderId: '', templateId: 'off1' },
+    { id: 'future', date: '2027-01-09', done: false, folderId: '', templateId: 'off1' },
+    { id: 'past', date: '2026-12-31', done: false, folderId: '', templateId: 'off1' },
+    { id: 'done', date: '2027-01-09', done: true, folderId: '', templateId: 'off1' },
+    { id: 'photo', date: '2027-01-09', done: false, folderId: 'f1', templateId: 'off1' },
+    { id: 'trashed', date: '2027-01-09', done: false, folderId: '', templateId: 'off1', trashedAt: '2027-01-01T00:00:00Z' },
+    { id: 'on', date: '2027-01-09', done: false, folderId: '', templateId: 'on1' },
+    { id: 'orphan', date: '2027-01-09', done: false, folderId: '', templateId: 'gone' },
+    { id: 'manual', date: '2027-01-09', done: false, folderId: '', templateId: '' },
+    { id: templateDeletedId('off1', '2027-01-09'), date: '2027-01-09', done: false, folderId: '', templateId: 'off1', trashedAt: '2027-01-01T00:00:00Z' },
+  ];
+  const templates = [
+    tpl({ id: 'off1', title: '진영우 과장님 당직', cycle: 'every4days', enabled: false }),
+    tpl({ id: 'on1', title: '작업계획서 작성', cycle: 'weekly', enabled: true }),
+  ];
+  assert.deepEqual(
+    disabledTemplateCardsToTrash(cards, templates, '2027-01-01').map((c) => c.id),
+    ['today', 'future', 'orphan']);
+  // 주기 없음으로 바꾼 템플릿도 정리 대상
+  assert.deepEqual(
+    disabledTemplateCardsToTrash(cards, [tpl({ id: 'off1', cycle: 'none', enabled: true }), tpl({ id: 'on1', cycle: 'weekly', enabled: true })], '2027-01-01')
+      .map((c) => c.id),
+    ['today', 'future', 'orphan']);
 });
