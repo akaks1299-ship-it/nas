@@ -82,6 +82,9 @@ import {
   searchRangeForMonths,
   searchFacilityFolders,
   isWeeklyReportTitle,
+  weeklyReportDeletedId,
+  isWeeklyReportDeletedId,
+  autoFolderCardSuppressedByTrash,
   weeklyTitleFromNodeName,
   weeklyDateFromNodePath,
   inferFacilityClassification,
@@ -93,6 +96,12 @@ import {
   weeklyReportNextDate,
   sortCards,
   templateDueOn,
+  planTemplatePrecreate,
+  futureTemplateCardsToTrash,
+  groupTemplatesByCategory,
+  templateDeletedId,
+  isDeletedRecordId,
+  TEMPLATE_PRECREATE_DAYS,
   todayKey,
   WATER_UNIT_PRICE,
   clampWaterQty,
@@ -323,6 +332,7 @@ export function FacilityView({
   workspaceId, user, nickname, canEdit, githubConfig, nodes, onToast, onOpenFolder, tab, onTabChange,
 }: FacilityViewProps) {
   const [settings, setSettings] = useState<FacilitySettings>(DEFAULT_FACILITY_SETTINGS);
+  const [settingsLoaded, setSettingsLoaded] = useState(false);
   // 선택 날짜 카드는 그 주(월~일) 조회에서 골라 쓴다. 같은 카드를 날짜·주 두 번 읽지 않는다 (v98).
   const [weekCards, setWeekCards] = useState<FacilityCard[]>([]);
   const [loadedWeekStart, setLoadedWeekStart] = useState('');
@@ -654,7 +664,8 @@ export function FacilityView({
     const ref = doc(db, 'workspaces', workspaceId, 'facilitySettings', 'main');
     return onSnapshot(ref, (snap) => {
       setSettings(normalizeSettings(snap.exists() ? snap.data() : null));
-    }, () => undefined);
+      setSettingsLoaded(true);
+    }, () => setSettingsLoaded(true));
   }, [workspaceId]);
 
   // 선택 날짜가 속한 주(월~일) 카드만 구독한다 (v98).
@@ -711,7 +722,8 @@ export function FacilityView({
         where('trashedAt', '>', ''), limit(500)),
       (snap) => {
         const next: FacilityCard[] = [];
-        snap.forEach((d) => { const c = parseCard(d.id, d.data()); if (c?.trashedAt) next.push(c); });
+        // 주간보고 삭제 기록(weekly-deleted-*)은 재생성 방지용이라 휴지통에 보여주지 않는다 (v101M2)
+        snap.forEach((d) => { const c = parseCard(d.id, d.data()); if (c?.trashedAt && !isDeletedRecordId(c.id)) next.push(c); });
         setTrashCards(next.sort((a, b) => (b.trashedAt ?? '').localeCompare(a.trashedAt ?? '')));
         setTrashLoaded(true);
       }, () => setTrashLoaded(true));
@@ -950,29 +962,56 @@ export function FacilityView({
     })();
   }, [canEdit, seedDone, workspaceId, nickname]);
 
-  // 템플릿 자동화: 켜진 템플릿이 그 날짜 주기에 걸리면 카드 자동 생성 (결정적 ID)
+  // 템플릿 자동화: 켜진 템플릿 카드를 오늘부터 2주 뒤까지 미리 만든다 (v101M2).
+  // 꺼진 템플릿은 만들지 않고, 지운 카드는 휴지통·삭제 기록으로 막아 다시 만들지 않는다.
+  // 같은 템플릿 상태에서는 하루 한 번만 범위를 읽어 읽기 한도를 아낀다.
+  const templatePrecreateRef = useRef('');
   useEffect(() => {
-    if (!canEdit || !loaded || selected < todayKey()) return;
-    for (const t of templates) {
-      if (t.trashedAt || !templateDueOn(t, selected)) continue;
-      const id = `tpl-${t.id}-${selected}`;
-      if (autoRef.current.has(id) || stored.some((c) => c.id === id || normalizeCardTitleKey(c.title) === normalizeCardTitleKey(t.title))) continue;
-      autoRef.current.add(id);
-      void (async () => {
-        const ref = doc(db, 'workspaces', workspaceId, 'facilityCards', id);
-        if ((await getDoc(ref)).exists()) return;
-        await setDoc(ref, {
-          date: selected, title: t.title, folderId: '',
-          text: renderTemplate(t.text, selected, duty), done: false, order: t.order,
-          source: 'template', category: t.category, kind: t.kind,
-          notionId: '', templateId: t.id,
-          createdBy: nickname || '팀원', updatedBy: nickname || '팀원',
-          createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
-        });
-      })().catch(() => autoRef.current.delete(id));
-    }
+    if (!canEdit || !settingsLoaded || templates.length === 0) return;
+    const today = todayKey();
+    const extraDate = selected > addDaysKey(today, TEMPLATE_PRECREATE_DAYS) ? selected : '';
+    const signature = [
+      workspaceId, today, extraDate,
+      ...templates.map((t) => [t.id, t.title, t.text, t.category, t.kind, t.cycle, t.cycleDay,
+        t.cycleBaseDate ?? '', t.enabled ? '1' : '0', t.trashedAt ?? '', t.order].join(':')),
+    ].join('|');
+    if (templatePrecreateRef.current === signature) return;
+    templatePrecreateRef.current = signature;
+    void (async () => {
+      const col = collection(db, 'workspaces', workspaceId, 'facilityCards');
+      const existing: FacilityCard[] = [];
+      const rangeSnap = await getDocs(query(col,
+        where('date', '>=', today), where('date', '<=', addDaysKey(today, TEMPLATE_PRECREATE_DAYS)),
+        limit(1000)));
+      rangeSnap.forEach((d) => { const c = parseCard(d.id, d.data()); if (c) existing.push(c); });
+      if (extraDate) {
+        const extraSnap = await getDocs(query(col, where('date', '==', extraDate), limit(200)));
+        extraSnap.forEach((d) => { const c = parseCard(d.id, d.data()); if (c) existing.push(c); });
+      }
+      const plan = planTemplatePrecreate(templates, existing, today, extraDate || undefined);
+      for (const item of plan) {
+        if (autoRef.current.has(item.id)) continue;
+        autoRef.current.add(item.id);
+        try {
+          const ref = doc(col, item.id);
+          if ((await getDoc(ref)).exists()) continue;
+          await setDoc(ref, {
+            date: item.date, title: item.template.title, folderId: '',
+            text: renderTemplate(item.template.text, item.date, dutyForDate(item.date, settings)),
+            done: false, order: item.template.order,
+            source: 'template', category: item.template.category, kind: item.template.kind,
+            notionId: '', templateId: item.template.id,
+            companyStatus: '', materialDone: false, paymentDone: false, companyUploadedDate: '',
+            createdBy: nickname || '팀원', updatedBy: nickname || '팀원',
+            createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+          });
+        } catch {
+          autoRef.current.delete(item.id);
+        }
+      }
+    })().catch(() => { templatePrecreateRef.current = ''; });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [templates, selected, canEdit, loaded, stored]);
+  }, [templates, selected, canEdit, settingsLoaded, workspaceId, nickname]);
 
   // '주간 보고' 카드가 있으면 다음 주 같은 요일에 그대로 추가 (2차 분류 일일, 중복 방지)
   const weeklyRef = useRef<Set<string>>(new Set());
@@ -992,6 +1031,8 @@ export function FacilityView({
       void (async () => {
         const ref = doc(db, 'workspaces', workspaceId, 'facilityCards', id);
         if ((await getDoc(ref)).exists()) return;
+        // 지운 기록이 있으면 다시 만들지 않는다 (v101M2)
+        if ((await getDoc(doc(db, 'workspaces', workspaceId, 'facilityCards', weeklyReportDeletedId(nextDate)))).exists()) return;
         // 다음 주에 이미 주간 보고 카드가 있으면 만들지 않는다
         const snap = await getDocs(query(
           collection(db, 'workspaces', workspaceId, 'facilityCards'),
@@ -1059,6 +1100,8 @@ export function FacilityView({
         weeklyRef.current.add(id);
         const ref = doc(db, 'workspaces', workspaceId, 'facilityCards', id);
         if ((await getDoc(ref)).exists()) continue;
+        // 지운 기록이 있으면 다시 만들지 않는다 (v101M2)
+        if ((await getDoc(doc(db, 'workspaces', workspaceId, 'facilityCards', weeklyReportDeletedId(nextDate)))).exists()) continue;
         await setDoc(ref, {
           date: nextDate, title: c.title, folderId: '', text: c.text,
           done: false, order: c.order, source: 'manual',
@@ -1091,6 +1134,8 @@ export function FacilityView({
         // 빈 폴더는 카드로 만들지 않는다 (작업 등록이 폴더를 만드는 게 아님)
         if (!nodes.some((x) => x.parentId === n.id && !x.isTrashed)) continue;
         const title = cardTitleFromFolder(n.name, selected);
+        // 같은 제목 카드를 지웠으면 폴더가 남아 있어도 자동 카드로 되살리지 않는다 (v101M2)
+        if (autoFolderCardSuppressedByTrash(stored, title)) continue;
         const sameIndex = mergedStored.findIndex((c) => normalizeCardTitleKey(c.title) === normalizeCardTitleKey(title));
         if (sameIndex >= 0) {
           const same = mergedStored[sameIndex];
@@ -1150,6 +1195,8 @@ export function FacilityView({
           if (!isWorkFolderForDate(folder.name, date) || linkedFolderIds.has(folder.id)) continue;
           if (!folderHasPhoto(folder.id)) continue;
           const title = cardTitleFromFolder(folder.name, date);
+          // 지운 카드의 폴더는 주간 목표에도 세지 않는다 (v101M2)
+          if (autoFolderCardSuppressedByTrash(weekCards.filter((c) => c.date === date), title)) continue;
           const same = list.find((c) => c.date === date
             && normalizeCardTitleKey(c.title) === normalizeCardTitleKey(title));
           if (same) {
@@ -1300,6 +1347,44 @@ export function FacilityView({
     }
   };
 
+  /**
+   * 자동 생성 카드(주간보고·템플릿)를 지울 때 삭제 기록을 남긴다 (v101M2).
+   * 원본을 영구 삭제해도 같은 날짜에 다시 생기지 않게 막는 기록이라
+   * 카드 목록·달력·휴지통에는 보여주지 않는다. 기록 실패 시 false.
+   */
+  const writeDeletedRecords = async (card: FacilityCard): Promise<boolean> => {
+    if (card.isPrivate || isDeletedRecordId(card.id)) return true;
+    const ids = new Set<string>();
+    if (isWeeklyReportTitle(card.title)) ids.add(weeklyReportDeletedId(card.date));
+    if (card.templateId) ids.add(templateDeletedId(card.templateId, card.date));
+    // 수동 카드라도 켜진 템플릿과 제목이 같으면 지운 뒤 템플릿이 다시 만들 수 있어 함께 막는다.
+    for (const t of templates) {
+      if (!t.trashedAt && normalizeCardTitleKey(t.title) === normalizeCardTitleKey(card.title)) {
+        ids.add(templateDeletedId(t.id, card.date));
+      }
+    }
+    try {
+      for (const id of ids) {
+        const ref = doc(db, 'workspaces', workspaceId, 'facilityCards', id);
+        if ((await getDoc(ref)).exists()) continue;
+        await setDoc(ref, {
+          date: card.date, title: card.title.slice(0, 200), folderId: '', text: '',
+          done: false, order: 0, source: 'manual',
+          category: normalizeCategory(card.category), kind: normalizeKind(card.kind),
+          notionId: '', templateId: card.templateId ?? '',
+          companyStatus: '', materialDone: false, paymentDone: false, companyUploadedDate: '',
+          trashedAt: new Date().toISOString(), trashedBy: (nickname || '팀원').slice(0, 50),
+          createdBy: (nickname || '팀원').slice(0, 50), updatedBy: (nickname || '팀원').slice(0, 50),
+          createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+        });
+      }
+      return true;
+    } catch (err) {
+      console.error('writeDeletedRecords failed', err);
+      return false;
+    }
+  };
+
   // 삭제는 다시 묻지 않고 바로 휴지통으로 (복구 가능). 연결 폴더·파일은 그대로 남는다.
   const deleteCard = async (card: FacilityCard) => {
     if (!canEdit) return;
@@ -1318,10 +1403,14 @@ export function FacilityView({
       if (card.isPrivate) {
         setPrivateCards((prev) => prev.map((c) => c.id === real.id ? { ...c, trashedAt, trashedBy } : c));
       }
+      const recorded = await writeDeletedRecords(card);
       if (openId === card.id) setOpenId(null);
       if (modalCard?.id === card.id) setModalCard(null);
       setSearchResults((prev) => prev?.filter((c) => c.id !== card.id) ?? prev);
-      onToast(`'${card.title}' 카드를 휴지통으로 보냈습니다. 오늘 업무 맨 아래 휴지통에서 복구할 수 있습니다.`);
+      onToast(recorded
+        ? `'${card.title}' 카드를 휴지통으로 보냈습니다. 오늘 업무 맨 아래 휴지통에서 복구할 수 있습니다.`
+        : `'${card.title}' 카드를 휴지통으로 보냈지만 삭제 기록을 남기지 못해 다시 생길 수 있습니다.`,
+      recorded ? 'default' : 'error');
     } catch (err) {
       console.error('deleteCard failed', err);
       onToast('카드를 휴지통으로 보내지 못했습니다. 새로고침 후 다시 해보세요.', 'error');
@@ -1346,6 +1435,11 @@ export function FacilityView({
     if (!canEdit) return;
     if (!window.confirm(`'${card.title}' 카드를 영구 삭제할까요? 복구할 수 없습니다. 연결된 폴더와 파일은 그대로 남습니다.`)) return;
     try {
+      // 삭제 기록을 먼저 남겨야 영구 삭제 뒤 자동 생성이 되살리지 않는다 (v101M2)
+      if (!(await writeDeletedRecords(card))) {
+        onToast('삭제 기록을 남기지 못해 영구 삭제를 중단했습니다. 다시 해보세요.', 'error');
+        return;
+      }
       await deleteDoc(doc(db, 'workspaces', workspaceId, card.isPrivate ? 'facilityPrivateCards' : 'facilityCards', card.id));
       if (card.isPrivate) setPrivateCards((prev) => prev.filter((c) => c.id !== card.id));
       onToast('카드를 영구 삭제했습니다.');
@@ -2699,7 +2793,7 @@ function FacilitySettingsForm({
         </div>
       </div>
       <TemplateManager workspaceId={workspaceId} nickname={nickname} canEdit={canEdit}
-        templates={templates} onToast={onToast} />
+        settings={settings} templates={templates} onToast={onToast} />
       <div className="space-y-2">
         <h2 className="text-base sm:text-lg font-bold text-slate-900">당직 순환</h2>
         <label className="block text-xs sm:text-sm font-bold text-slate-500">
@@ -2733,9 +2827,10 @@ function FacilitySettingsForm({
 }
 
 function TemplateManager({
-  workspaceId, nickname, canEdit, templates, onToast,
+  workspaceId, nickname, canEdit, settings, templates, onToast,
 }: {
   workspaceId: string; nickname: string; canEdit: boolean;
+  settings: FacilitySettings;
   templates: FacilityTemplate[];
   onToast: (message: string, kind?: 'default' | 'error') => void;
 }) {
@@ -2748,6 +2843,7 @@ function TemplateManager({
   const [cycleBaseDate, setCycleBaseDate] = useState('');
   const [enabled, setEnabled] = useState(true);
   const [openId, setOpenId] = useState<string | null>(null);
+  const [templateFilter, setTemplateFilter] = useState<'all' | 'on' | 'off'>('all');
   const col = collection(db, 'workspaces', workspaceId, 'facilityTemplates');
   const stamp = { updatedBy: nickname || '팀원', updatedAt: serverTimestamp() };
 
@@ -2765,18 +2861,58 @@ function TemplateManager({
     } catch { onToast('템플릿 추가에 실패했습니다.', 'error'); }
   };
   const patch = async (t: FacilityTemplate, p: Partial<FacilityTemplate>) => {
-    try { await updateDoc(doc(col, t.id), { ...p, ...stamp }); }
-    catch { onToast('템플릿 저장에 실패했습니다.', 'error'); }
+    try {
+      await updateDoc(doc(col, t.id), { ...p, ...stamp });
+      // 끄거나 주기를 바꾸면 미리 만든 미래 카드 중 이제 안 맞는 것을 휴지통으로 보낸다 (v101M2).
+      // 완료·사진 폴더·내용을 고친 카드는 건드리지 않는다.
+      if ('enabled' in p || 'cycle' in p || 'cycleDay' in p || 'cycleBaseDate' in p || 'trashedAt' in p) {
+        const merged = { ...t, ...p };
+        const today = todayKey();
+        const snap = await getDocs(query(
+          collection(db, 'workspaces', workspaceId, 'facilityCards'),
+          where('templateId', '==', t.id), where('date', '>', today), limit(100)));
+        const future: FacilityCard[] = [];
+        snap.forEach((d) => { const c = parseCard(d.id, d.data()); if (c) future.push(c); });
+        const toTrash = futureTemplateCardsToTrash(future, merged, today,
+          (date) => renderTemplate(merged.text, date, dutyForDate(date, settings)));
+        for (const c of toTrash) {
+          await updateDoc(doc(db, 'workspaces', workspaceId, 'facilityCards', c.id), {
+            trashedAt: new Date().toISOString(), trashedBy: (nickname || '팀원').slice(0, 50),
+            updatedBy: (nickname || '팀원').slice(0, 50), updatedAt: serverTimestamp(),
+          });
+        }
+        if (toTrash.length > 0) {
+          onToast(`미리 만든 카드 ${toTrash.length}개를 휴지통으로 보냈습니다.`);
+        }
+      }
+    } catch { onToast('템플릿 저장에 실패했습니다.', 'error'); }
   };
 
   return (
     <div className="space-y-2">
       <h2 className="text-base sm:text-lg font-bold text-slate-900">템플릿 자동화 ({templates.filter((t) => !t.trashedAt).length}개)</h2>
       <p className="text-xs sm:text-sm text-slate-500">
-        켜 둔 템플릿은 주기가 되는 날짜를 열면 카드로 자동 생성됩니다. 노션 템플릿 주기는
+        켜 둔 템플릿은 오늘부터 2주 뒤까지 카드로 미리 자동 생성됩니다. 끄면 미리 만든 미래 카드는 휴지통으로 갑니다. 노션 템플릿 주기는
         실제 생성된 카드 날짜 패턴으로 추정해 확실한 것만 켜 두었으니, 다르면 여기서 고쳐 주세요.
       </p>
-      {templates.filter((t) => !t.trashedAt).map((t) => (
+      <div className="flex gap-1.5 flex-wrap" role="group" aria-label="템플릿 켜짐/꺼짐 골라 보기">
+        {([['all', '전체'], ['on', '켜짐'], ['off', '꺼짐']] as const).map(([value, label]) => (
+          <button key={value} type="button" onClick={() => setTemplateFilter(value)}
+            aria-pressed={templateFilter === value}
+            className={`h-9 px-3.5 rounded-full text-sm font-bold ${templateFilter === value
+              ? 'bg-blue-600 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`}>
+            {label} {templates.filter((t) => !t.trashedAt
+              && (value === 'all' || (value === 'on' ? t.enabled : !t.enabled))).length}
+          </button>
+        ))}
+      </div>
+      {groupTemplatesByCategory(templates, templateFilter).map((group) => (
+        <div key={group.category} className="space-y-1.5">
+          <p className="text-sm sm:text-base font-extrabold text-slate-700 pt-1">
+            {CATEGORY_ICONS[group.category]} {group.category} {group.templates.length}개
+            <span className="text-slate-400 font-bold"> · 켜짐 {group.templates.filter((t) => t.enabled).length}개</span>
+          </p>
+          {group.templates.map((t) => (
         <div key={t.id} className={`rounded-xl px-3 py-2 ${t.kind === '일일' ? 'bg-yellow-50' : 'bg-slate-50'}`}>
           <div className="flex items-center gap-2">
             <button type="button" disabled={!canEdit} aria-label="템플릿 켜기/끄기"
@@ -2796,6 +2932,15 @@ function TemplateManager({
                 {t.enabled ? ' · 켜짐' : ' · 꺼짐'}
               </span>
             </button>
+            {canEdit && (
+              <button type="button" aria-label={`'${t.title}' 템플릿 삭제`}
+                title="열지 않고 바로 삭제 (휴지통으로)"
+                onClick={() => void patch(t, { trashedAt: new Date().toISOString(), trashedBy: nickname || '팀원', enabled: false })
+                  .then(() => onToast(`'${t.title}' 템플릿을 휴지통으로 보냈습니다. 아래 휴지통에서 복구할 수 있습니다.`))}
+                className="shrink-0 h-10 px-2.5 rounded-lg bg-red-50 text-red-700 text-sm font-bold flex items-center gap-1 hover:bg-red-100">
+                <Trash2 className="w-4 h-4" /> 삭제
+              </button>
+            )}
           </div>
           {openId === t.id && (
             <div className="mt-2 space-y-2">
@@ -2845,7 +2990,12 @@ function TemplateManager({
             </div>
           )}
         </div>
+          ))}
+        </div>
       ))}
+      {groupTemplatesByCategory(templates, templateFilter).length === 0 && (
+        <p className="text-sm text-slate-500 py-2">이 분류에 템플릿이 없습니다.</p>
+      )}
       {templates.some((t) => t.trashedAt) && (
         <div className="rounded-xl bg-slate-50 px-3 py-2 space-y-1.5">
           <p className="text-sm font-bold text-slate-600">🗑 템플릿 휴지통 ({templates.filter((t) => t.trashedAt).length}개)</p>

@@ -429,3 +429,84 @@ test('폴더 연결 검색: 빈 검색어면 전체 목록을 보여주지 않�
   assert.equal(searchFacilityFolders(many, '점검').length, 20);
   assert.equal(searchFacilityFolders(many, '점검', 5).length, 5);
 });
+
+import {
+  planTemplatePrecreate, futureTemplateCardsToTrash, groupTemplatesByCategory,
+  weeklyReportDeletedId, templateDeletedId, isDeletedRecordId,
+  autoFolderCardSuppressedByTrash, type FacilityTemplate,
+} from '../src/lib/facility.ts';
+
+const tpl = (over: Partial<FacilityTemplate>): FacilityTemplate => ({
+  id: 't1', title: '주간보고', text: '', category: '기타', kind: '일일',
+  cycle: 'weekly', cycleDay: 2, enabled: true, order: 0, ...over,
+});
+
+test('템플릿 2주 미리 생성: 켜진 것만, 오늘부터 14일 뒤까지 (v101M2)', () => {
+  // 2027-01-01(금) 기준 화요일: 1/5, 1/12 (1/19는 18일 뒤라 제외)
+  const plan = planTemplatePrecreate([tpl({})], [], '2027-01-01');
+  assert.deepEqual(plan.map((p) => p.date), ['2027-01-05', '2027-01-12']);
+  assert.deepEqual(plan.map((p) => p.id), ['tpl-t1-2027-01-05', 'tpl-t1-2027-01-12']);
+  // 꺼진 템플릿·주기 없음·휴지통 템플릿은 만들지 않는다
+  assert.deepEqual(planTemplatePrecreate([tpl({ enabled: false })], [], '2027-01-01'), []);
+  assert.deepEqual(planTemplatePrecreate([tpl({ cycle: 'none' })], [], '2027-01-01'), []);
+  assert.deepEqual(planTemplatePrecreate([tpl({ trashedAt: '2027-01-01T00:00:00Z' })], [], '2027-01-01'), []);
+  // 매일 템플릿은 오늘 포함 15일치
+  const daily = planTemplatePrecreate([tpl({ id: 'd', title: '매일점검', cycle: 'daily' })], [], '2027-01-01');
+  assert.equal(daily.length, 15);
+  assert.equal(daily[0].date, '2027-01-01');
+  assert.equal(daily[14].date, '2027-01-15');
+});
+
+test('지운 카드 재생성 방지: 휴지통·삭제 기록이 있으면 다시 안 만든다 (v101M2)', () => {
+  const existing = [
+    // 휴지통에 있는 같은 제목 카드
+    { id: 'x1', date: '2027-01-05', title: '주간 보고', trashedAt: '2027-01-01T00:00:00Z' },
+    // 영구 삭제 뒤 남은 삭제 기록
+    { id: weeklyReportDeletedId('2027-01-12'), date: '2027-01-12', title: '주간보고', trashedAt: '2027-01-01T00:00:00Z' },
+  ];
+  assert.deepEqual(planTemplatePrecreate([tpl({})], existing, '2027-01-01'), []);
+  // 템플릿 삭제 기록만 있어도 막힌다
+  const tplDeleted = [{ id: templateDeletedId('t1', '2027-01-05'), date: '2027-01-05', title: '주간보고', trashedAt: '2027-01-01T00:00:00Z' }];
+  assert.deepEqual(planTemplatePrecreate([tpl({})], tplDeleted, '2027-01-01').map((p) => p.date), ['2027-01-12']);
+  assert.equal(isDeletedRecordId(weeklyReportDeletedId('2027-01-05')), true);
+  assert.equal(isDeletedRecordId(templateDeletedId('t1', '2027-01-05')), true);
+  assert.equal(isDeletedRecordId('tpl-t1-2027-01-05'), false);
+  // 폴더 자동 카드: 같은 제목/주간보고 카드를 지웠으면 되살리지 않는다
+  assert.equal(autoFolderCardSuppressedByTrash(
+    [{ title: '주간 보고', trashedAt: '2027-01-01T00:00:00Z' }], '주간작업'), true);
+  assert.equal(autoFolderCardSuppressedByTrash(
+    [{ title: '전기 점검', trashedAt: '2027-01-01T00:00:00Z' }], '전기점검'), true);
+  assert.equal(autoFolderCardSuppressedByTrash(
+    [{ title: '전기 점검' }], '전기점검'), false);
+  assert.equal(autoFolderCardSuppressedByTrash(
+    [{ title: '기계 점검', trashedAt: '2027-01-01T00:00:00Z' }], '전기점검'), false);
+});
+
+test('템플릿 끄면 미리 만든 미래 카드만 정리, 손댄 카드는 유지 (v101M2)', () => {
+  const cards = [
+    { id: 'a', date: '2027-01-05', text: '', done: false, folderId: '', templateId: 't1' },
+    { id: 'b', date: '2027-01-01', text: '', done: false, folderId: '', templateId: 't1' },
+    { id: 'c', date: '2027-01-12', text: '', done: true, folderId: '', templateId: 't1' },
+    { id: 'd', date: '2027-01-12', text: '', done: false, folderId: 'f1', templateId: 't1' },
+    { id: 'e', date: '2027-01-12', text: '고친 내용', done: false, folderId: '', templateId: 't1' },
+    { id: 'f', date: '2027-01-12', text: '', done: false, folderId: '', templateId: 'other' },
+  ];
+  const off = tpl({ enabled: false });
+  assert.deepEqual(
+    futureTemplateCardsToTrash(cards, off, '2027-01-01', () => '').map((c) => c.id), ['a']);
+  // 켜진 채 주기가 맞으면 정리하지 않는다
+  assert.deepEqual(futureTemplateCardsToTrash(cards, tpl({}), '2027-01-01', () => ''), []);
+});
+
+test('템플릿 목록 분류 묶음·켜짐/꺼짐 골라 보기 (v101M2)', () => {
+  const list = [
+    tpl({ id: '1', title: '승강기', category: '영선' }),
+    tpl({ id: '2', title: '소화기', category: '소방', enabled: false }),
+    tpl({ id: '3', title: '펌프', category: '기계' }),
+    tpl({ id: '4', title: '지운것', category: '기계', trashedAt: '2027-01-01T00:00:00Z' }),
+  ];
+  assert.deepEqual(groupTemplatesByCategory(list).map((g) => [g.category, g.templates.map((t) => t.id)]),
+    [['기계', ['3']], ['소방', ['2']], ['영선', ['1']]]);
+  assert.deepEqual(groupTemplatesByCategory(list, 'on').map((g) => g.category), ['기계', '영선']);
+  assert.deepEqual(groupTemplatesByCategory(list, 'off').map((g) => g.category), ['소방']);
+});

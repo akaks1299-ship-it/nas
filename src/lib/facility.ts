@@ -162,6 +162,37 @@ export function weeklyReportNextDate(dateKey: string): string {
   return addDaysKey(dateKey, 7);
 }
 
+/**
+ * 주간보고 삭제 기록 문서 ID (v101M2).
+ * 주간보고 카드를 지우면 이 기록을 휴지통 상태로 남겨서,
+ * 원본 카드를 영구 삭제해도 다음 주 자동 생성·폴더 자동 카드·템플릿
+ * 자동화가 같은 날짜에 다시 만들지 못하게 막는다.
+ * 화면(카드 목록·달력·휴지통)에는 이 기록 자체를 보여주지 않는다.
+ */
+export function weeklyReportDeletedId(dateKey: string): string {
+  return `weekly-deleted-${dateKey}`;
+}
+
+export function isWeeklyReportDeletedId(id: string): boolean {
+  return /^weekly-deleted-\d{4}-\d{2}-\d{2}$/.test(id);
+}
+
+/**
+ * 작업사진 폴더 자동 카드를 휴지통 카드 때문에 숨겨야 하는지 (v101M2).
+ * 폴더와 같은 제목의 카드를 지웠는데 폴더가 남아 있으면 자동 카드가
+ * 되살아나 "지워도 다시 생긴다"로 보인다. 제목이 같거나(공백 차이 허용)
+ * 양쪽 다 주간보고 제목이면 숨긴다.
+ */
+export function autoFolderCardSuppressedByTrash(
+  trashedCards: ReadonlyArray<{ title: string; trashedAt?: string }>,
+  folderTitle: string
+): boolean {
+  return trashedCards.some((c) => !!c.trashedAt && (
+    normalizeCardTitleKey(c.title) === normalizeCardTitleKey(folderTitle)
+    || (isWeeklyReportTitle(c.title) && isWeeklyReportTitle(folderTitle))
+  ));
+}
+
 export function weekdayLabel(key: string): string {
   const date = parseDateKey(key);
   return date ? WEEKDAYS[date.getDay()] : '';
@@ -542,6 +573,102 @@ export function templateDueOn(t: Pick<FacilityTemplate, 'cycle' | 'cycleDay' | '
     return d.getDate() === Math.min(Math.max(1, t.cycleDay), last);
   }
   return false;
+}
+
+/** 템플릿 카드를 오늘부터 며칠 뒤까지 미리 만들지 (v101M2: 2주) */
+export const TEMPLATE_PRECREATE_DAYS = 14;
+
+/** 템플릿 카드 삭제 기록 문서 ID. 영구 삭제해도 같은 날짜에 다시 만들지 않게 막는다. */
+export function templateDeletedId(templateId: string, dateKey: string): string {
+  return `tpl-deleted-${templateId}-${dateKey}`;
+}
+
+/** 재생성 방지용 삭제 기록(주간보고·템플릿)인지. 화면에는 보여주지 않는다. */
+export function isDeletedRecordId(id: string): boolean {
+  return isWeeklyReportDeletedId(id) || /^tpl-deleted-.+-\d{4}-\d{2}-\d{2}$/.test(id);
+}
+
+export interface TemplatePrecreatePlanItem {
+  template: FacilityTemplate;
+  date: string;
+  id: string;
+}
+
+/**
+ * 켜진 템플릿 카드를 오늘부터 2주 뒤까지 미리 만들 계획 (v101M2).
+ * - 꺼진 템플릿·휴지통 템플릿·주기 없음은 만들지 않는다.
+ * - 같은 날짜에 같은 제목 카드가 있으면(휴지통 포함) 만들지 않는다.
+ *   지운 카드는 휴지통에 있는 동안도, 영구 삭제 뒤 삭제 기록으로도 막힌다.
+ * - extraDate(사용자가 연 미래 날짜)가 2주 밖이면 그 날짜도 함께 본다.
+ */
+export function planTemplatePrecreate(
+  templates: ReadonlyArray<FacilityTemplate>,
+  existing: ReadonlyArray<{ id: string; date: string; title: string; trashedAt?: string }>,
+  today: string,
+  extraDate?: string
+): TemplatePrecreatePlanItem[] {
+  const dates: string[] = [];
+  for (let i = 0; i <= TEMPLATE_PRECREATE_DAYS; i += 1) dates.push(addDaysKey(today, i));
+  if (extraDate && extraDate > addDaysKey(today, TEMPLATE_PRECREATE_DAYS)) dates.push(extraDate);
+  const existingIds = new Set(existing.map((c) => c.id));
+  const existingTitleKeys = new Set(existing.map((c) => `${c.date}|${normalizeCardTitleKey(c.title)}`));
+  const trashedWeeklyDates = new Set(
+    existing.filter((c) => c.trashedAt && isWeeklyReportTitle(c.title)).map((c) => c.date)
+  );
+  const plan: TemplatePrecreatePlanItem[] = [];
+  const plannedTitleKeys = new Set<string>();
+  for (const t of templates) {
+    if (t.trashedAt || !t.enabled || t.cycle === 'none') continue;
+    for (const date of dates) {
+      if (!templateDueOn(t, date)) continue;
+      const id = `tpl-${t.id}-${date}`;
+      const titleKey = `${date}|${normalizeCardTitleKey(t.title)}`;
+      if (existingIds.has(id) || existingIds.has(templateDeletedId(t.id, date))) continue;
+      if (isWeeklyReportTitle(t.title)
+        && (existingIds.has(weeklyReportDeletedId(date)) || trashedWeeklyDates.has(date))) continue;
+      if (existingTitleKeys.has(titleKey) || plannedTitleKeys.has(titleKey)) continue;
+      plannedTitleKeys.add(titleKey);
+      plan.push({ template: t, date, id });
+    }
+  }
+  return plan;
+}
+
+/**
+ * 템플릿을 끄거나 주기를 바꿨을 때 휴지통으로 보낼 미리 만든 미래 카드 (v101M2).
+ * 오늘·지난 카드, 완료한 카드, 사진 폴더가 붙은 카드, 내용을 고친 카드는 건드리지 않는다.
+ */
+export function futureTemplateCardsToTrash<T extends {
+  id: string; date: string; text: string; done: boolean; folderId: string;
+  templateId?: string; trashedAt?: string;
+}>(
+  cards: ReadonlyArray<T>,
+  template: FacilityTemplate,
+  today: string,
+  renderedTextForDate?: (date: string) => string
+): T[] {
+  return cards.filter((c) => c.templateId === template.id
+    && c.date > today
+    && !c.trashedAt
+    && !c.done
+    && !c.folderId
+    && (!renderedTextForDate || c.text === renderedTextForDate(c.date))
+    && (!!template.trashedAt || !template.enabled || !templateDueOn(template, c.date)));
+}
+
+/**
+ * 템플릿 목록을 1차 분류(기계·소방·전기·영선·기타)로 묶는다 (v101M2).
+ * 휴지통 템플릿은 빼고, 켜짐/꺼짐으로 골라 볼 수 있다. 빈 분류는 보여주지 않는다.
+ */
+export function groupTemplatesByCategory(
+  templates: ReadonlyArray<FacilityTemplate>,
+  filter: 'all' | 'on' | 'off' = 'all'
+): Array<{ category: FacilityCategory; templates: FacilityTemplate[] }> {
+  const visible = templates.filter((t) => !t.trashedAt
+    && (filter === 'all' || (filter === 'on' ? t.enabled : !t.enabled)));
+  return FACILITY_CATEGORIES
+    .map((category) => ({ category, templates: visible.filter((t) => t.category === category) }))
+    .filter((group) => group.templates.length > 0);
 }
 
 /** 물 입고 (v53): 매주 월요일, 수량만 적고 가격은 개당 고정. 계산은 2달마다(2026-12~2027-01 구간 기준) */
