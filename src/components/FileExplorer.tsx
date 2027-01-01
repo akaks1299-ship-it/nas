@@ -42,7 +42,7 @@ import { isImageThumbnailNode } from '../lib/thumbnailLoader';
 import { isVideoFile } from '../lib/videoPreview';
 import { buildFolderStats, folderSizeShort, folderSizeText, folderSizeTitle } from '../lib/folderSize';
 import { trashDaysLeftBadge, trashDaysLeftText } from '../lib/trashRetention';
-import { APP_VERSION } from '../lib/version';
+import { APP_VERSION, VERSION_SEEN_STORAGE_KEY, isFirstViewOfVersion } from '../lib/version';
 import {
   DAILY_WORK_FOLDER_DEFAULT,
   buildWorkFolderTitle,
@@ -247,6 +247,26 @@ export function NodeIcon({ node, className = 'w-4 h-4' }: { node: NasNode; class
   }
 }
 
+/**
+ * 새 버전을 처음 보는 이번 페이지 로딩에서만 버전 배지 색을 바꿉니다.
+ * 본 버전을 localStorage에 적어두므로 새로고침·다음 이용 때는 원래 색입니다.
+ * 같은 로딩 안에서 화면을 오가며 배지가 다시 그려져도 색은 유지됩니다.
+ */
+let versionHighlightThisLoad: boolean | null = null;
+function consumeVersionHighlight(): boolean {
+  if (versionHighlightThisLoad !== null) return versionHighlightThisLoad;
+  try {
+    const seen = window.localStorage.getItem(VERSION_SEEN_STORAGE_KEY);
+    versionHighlightThisLoad = isFirstViewOfVersion(seen);
+    if (versionHighlightThisLoad) {
+      window.localStorage.setItem(VERSION_SEEN_STORAGE_KEY, APP_VERSION);
+    }
+  } catch {
+    versionHighlightThisLoad = false;
+  }
+  return versionHighlightThisLoad;
+}
+
 export function FileExplorer({
   mode,
   nodes,
@@ -279,6 +299,7 @@ export function FileExplorer({
   onMoveNodes,
   onOpenStorageSetup,
 }: FileExplorerProps) {
+  const [isNewVersion] = useState(() => consumeVersionHighlight());
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const photoInputRef = useRef<HTMLInputElement | null>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
@@ -2202,9 +2223,13 @@ export function FileExplorer({
             type="button"
             data-app-version=""
             onClick={onVersionClick}
-            aria-label={`앱 버전 ${APP_VERSION}`}
-            title={`앱 버전 ${APP_VERSION}`}
-            className="ml-0.5 shrink-0 inline-flex items-center rounded-full border border-slate-200 bg-slate-50 px-1.5 py-px font-mono text-[10px] font-semibold leading-none text-slate-500 select-none cursor-pointer"
+            aria-label={isNewVersion ? `새 버전 ${APP_VERSION}` : `앱 버전 ${APP_VERSION}`}
+            title={isNewVersion ? `새 버전 ${APP_VERSION}로 업데이트됐습니다` : `앱 버전 ${APP_VERSION}`}
+            className={`ml-0.5 shrink-0 inline-flex items-center rounded-full border px-1.5 py-px font-mono text-[10px] leading-none select-none cursor-pointer ${
+              isNewVersion
+                ? 'border-amber-500 bg-amber-400 font-bold text-amber-950'
+                : 'border-slate-200 bg-slate-50 font-semibold text-slate-500'
+            }`}
           >
             {APP_VERSION}
           </button>

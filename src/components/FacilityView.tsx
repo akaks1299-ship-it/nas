@@ -49,6 +49,7 @@ import {
   findDailyWorkFolder,
   findMonthFolder,
   monthFolderDefaultName,
+  normalizeFolderKey,
 } from '../lib/workPhotoPath';
 import { FACILITY_SEED } from '../lib/facilitySeed';
 import { FACILITY_EXPENSE_SEED } from '../lib/facilityExpenseSeed';
@@ -79,6 +80,7 @@ import {
   parseDateKey,
   renderTemplate,
   searchRangeForMonths,
+  searchFacilityFolders,
   isWeeklyReportTitle,
   weeklyTitleFromNodeName,
   weeklyDateFromNodePath,
@@ -1230,7 +1232,13 @@ export function FacilityView({
     if (!monthFolderId) {
       monthFolderId = await createFolder(workspaceId, dailyFolderId, monthFolderDefaultName(dateObj), user, { getOrCreate: true });
     }
-    return createFolder(workspaceId, monthFolderId, buildWorkFolderTitleForDateKey(title, date), user, { getOrCreate: true });
+    const workFolderName = buildWorkFolderTitleForDateKey(title, date);
+    // 같은 이름 폴더가 이미 있으면 새로 만들지 않고 그대로 재사용한다.
+    const existing = nodes.find((n) => n.type === 'folder' && !n.isTrashed
+      && n.parentId === monthFolderId
+      && normalizeFolderKey(n.name) === normalizeFolderKey(workFolderName));
+    if (existing) return existing.id;
+    return createFolder(workspaceId, monthFolderId, workFolderName, user, { getOrCreate: true });
   };
 
   /** 여러 장을 한 장씩 올리고 성공/실패를 나눠 돌려준다. 한 장 실패해도 나머지는 계속 올린다. */
@@ -1273,6 +1281,24 @@ export function FacilityView({
     return result;
   };
 
+
+  /**
+   * 폴더 연결 "새로 만들기": 날짜+카드 제목 작업사진 폴더를 만들거나
+   * 같은 이름이 있으면 재사용해 카드에 연결한다.
+   * 이후 사진 첨부는 이 폴더에 들어간다.
+   */
+  const createAndLinkWorkFolder = async (card: FacilityCard) => {
+    try {
+      const folderId = await ensureWorkPhotoFolder(card.date, card.title);
+      const linked = await patchCard(card, { folderId });
+      if (!linked) return;
+      if (modalCard?.id === card.id) setModalCard({ ...modalCard, folderId });
+      onToast(`'${buildWorkFolderTitleForDateKey(card.title, card.date)}' 폴더를 연결했습니다. 사진을 첨부하면 이 폴더에 들어갑니다.`);
+    } catch (err) {
+      console.error('createAndLinkWorkFolder failed', err);
+      onToast('작업사진 폴더를 만들지 못했습니다.', 'error');
+    }
+  };
 
   // 삭제는 다시 묻지 않고 바로 휴지통으로 (복구 가능). 연결 폴더·파일은 그대로 남는다.
   const deleteCard = async (card: FacilityCard) => {
@@ -1826,6 +1852,7 @@ export function FacilityView({
                           onDelete={() => void deleteCard(card)}
                           onAttachPhotos={(files) => attachPhotosToCard(card, files)}
                           folders={nodes.filter((n) => n.type === 'folder' && !n.isTrashed)}
+                          onCreateWorkFolder={() => createAndLinkWorkFolder(card)}
                           onOpenFolder={onOpenFolder}
                         />
                       )}
@@ -2180,6 +2207,7 @@ export function FacilityView({
                   onDelete={() => void deleteCard(modalCard)}
                   onAttachPhotos={(files) => attachPhotosToCard(modalCard, files)}
                   folders={nodes.filter((n) => n.type === 'folder' && !n.isTrashed)}
+                  onCreateWorkFolder={() => createAndLinkWorkFolder(modalCard)}
                   onOpenFolder={onOpenFolder}
                 />
               </div>
@@ -2357,7 +2385,7 @@ export function FacilityView({
 }
 
 function CardDetail({
-  card, kids, canEdit, workspaceId, githubConfig, nodeById, onToast, onSaveText, onPatch, onEdit, onDelete, onAttachPhotos, folders, onOpenFolder,
+  card, kids, canEdit, workspaceId, githubConfig, nodeById, onToast, onSaveText, onPatch, onEdit, onDelete, onAttachPhotos, folders, onCreateWorkFolder, onOpenFolder,
 }: {
   card: FacilityCard;
   kids: NasNode[];
@@ -2373,15 +2401,18 @@ function CardDetail({
   onDelete: () => void;
   onAttachPhotos: (files: File[]) => Promise<PhotoUploadResult>;
   folders: NasNode[];
+  onCreateWorkFolder: () => Promise<void>;
   onOpenFolder?: (folderId: string) => void;
 }) {
   const [draft, setDraft] = useState(card.text);
   const [editingText, setEditingText] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
+  const [folderQuery, setFolderQuery] = useState('');
+  const [creatingFolder, setCreatingFolder] = useState(false);
   const timerRef = useRef<number | null>(null);
 
-  useEffect(() => { setDraft(card.text); setEditingText(false); }, [card.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { setDraft(card.text); setEditingText(false); setFolderQuery(''); }, [card.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const handleText = (value: string) => {
     setDraft(value);
@@ -2401,6 +2432,32 @@ function CardDetail({
       onToast(err instanceof Error ? err.message : '사진 업로드에 실패했습니다. 선택한 사진은 남겨뒀습니다.', 'error');
     } finally {
       setUploading(false);
+    }
+  };
+
+                  // 폴더 연결: 전체 목록을 끌고 오지 않고 검색했을 때 맞는 폴더만 보여준다.
+  const linkedFolder = card.folderId ? nodeById.get(card.folderId) : undefined;
+  const folderResults = searchFacilityFolders(folders, folderQuery, 20);
+  const newFolderName = buildWorkFolderTitleForDateKey(card.title, card.date);
+  const folderPathLabel = (folder: NasNode) => {
+    const parts = [folder.name];
+    let parentId = folder.parentId;
+    for (let depth = 0; depth < 8 && parentId && parentId !== 'root'; depth += 1) {
+      const parent = nodeById.get(parentId);
+      if (!parent) break;
+      parts.unshift(parent.name);
+      parentId = parent.parentId;
+    }
+    return parts.join(' / ');
+  };
+  const handleCreateFolder = async () => {
+    if (creatingFolder) return;
+    setCreatingFolder(true);
+    try {
+      await onCreateWorkFolder();
+      setFolderQuery('');
+    } finally {
+      setCreatingFolder(false);
     }
   };
 
@@ -2489,12 +2546,58 @@ function CardDetail({
             className="h-10 px-2 rounded-lg border border-slate-200 bg-white text-sm font-bold">
             {FACILITY_KINDS.map((k) => <option key={k} value={k}>{k}</option>)}
           </select>
-          <select value={card.folderId} aria-label="폴더 연결"
-            onChange={(e) => onPatch({ folderId: e.target.value })}
-            className="h-10 px-2 rounded-lg border border-slate-200 bg-white text-sm max-w-[220px]">
-            <option value="">폴더 연결 안 함</option>
-            {folders.slice(0, 300).map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
-          </select>
+          <div className="w-full rounded-xl border border-slate-200 bg-slate-50 p-2.5 space-y-2">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="text-sm font-bold text-slate-700">폴더 연결</span>
+              <span className="text-sm text-slate-500 truncate">
+                {linkedFolder ? `📁 ${folderPathLabel(linkedFolder)}` : '연결 안 함'}
+              </span>
+              {card.folderId && (
+                <button type="button" onClick={() => onPatch({ folderId: '' })}
+                  className="ml-auto h-9 px-3 rounded-lg bg-white border border-slate-200 text-sm font-bold text-slate-600 hover:bg-slate-100">
+                  연결 해제
+                </button>
+              )}
+            </div>
+            <div className="flex gap-2 flex-wrap">
+              <input value={folderQuery} onChange={(e) => setFolderQuery(e.target.value)}
+                placeholder="폴더 이름 검색" aria-label="폴더 이름 검색"
+                className="flex-1 min-w-[160px] h-11 px-3 rounded-lg border border-slate-200 bg-white text-base text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/40" />
+              <button type="button" disabled={creatingFolder} onClick={() => void handleCreateFolder()}
+                className="flex items-center gap-1.5 h-11 px-3.5 rounded-lg bg-blue-600 text-white text-sm font-bold hover:bg-blue-700 disabled:opacity-50">
+                {creatingFolder ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />}
+                {creatingFolder ? '만드는 중…' : '새로 만들기'}
+              </button>
+            </div>
+            {folderQuery.trim() ? (
+              folderResults.length > 0 ? (
+                <ul className="space-y-1">
+                  {folderResults.map((folder) => (
+                    <li key={folder.id}>
+                      <button type="button"
+                        onClick={() => {
+                          onPatch({ folderId: folder.id });
+                          setFolderQuery('');
+                          onToast(`'${folder.name}' 폴더를 연결했습니다.`);
+                        }}
+                        className="w-full text-left px-3 py-2.5 rounded-lg bg-white border border-slate-200 hover:border-blue-400 hover:bg-blue-50">
+                        <span className="block text-sm font-bold text-slate-800 truncate">📁 {folder.name}</span>
+                        <span className="block text-xs text-slate-400 truncate">{folderPathLabel(folder)}</span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="text-sm text-slate-500">
+                  검색 결과가 없습니다. 새로 만들기를 누르면 '{newFolderName}' 폴더를 만들어 연결합니다.
+                </p>
+              )
+            ) : (
+              <p className="text-xs sm:text-sm text-slate-500">
+                검색어를 입력하면 맞는 폴더만 보입니다. 새로 만들면 일일작업 폴더 아래 '{newFolderName}' 폴더를 만들어 연결하고, 같은 이름이 있으면 그 폴더를 재사용합니다. 사진을 첨부하면 연결된 폴더에 들어갑니다.
+              </p>
+            )}
+          </div>
         </div>
       )}
 

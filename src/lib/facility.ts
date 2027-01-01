@@ -948,3 +948,32 @@ export const NOTION_TEMPLATE_CYCLES: Record<string, { cycle: FacilityCycle; cycl
   // 전관 방역: 짝수월 9일쯤 (6·8·10월 패턴)
   '34276815fd1c80899805ec1f59c8b925': { cycle: 'evenMonth', cycleDay: 9, cycleBaseDate: '' },
 };
+
+/**
+ * 카드 폴더 연결 검색 (v100M2)
+ * 전체 폴더 목록을 한꺼번에 보여주지 않고, 검색어를 입력했을 때
+ * 이름이 맞는 폴더만 돌려줍니다. 빈 검색어면 빈 목록입니다.
+ * 공백을 지우고 비교해 "안전 점검"과 "안전점검"을 같게 봅니다.
+ */
+export function searchFacilityFolders<T extends { name: string }>(
+  folders: T[],
+  query: string,
+  limit = 20
+): T[] {
+  const normalize = (value: string) => value.replace(/\s+/g, '').toLowerCase();
+  const key = normalize(query);
+  if (!key) return [];
+  const max = Math.max(0, Math.floor(limit));
+  return folders
+    .filter((folder) => normalize(folder.name).includes(key))
+    .sort((a, b) => {
+      const aName = normalize(a.name);
+      const bName = normalize(b.name);
+      const aStarts = aName.startsWith(key) ? 0 : 1;
+      const bStarts = bName.startsWith(key) ? 0 : 1;
+      return aStarts - bStarts
+        || aName.length - bName.length
+        || a.name.localeCompare(b.name, 'ko');
+    })
+    .slice(0, max);
+}

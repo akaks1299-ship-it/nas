@@ -408,3 +408,24 @@ test('달력 읽기 줄이기: 처음엔 이번 달만, 다른 달은 그 달만
   ]);
   assert.deepEqual(merged.map((c) => `${c.id}:${c.title}`), ['a:새 제목', 'b:둘', 'c:셋']);
 });
+
+import { searchFacilityFolders } from '../src/lib/facility.ts';
+
+test('폴더 연결 검색: 빈 검색어면 전체 목록을 보여주지 않는다', () => {
+  const folders = [
+    { id: '1', name: '1일 안전점검 및 클린데이' },
+    { id: '2', name: '2일 전관 소화기 점검' },
+    { id: '3', name: '전기 폴더' },
+  ];
+  assert.deepEqual(searchFacilityFolders(folders, ''), []);
+  assert.deepEqual(searchFacilityFolders(folders, '   '), []);
+  // 공백을 지우고 비교한다
+  assert.deepEqual(searchFacilityFolders(folders, '안전 점검').map((f) => f.id), ['1']);
+  // 둘 다 포함이면 이름이 짧은 쪽이 먼저
+  assert.deepEqual(searchFacilityFolders(folders, '점검').map((f) => f.id), ['2', '1']);
+  assert.deepEqual(searchFacilityFolders(folders, '없는폴더'), []);
+  // 시작이 맞는 폴더가 먼저, 개수 제한 적용
+  const many = Array.from({ length: 30 }, (_, i) => ({ id: String(i), name: `점검 ${i}` }));
+  assert.equal(searchFacilityFolders(many, '점검').length, 20);
+  assert.equal(searchFacilityFolders(many, '점검', 5).length, 5);
+});
