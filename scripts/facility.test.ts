@@ -590,3 +590,17 @@ test('개인 카드 전환은 본인이 작성한 카드만 (v104M2)', () => {
   assert.equal(canMakeCardPrivate({ source: 'manual', isPrivate: true, ownerUid: 'u1' }, 'u1', '차주임'), true);
   assert.equal(canMakeCardPrivate({ source: 'manual', isPrivate: true, ownerUid: 'u1' }, 'u2', '진과장'), false);
 });
+
+import { DUTY_RECORD_TEMPLATE_ID, dutyNameFor, dutyOverrideMap, dutyRecordId } from '../src/lib/facility.ts';
+test('당직 교체: 교체 기록이 있는 날짜만 바뀌고 나머지는 기본 순환 (v106M2)', () => {
+  assert.equal(DUTY_RECORD_TEMPLATE_ID, '__duty__');
+  assert.equal(dutyRecordId('2027-01-01'), 'duty-2027-01-01');
+  const overrides = dutyOverrideMap([
+    { id: 'duty-2027-01-01', date: '2027-01-01', who: '차주임' },
+    { id: 'bad', date: '2027-13-01', who: '진과장' },
+    { id: 'empty', date: '2027-01-02', who: '  ' },
+  ]);
+  assert.equal(dutyNameFor('2027-01-01', overrides), '차주임');
+  assert.equal(dutyNameFor('2027-01-02', overrides), '장주임');
+  assert.equal(dutyNameFor('2027-01-03', overrides), '차주임');
+});

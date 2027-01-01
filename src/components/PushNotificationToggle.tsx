@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Bell, BellOff, Loader2 } from 'lucide-react';
+import { Bell, BellOff, ChevronDown, ChevronUp, Loader2 } from 'lucide-react';
 import {
   DEFAULT_PUSH_PREFERENCES,
   disablePushNotifications,
@@ -41,6 +41,16 @@ export function PushNotificationToggle({ workspaceId, uid }: PushNotificationTog
   const [testBusy, setTestBusy] = useState(false);
   const [testMessage, setTestMessage] = useState('');
   const [testFailed, setTestFailed] = useState(false);
+  // 알림 받기는 평소 접어두고 한 줄만 보여준다 (v106M2). 펼친 상태는 기기에 기억한다.
+  const [open, setOpen] = useState<boolean>(() => {
+    try { return localStorage.getItem('push-notification-open') === '1'; } catch { return false; }
+  });
+  const toggleOpen = () => {
+    setOpen((v) => {
+      try { localStorage.setItem('push-notification-open', v ? '0' : '1'); } catch { /* 무시 */ }
+      return !v;
+    });
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -159,16 +169,29 @@ export function PushNotificationToggle({ workspaceId, uid }: PushNotificationTog
               : '다른 멤버가 파일을 올리면 이 기기로 알려드립니다. 종류는 켠 뒤 고를 수 있습니다.';
 
   return (
-    <div className="px-4 py-3.5 border-t border-slate-200">
+    <div className="px-4 py-2.5 border-t border-slate-200">
       <div className="flex items-center justify-between gap-3">
-        <span className="flex items-center gap-1.5 text-xs font-medium text-slate-700">
+        <button
+          type="button"
+          onClick={toggleOpen}
+          aria-expanded={open}
+          className="flex flex-1 min-w-0 items-center gap-1.5 text-left text-xs font-medium text-slate-700"
+        >
           {isOn ? (
-            <Bell className="w-3.5 h-3.5 text-slate-500" />
+            <Bell className="w-3.5 h-3.5 shrink-0 text-slate-500" />
           ) : (
-            <BellOff className="w-3.5 h-3.5 text-slate-500" />
+            <BellOff className="w-3.5 h-3.5 shrink-0 text-slate-500" />
           )}
-          업로드 알림 받기
-        </span>
+          <span className="truncate">업로드 알림 받기</span>
+          <span className={`shrink-0 font-bold ${isOn ? 'text-blue-600' : 'text-slate-400'}`}>
+            {state === 'loading' ? '확인 중' : isOn ? '켜짐' : '꺼짐'}
+          </span>
+          {open ? (
+            <ChevronUp className="w-4 h-4 shrink-0 text-slate-400" />
+          ) : (
+            <ChevronDown className="w-4 h-4 shrink-0 text-slate-400" />
+          )}
+        </button>
         <button
           type="button"
           role="switch"
@@ -189,8 +212,10 @@ export function PushNotificationToggle({ workspaceId, uid }: PushNotificationTog
           </span>
         </button>
       </div>
-      <p className="mt-1.5 text-[11px] leading-relaxed text-slate-500">{description}</p>
-      {isOn && (
+      {open && (
+        <p className="mt-1.5 text-[11px] leading-relaxed text-slate-500">{description}</p>
+      )}
+      {open && isOn && (
         <div className="mt-2 space-y-1.5">
           {KIND_OPTIONS.map(({ kind, label }) => (
             <label
@@ -209,7 +234,7 @@ export function PushNotificationToggle({ workspaceId, uid }: PushNotificationTog
           ))}
         </div>
       )}
-      {isOn && (
+      {open && isOn && (
         <div className="mt-2.5">
           <button
             type="button"
@@ -233,7 +258,7 @@ export function PushNotificationToggle({ workspaceId, uid }: PushNotificationTog
           )}
         </div>
       )}
-      {error && <p className="mt-1 text-[11px] text-red-600">{error}</p>}
+      {open && error && <p className="mt-1 text-[11px] text-red-600">{error}</p>}
     </div>
   );
 }

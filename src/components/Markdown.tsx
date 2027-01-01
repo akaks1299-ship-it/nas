@@ -195,7 +195,7 @@ const LINE_TEXT_CLASS: Record<EditorLine['kind'], string> = {
  * 저장 형식은 기존 마크다운 그대로다.
  */
 export function MarkdownEditor({
-  value, onChange, placeholder, ariaLabel, readOnly = false, maxLength, className,
+  value, onChange, placeholder, ariaLabel, readOnly = false, maxLength, className, rows = 6,
 }: {
   value: string;
   onChange: (value: string) => void;
@@ -350,6 +350,7 @@ export function MarkdownEditor({
         ))}
       </div>
       <div role="group" aria-label={ariaLabel}
+        style={{ minHeight: `${Math.max(3, rows) * 28 + 16}px` }}
         className={className ?? 'rounded-2xl border border-slate-200 px-3 py-2 focus-within:ring-2 focus-within:ring-blue-500/40'}>
         {lines.map((line, index) => (
           <div key={index} className="flex items-start gap-2"

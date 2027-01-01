@@ -764,6 +764,37 @@ export function gunchimDutyFor(dateKey: string): string {
   const diff = diffDays(dateKey, '2026-12-18'); // 검침 앱 기준일 = 차주임
   return GUNCHIM_DUTY_CYCLE[((diff % 4) + 4) % 4];
 }
+
+/**
+ * 당직 교체 (v106M2).
+ * 기본 순환은 검침 앱 기준(gunchimDutyFor)을 그대로 쓰고, 특정 날짜만
+ * facilityCards에 templateId='__duty__' 기록으로 덮어쓴다
+ * (연차 기록과 같은 방식이라 카드 목록·달력 카드·검색·휴지통에는 안 뜬다).
+ * - 문서 ID는 duty-YYYY-MM-DD 하나로 고정해 같은 날짜 교체가 중복되지 않는다.
+ * - title=교체된 당직자 이름, date=날짜.
+ * - 기록을 지우면 기본 순환으로 돌아간다.
+ */
+export const DUTY_RECORD_TEMPLATE_ID = '__duty__';
+export interface DutyRecord {
+  id: string;
+  date: string;
+  who: string;
+}
+export function dutyRecordId(dateKey: string): string {
+  return `duty-${dateKey}`;
+}
+/** 날짜별 교체 당직자. 같은 날짜 기록이 여럿이면 마지막 기록을 쓴다. */
+export function dutyOverrideMap(records: ReadonlyArray<DutyRecord>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const r of records) {
+    if (isValidDateKey(r.date) && r.who.trim()) out[r.date] = r.who.trim();
+  }
+  return out;
+}
+/** 교체 기록이 있으면 교체된 사람, 없으면 기본 순환 당직자. */
+export function dutyNameFor(dateKey: string, overrides: Record<string, string>): string {
+  return overrides[dateKey] ?? gunchimDutyFor(dateKey);
+}
 export interface DutyLeave { who: string; note: string }
 
 /**

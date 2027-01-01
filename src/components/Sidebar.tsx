@@ -260,6 +260,7 @@ export function Sidebar({
                     { id: 'cards', label: '오늘 업무', icon: ClipboardList },
                     { id: 'calendar', label: '달력', icon: CalendarDays },
                     { id: 'expense', label: '지출', icon: Wallet },
+                    { id: 'trash', label: '휴지통', icon: Trash2 },
                   ] as { id: FacilityTab; label: string; icon: typeof ClipboardList }[]).map((sub) => {
                     const SubIcon = sub.icon;
                     const subActive = activeNav === 'facility' && facilityTab === sub.id;

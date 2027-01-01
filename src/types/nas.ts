@@ -17,7 +17,7 @@ export type ActivityAction =
   | 'connect_github'
   | 'join_team';
 
-export type FacilityTab = 'cards' | 'calendar' | 'expense';
+export type FacilityTab = 'cards' | 'calendar' | 'expense' | 'trash';
 
 export type NavSection =
   | 'facility'

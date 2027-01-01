@@ -68,6 +68,11 @@ import {
   dutyForDate,
   GUNCHIM_DUTY_LEAVES_URL,
   gunchimDutyFor,
+  DUTY_RECORD_TEMPLATE_ID,
+  dutyRecordId,
+  dutyOverrideMap,
+  dutyNameFor,
+  type DutyRecord,
   dutyColorClass,
   holidayFor,
   NOTION_TEMPLATE_CYCLES,
@@ -251,8 +256,8 @@ const MAX_TEXT_LENGTH = 20000;
 
 function parseCard(id: string, data: Record<string, unknown>, isPrivate = false): FacilityCard | null {
   if (typeof data.date !== 'string' || typeof data.title !== 'string') return null;
-  // 연차 기록(v104M2)은 카드가 아니므로 카드 목록·달력·검색·휴지통에 안 뜬다.
-  if (data.templateId === LEAVE_RECORD_TEMPLATE_ID) return null;
+  // 연차·당직 교체 기록(v104M2·v106M2)은 카드가 아니므로 카드 목록·달력·검색·휴지통에 안 뜬다.
+  if (data.templateId === LEAVE_RECORD_TEMPLATE_ID || data.templateId === DUTY_RECORD_TEMPLATE_ID) return null;
   return {
     id,
     date: data.date,
@@ -375,7 +380,6 @@ export function FacilityView({
   const [privateCards, setPrivateCards] = useState<FacilityCard[]>([]);
   const [waitingCards, setWaitingCards] = useState<FacilityCard[]>([]);
   const [trashCards, setTrashCards] = useState<FacilityCard[]>([]);
-  const [showTrash, setShowTrash] = useState(false);
   // 휴지통은 열어볼 때만 읽는다. 시설관리를 열 때마다 휴지통 카드까지 읽지 않는다 (v98).
   const [trashOpened, setTrashOpened] = useState(false);
   const [trashLoaded, setTrashLoaded] = useState(false);
@@ -385,6 +389,8 @@ export function FacilityView({
   const [moveModeCard, setMoveModeCard] = useState<FacilityCard | null>(null);
   const [newCycle, setNewCycle] = useState<FacilityCycle>('weekly');
   const [showTemplates, setShowTemplates] = useState(false);
+  // 오늘 업무 카드 추가는 상단 버튼을 눌렀을 때만 팝업으로 연다 (v106M2)
+  const [addCardOpen, setAddCardOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [search, setSearch] = useState('');
   const [searchResults, setSearchResults] = useState<FacilityCard[] | null>(null);
@@ -419,6 +425,12 @@ export function FacilityView({
     setLeaveWho(leave.who); setLeaveNote(leave.note || '연차'); setLeaveDate(leave.date);
     setLeaveModal({ date: leave.date, edit: leave });
   };
+  // 당직 교체 기록 (v106M2): 날짜별 교체 당직자만 따로 읽는다.
+  const [dutyRecords, setDutyRecords] = useState<DutyRecord[]>([]);
+  const dutyOverrides = useMemo(() => dutyOverrideMap(dutyRecords), [dutyRecords]);
+  const dutyName = (date: string) => dutyNameFor(date, dutyOverrides);
+  const [dutyModalDate, setDutyModalDate] = useState<string | null>(null);
+  const [dutyWho, setDutyWho] = useState('');
   // 달력 카드는 달별로 나눠 보관한다. 이미 읽은 달은 범위가 넓어져도 다시 읽지 않는다 (v98).
   const [calCardsByMonth, setCalCardsByMonth] = useState<Record<string, FacilityCard[]>>({});
   const monthCards = useMemo(
@@ -440,7 +452,7 @@ export function FacilityView({
   const [calAddText, setCalAddText] = useState('');
   const [calAddFiles, setCalAddFiles] = useState<File[]>([]);
   useEffect(() => { localStorage.setItem('facility-show-weekend-v69', showWeekend ? '1' : '0'); }, [showWeekend]);
-  const closeModal = () => { setModalCard(null); setModalWaterDate(null); setDayListDate(null); setCalAddDate(null); setCalAddFiles([]); setEditCard(null); setLeaveModal(null); };
+  const closeModal = () => { setModalCard(null); setModalWaterDate(null); setDayListDate(null); setCalAddDate(null); setCalAddFiles([]); setEditCard(null); setLeaveModal(null); setAddCardOpen(false); setDutyModalDate(null); };
   const openEditCard = (card: FacilityCard) => { setEditCard(card); setEditTitle(card.title); setEditDate(card.date); setEditCategory(card.category ?? '기타'); setEditKind(card.kind ?? '기타'); setEditPrivate(card.isPrivate === true); };
   const saveEditCard = async () => {
     if (!editCard || !editTitle.trim() || !parseDateKey(editDate) || busy) return;
@@ -752,6 +764,24 @@ export function FacilityView({
       });
       setLeaveRecords(next);
     }, () => undefined), [workspaceId]);
+
+  // NAS 당직 교체 기록 구독 (v106M2): 교체 기록만 읽는다.
+  useEffect(() => onSnapshot(
+    query(collection(db, 'workspaces', workspaceId, 'facilityCards'),
+      where('templateId', '==', DUTY_RECORD_TEMPLATE_ID), limit(1000)),
+    (snap) => {
+      const next: DutyRecord[] = [];
+      snap.forEach((d) => {
+        const data = d.data();
+        if (typeof data.date === 'string' && typeof data.title === 'string') {
+          next.push({ id: d.id, date: data.date, who: data.title });
+        }
+      });
+      setDutyRecords(next);
+    }, () => undefined), [workspaceId]);
+
+  // 휴지통 메뉴를 열 때만 휴지통 카드를 읽는다 (v98·v106M2)
+  useEffect(() => { if (tab === 'trash') setTrashOpened(true); }, [tab]);
 
   // 회사 올리기 대기 목록: 날짜와 상관없이 항상 보이게 구독
   useEffect(() => onSnapshot(
@@ -1571,6 +1601,61 @@ export function FacilityView({
     }
   };
 
+  /** 당직 교체 팝업 열기 (v106M2) */
+  const openDutyEdit = (date: string) => {
+    setSelected(date);
+    setDutyWho(dutyName(date));
+    setDayListDate(null);
+    setDutyModalDate(date);
+  };
+  const dutyRecordPayload = (date: string, who: string) => ({
+    date, title: who.slice(0, 200), folderId: '', text: '',
+    done: false, order: 0, source: 'manual' as const,
+    category: '기타' as const, kind: '기타' as const,
+    notionId: '', templateId: DUTY_RECORD_TEMPLATE_ID,
+    companyStatus: '', materialDone: false, paymentDone: false, companyUploadedDate: '',
+    trashedAt: '', trashedBy: '',
+    createdBy: (nickname || '팀원').slice(0, 50), updatedBy: (nickname || '팀원').slice(0, 50),
+    createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+  });
+  const saveDuty = async () => {
+    if (!canEdit || !dutyModalDate || busy) return;
+    const who = dutyWho.trim();
+    if (!who) { onToast('당직자를 골라 주세요.', 'error'); return; }
+    setBusy(true);
+    try {
+      if (who === gunchimDutyFor(dutyModalDate)) {
+        // 기본 순환과 같으면 교체 기록을 지워 원래대로 둔다.
+        await deleteDoc(doc(db, 'workspaces', workspaceId, 'facilityCards', dutyRecordId(dutyModalDate)));
+        setDutyRecords((prev) => prev.filter((r) => r.date !== dutyModalDate));
+        onToast(`${formatDateLabel(dutyModalDate)} 당직은 기본 순환대로 ${who}입니다.`);
+      } else {
+        await setDoc(doc(db, 'workspaces', workspaceId, 'facilityCards', dutyRecordId(dutyModalDate)),
+          dutyRecordPayload(dutyModalDate, who));
+        setDutyRecords((prev) => [...prev.filter((r) => r.date !== dutyModalDate),
+          { id: dutyRecordId(dutyModalDate), date: dutyModalDate, who }]);
+        onToast(`${formatDateLabel(dutyModalDate)} 당직을 ${who}(으)로 교체했습니다.`);
+      }
+      setDutyModalDate(null);
+    } catch (err) {
+      console.error('saveDuty failed', err);
+      onToast('당직 교체를 저장하지 못했습니다.', 'error');
+    } finally { setBusy(false); }
+  };
+  const resetDuty = async () => {
+    if (!canEdit || !dutyModalDate || busy) return;
+    setBusy(true);
+    try {
+      await deleteDoc(doc(db, 'workspaces', workspaceId, 'facilityCards', dutyRecordId(dutyModalDate)));
+      setDutyRecords((prev) => prev.filter((r) => r.date !== dutyModalDate));
+      onToast(`${formatDateLabel(dutyModalDate)} 당직을 기본 순환(${gunchimDutyFor(dutyModalDate)})으로 되돌렸습니다.`);
+      setDutyModalDate(null);
+    } catch (err) {
+      console.error('resetDuty failed', err);
+      onToast('당직을 되돌리지 못했습니다.', 'error');
+    } finally { setBusy(false); }
+  };
+
   const openCardMenu = (card: FacilityCard, x: number, y: number) => {
     const menuW = 248; const menuH = 460;
     setCardMenu({ card,
@@ -1684,6 +1769,7 @@ export function FacilityView({
   const handleAddCard = async () => {
     if (await addCard(selected, newTitle, newCategory, newKind, newText, newAsTemplate ? newCycle : null, newCompanyWaiting, newPrivate, newFiles)) {
       setNewTitle(''); setNewText(''); setNewFiles([]); setNewAsTemplate(false); setNewCompanyWaiting(false); setNewPrivate(false);
+      setAddCardOpen(false);
     }
   };
   const handleCalAddCard = async () => {
@@ -1755,7 +1841,7 @@ export function FacilityView({
   const displayCards = searchResults ?? cards;
   const tabButton = (id: typeof tab, label: string, Icon: typeof ClipboardList) => (
     <button type="button" onClick={() => { if (id === 'calendar') enterCalendar(); else setTab(id); }}
-      className={`shrink-0 flex items-center gap-1.5 h-10 px-3.5 rounded-lg text-sm font-bold transition-colors ${
+      className={`shrink-0 flex items-center gap-1.5 h-10 px-2.5 sm:px-3.5 rounded-lg text-sm font-bold transition-colors ${
         tab === id ? 'bg-blue-600 text-white'
           : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'}`}>
       <Icon className="w-3.5 h-3.5" />{label}
@@ -1766,14 +1852,22 @@ export function FacilityView({
     <div ref={facilityScrollRef} onScroll={onFacilityScroll} className="flex-1 min-w-0 overflow-y-auto">
       <div data-facility-header className="sticky top-0 z-40 bg-slate-50/95 backdrop-blur border-b border-slate-200">
         <div className="max-w-3xl px-3 sm:px-4 mx-auto py-2.5 flex items-center gap-2 flex-nowrap overflow-x-auto">
-          <h1 className="text-xl font-bold text-slate-900 mr-1 shrink-0">시설관리</h1>
+          <h1 className="hidden sm:block text-xl font-bold text-slate-900 mr-1 shrink-0">시설관리</h1>
           {tabButton('cards', '오늘 업무', ClipboardList)}
           {tabButton('calendar', '달력', CalendarDays)}
           {tabButton('expense', '지출', Wallet)}
+          {tabButton('trash', '휴지통', Trash2)}
+          {canEdit && tab === 'cards' && (
+            <button type="button" onClick={() => setAddCardOpen(true)}
+              className="ml-auto shrink-0 flex items-center gap-1.5 h-10 px-2.5 sm:px-3.5 rounded-lg bg-slate-900 text-white text-sm font-bold hover:bg-slate-700">
+              <Plus className="w-4 h-4" /> 카드 추가
+            </button>
+          )}
         </div>
       </div>
       <div className={`${tab === 'calendar' || tab === 'expense' ? 'max-w-none px-1 sm:px-3' : 'max-w-3xl px-3 sm:px-4'} mx-auto py-4 space-y-3`}>
 
+        {tab !== 'trash' && (
         <section aria-label="주간 목표" className="max-w-3xl mx-auto w-full bg-white border border-slate-200 rounded-2xl px-4 py-3 shadow-sm">
           <div className="flex items-center gap-2 flex-wrap">
             <h2 className="text-base sm:text-lg font-extrabold text-slate-900">주간 목표</h2>
@@ -1797,6 +1891,7 @@ export function FacilityView({
             ))}
           </div>
         </section>
+        )}
 
         {loadError && (
           <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
@@ -1819,7 +1914,9 @@ export function FacilityView({
                     {isToday && <span className="ml-1.5 text-xs text-blue-600">오늘</span>}
                   </p>
                   <p className="text-xs sm:text-sm text-slate-500 break-words">
-                      {selected} · 당직 <span className={`px-1.5 py-0.5 rounded font-bold ${dutyColorClass(gunchimDutyFor(selected))}`}>{gunchimDutyFor(selected)}</span>
+                      {selected} · 당직 <button type="button" disabled={!canEdit} title="눌러서 당직 교체"
+                        onClick={() => openDutyEdit(selected)}
+                        className={`px-1.5 py-0.5 rounded font-bold ${dutyColorClass(dutyName(selected))}`}>{dutyName(selected)}</button>
                       {holidayFor(selected) && <span className="text-red-600 font-bold"> · {holidayFor(selected)}</span>}
                       {(leaves[selected] ?? []).map((l) => (
                         <button key={`${l.source}-${l.id}-${l.who}-${l.note}`} type="button" disabled={!canEdit}
@@ -1949,7 +2046,7 @@ export function FacilityView({
               </p>
             ) : displayCards.length === 0 ? (
               <p className="text-sm sm:text-base text-slate-500 bg-white border border-slate-200 rounded-2xl px-4 py-6">
-                이 날짜 카드가 없습니다. 아래에서 카드를 추가하거나 작업사진을 올리면 폴더 이름으로 카드가 생깁니다.
+                이 날짜 카드가 없습니다. 위 카드 추가 버튼을 누르거나 작업사진을 올리면 폴더 이름으로 카드가 생깁니다.
               </p>
             ) : (
               <div className="space-y-2">
@@ -2014,64 +2111,6 @@ export function FacilityView({
               </div>
             )}
 
-            {canEdit && (
-              <section className="bg-white border border-slate-200 rounded-2xl p-3 space-y-2.5">
-                <input value={newTitle} onChange={(e) => setNewTitle(e.target.value)}
-                  onKeyDown={(e) => { if (e.key === 'Enter') void handleAddCard(); }}
-                  placeholder="새 카드 제목"
-                  className="block w-full h-14 sm:h-16 px-4 rounded-2xl border-2 border-slate-200 bg-white text-xl sm:text-2xl font-bold text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/40" />
-                <MarkdownEditor value={newText} onChange={setNewText} showPreview
-                  maxLength={MAX_TEXT_LENGTH} rows={4} placeholder="내용 (선택)"
-                  ariaLabel="새 카드 내용" />
-                <PhotoAttachPicker files={newFiles} onChange={setNewFiles} disabled={busy} />
-                <div className="flex gap-2 flex-wrap items-center">
-                  <label className="flex items-center gap-2 text-sm font-bold text-slate-700">
-                    <input type="checkbox" checked={newAsTemplate}
-                      onChange={(e) => setNewAsTemplate(e.target.checked)}
-                      className="w-5 h-5 accent-blue-600" />
-                    템플릿으로도 추가
-                  </label>
-                  <label className="flex items-center gap-2 text-sm font-bold text-red-700">
-                    <input type="checkbox" checked={newCompanyWaiting}
-                      onChange={(e) => setNewCompanyWaiting(e.target.checked)}
-                      className="w-5 h-5 accent-red-600" />
-                    미등록
-                  </label>
-                  <label className="flex items-center gap-2 text-sm font-bold text-slate-700">
-                    <input type="checkbox" checked={newPrivate}
-                      onChange={(e) => setNewPrivate(e.target.checked)}
-                      className="w-5 h-5 accent-slate-700" />
-                    🔒 개인 카드 (나만 보기)
-                  </label>
-                  {newAsTemplate && (
-                    <select value={newCycle} onChange={(e) => setNewCycle(e.target.value as FacilityCycle)}
-                      aria-label="템플릿 주기" className="h-11 px-2 rounded-xl border border-slate-200 bg-white text-base font-bold">
-                      {(Object.keys(CYCLE_LABELS) as FacilityCycle[]).map((c) =>
-                        <option key={c} value={c}>{CYCLE_LABELS[c]}</option>)}
-                    </select>
-                  )}
-                  {newAsTemplate && newCycle !== 'none' && (
-                    <span className="text-xs text-slate-500">이 날짜 요일/날짜 기준으로 자동 생성됩니다</span>
-                  )}
-                </div>
-                <div className="flex gap-2">
-                  <select value={newCategory} onChange={(e) => setNewCategory(e.target.value as FacilityCategory)}
-                    aria-label="1차 분류" className="flex-1 min-w-0 h-12 px-2 rounded-xl border border-slate-200 bg-white text-base font-bold">
-                    {FACILITY_CATEGORIES.map((c) => <option key={c} value={c}>{CATEGORY_ICONS[c]} {c}</option>)}
-                  </select>
-                  <select value={newKind} onChange={(e) => setNewKind(e.target.value as FacilityKind)}
-                    aria-label="2차 분류" className="flex-1 min-w-0 h-12 px-2 rounded-xl border border-slate-200 bg-white text-base font-bold">
-                    {FACILITY_KINDS.map((k) => <option key={k} value={k}>{k}</option>)}
-                  </select>
-                  <button type="button" disabled={busy || !newTitle.trim()} onClick={() => void handleAddCard()}
-                    className="shrink-0 flex items-center gap-1.5 h-12 px-5 rounded-xl bg-blue-600 text-white text-base font-bold hover:bg-blue-700 disabled:opacity-50">
-                    {busy ? <Loader2 className="w-5 h-5 animate-spin" /> : <Plus className="w-5 h-5" />}
-                    카드 추가
-                  </button>
-                </div>
-              </section>
-            )}
-
             <section className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
               <button type="button" onClick={() => setShowTemplates((v) => !v)} aria-expanded={showTemplates}
                 className="w-full flex items-center gap-2 px-4 h-12 text-left text-base font-bold text-slate-800">
@@ -2087,48 +2126,6 @@ export function FacilityView({
               )}
             </section>
 
-            {(() => {
-              const allTrash = [...trashCards, ...privateCards.filter((c) => c.trashedAt)]
-                .sort((a, b) => (b.trashedAt ?? '').localeCompare(a.trashedAt ?? ''));
-              return (
-                <section className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
-                  <button type="button" onClick={() => { setTrashOpened(true); setShowTrash((v) => !v); }} aria-expanded={showTrash}
-                    className="w-full flex items-center gap-2 px-4 h-12 text-left text-base font-bold text-slate-800">
-                    <Trash2 className="w-5 h-5 text-slate-500" /> 휴지통
-                    {trashLoaded && <span className="text-sm font-bold text-slate-400">{allTrash.length}개</span>}
-                    <span className="ml-auto text-slate-400">{showTrash ? <ChevronUp className="w-5 h-5" /> : <ChevronDown className="w-5 h-5" />}</span>
-                  </button>
-                  {showTrash && (
-                    <div className="border-t border-slate-100 divide-y divide-slate-100">
-                      {!trashLoaded ? (
-                        <p className="px-4 py-4 text-sm text-slate-500">휴지통을 불러오는 중입니다.</p>
-                      ) : allTrash.length === 0 ? (
-                        <p className="px-4 py-4 text-sm text-slate-500">휴지통이 비어 있습니다. 삭제한 카드는 여기로 오고 복구할 수 있습니다.</p>
-                      ) : allTrash.map((c) => (
-                        <div key={`${c.isPrivate ? 'p' : 's'}-${c.id}`} className="flex items-center gap-2 px-4 py-3">
-                          <div className="flex-1 min-w-0">
-                            <p className="text-base font-bold text-slate-900 break-words">
-                              {c.isPrivate && '🔒 '}{CATEGORY_ICONS[c.category ?? '기타']} {c.title}
-                            </p>
-                            <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
-                              {c.date} · {c.kind ?? '기타'}{c.trashedBy ? ` · ${c.trashedBy} 삭제` : ''}
-                            </p>
-                          </div>
-                          {canEdit && (
-                            <>
-                              <button type="button" onClick={() => void restoreCard(c)}
-                                className="shrink-0 h-10 px-3.5 rounded-lg bg-blue-50 text-blue-700 text-sm font-bold hover:bg-blue-100">복구</button>
-                              <button type="button" onClick={() => void permanentDeleteCard(c)}
-                                className="shrink-0 h-10 px-3.5 rounded-lg bg-red-50 text-red-700 text-sm font-bold hover:bg-red-100">영구 삭제</button>
-                            </>
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </section>
-              );
-            })()}
           </>
         )}
 
@@ -2229,9 +2226,11 @@ export function FacilityView({
                       {key === addDaysKey(todayKey(), 1) && <span className="shrink-0 text-xs sm:text-sm font-extrabold text-blue-500">내일</span>}
                       {hol && <span className="min-w-0 text-xs sm:text-sm font-extrabold text-red-600 truncate">{hol}</span>}
                     </span>
-                    <span className={`block w-full text-left text-[13px] sm:text-[15px] font-extrabold px-2 py-1 truncate rounded ${dutyCalendarClass(gunchimDutyFor(key))}`}>
-                      {gunchimDutyFor(key)}
-                    </span>
+                    <button type="button" disabled={!canEdit} title="눌러서 당직 교체"
+                      onClick={(e) => { e.stopPropagation(); openDutyEdit(key); }}
+                      className={`block w-full text-left text-[13px] sm:text-[15px] font-extrabold px-2 py-1 truncate rounded ${dutyCalendarClass(dutyName(key))}`}>
+                      {dutyName(key)}
+                    </button>
                     {canEdit && (
                       <button type="button" aria-label={`${key} 카드 추가`}
                         onClick={(e) => { e.stopPropagation(); setSelected(key); setCalAddDate(key); setCalAddTitle(''); setCalAddText(''); }}
@@ -2336,16 +2335,61 @@ export function FacilityView({
           <ExpenseView workspaceId={workspaceId} nickname={nickname} canEdit={canEdit} onToast={onToast} />
         )}
 
+        {tab === 'trash' && (
+          <>
+            {(() => {
+              const allTrash = [...trashCards, ...privateCards.filter((c) => c.trashedAt)]
+                .sort((a, b) => (b.trashedAt ?? '').localeCompare(a.trashedAt ?? ''));
+              return (
+                <section className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
+                  <div className="flex items-center gap-2 px-4 h-12 text-base font-bold text-slate-800">
+                    <Trash2 className="w-5 h-5 text-slate-500" /> 휴지통
+                    {trashLoaded && <span className="text-sm font-bold text-slate-400">{allTrash.length}개</span>}
+                  </div>
+                    <div className="border-t border-slate-100 divide-y divide-slate-100">
+                      {!trashLoaded ? (
+                        <p className="px-4 py-4 text-sm text-slate-500">휴지통을 불러오는 중입니다.</p>
+                      ) : allTrash.length === 0 ? (
+                        <p className="px-4 py-4 text-sm text-slate-500">휴지통이 비어 있습니다. 삭제한 카드는 여기로 오고 복구할 수 있습니다.</p>
+                      ) : allTrash.map((c) => (
+                        <div key={`${c.isPrivate ? 'p' : 's'}-${c.id}`} className="flex items-center gap-2 px-4 py-3">
+                          <div className="flex-1 min-w-0">
+                            <p className="text-base font-bold text-slate-900 break-words">
+                              {c.isPrivate && '🔒 '}{CATEGORY_ICONS[c.category ?? '기타']} {c.title}
+                            </p>
+                            <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
+                              {c.date} · {c.kind ?? '기타'}{c.trashedBy ? ` · ${c.trashedBy} 삭제` : ''}
+                            </p>
+                          </div>
+                          {canEdit && (
+                            <>
+                              <button type="button" onClick={() => void restoreCard(c)}
+                                className="shrink-0 h-10 px-3.5 rounded-lg bg-blue-50 text-blue-700 text-sm font-bold hover:bg-blue-100">복구</button>
+                              <button type="button" onClick={() => void permanentDeleteCard(c)}
+                                className="shrink-0 h-10 px-3.5 rounded-lg bg-red-50 text-red-700 text-sm font-bold hover:bg-red-100">영구 삭제</button>
+                            </>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                </section>
+              );
+            })()}
+          </>
+        )}
+
       </div>
 
-      {(modalCard || modalWaterDate || dayListDate || calAddDate || editCard || leaveModal) && (
+      {(modalCard || modalWaterDate || dayListDate || calAddDate || editCard || leaveModal || addCardOpen || dutyModalDate) && (
         <div className="fixed inset-0 z-50 bg-black/50 flex items-end sm:items-center justify-center sm:p-4"
           onClick={closeModal} role="dialog" aria-modal="true">
           <div className="bg-white w-full max-w-2xl max-h-[92vh] overflow-y-auto rounded-t-3xl sm:rounded-3xl shadow-xl"
             onClick={(e) => e.stopPropagation()}>
             <div className="sticky top-0 bg-white flex items-center gap-2 px-4 py-3 border-b border-slate-100 z-10">
               <p className="flex-1 min-w-0 text-base sm:text-lg font-bold text-slate-900 truncate">
-                {leaveModal ? (leaveModal.edit ? '연차 수정' : '연차 추가')
+                {dutyModalDate ? '당직 교체'
+                  : addCardOpen ? '카드 추가'
+                  : leaveModal ? (leaveModal.edit ? '연차 수정' : '연차 추가')
                   : editCard ? '카드 수정'
                   : modalCard
                   ? `${CATEGORY_ICONS[modalCard.category ?? '기타']} ${modalCard.title}`
@@ -2405,6 +2449,12 @@ export function FacilityView({
 
             {dayListDate && !modalCard && !modalWaterDate && !leaveModal && (
               <div className="p-4 space-y-3">
+                <button type="button" disabled={!canEdit}
+                  onClick={() => openDutyEdit(dayListDate)}
+                  className={`w-full text-left rounded px-4 py-3 ${dutyCalendarClass(dutyName(dayListDate))}`}>
+                  <span className="text-base sm:text-lg font-bold text-slate-900">당직 {dutyName(dayListDate)}</span>
+                  <span className="block text-xs sm:text-sm text-slate-500 mt-0.5">눌러서 당직 교체</span>
+                </button>
                 {(leaves[dayListDate] ?? []).map((l) => (
                   <button key={`${l.source}-${l.id}-${l.who}-${l.note}`} type="button" disabled={!canEdit}
                     onClick={() => openLeaveEdit(l)}
@@ -2510,7 +2560,7 @@ export function FacilityView({
               <div className="p-4 space-y-3">
                 <label className="block text-sm font-bold text-slate-500">제목
                   <input value={editTitle} onChange={(e) => setEditTitle(e.target.value)} autoFocus
-                    className="mt-1 block w-full h-12 px-3 rounded-xl border border-slate-200 text-lg font-bold text-slate-900" />
+                    className="mt-1 block w-full h-11 px-3 rounded-xl border border-slate-200 text-base font-bold text-slate-900" />
                 </label>
                 <label className="block text-sm font-bold text-slate-500">날짜
                   <input type="date" value={editDate} onChange={(e) => setEditDate(e.target.value)}
@@ -2543,6 +2593,96 @@ export function FacilityView({
               </div>
             )}
 
+            {addCardOpen && (
+              <div className="p-4 space-y-2.5">
+                <p className="text-sm font-bold text-slate-500">{formatDateLabel(selected)} · {selected}</p>
+                <input value={newTitle} onChange={(e) => setNewTitle(e.target.value)}
+                  onKeyDown={(e) => { if (e.key === 'Enter') void handleAddCard(); }}
+                  placeholder="새 카드 제목"
+                  autoFocus className="block w-full h-11 px-3 rounded-xl border border-slate-200 bg-white text-base sm:text-lg font-bold text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/40" />
+                <MarkdownEditor value={newText} onChange={setNewText} showPreview
+                  maxLength={MAX_TEXT_LENGTH} rows={9} placeholder="내용 (선택)"
+                  ariaLabel="새 카드 내용" />
+                <PhotoAttachPicker files={newFiles} onChange={setNewFiles} disabled={busy} />
+                <div className="flex gap-2 flex-wrap items-center">
+                  <label className="flex items-center gap-2 text-sm font-bold text-slate-700">
+                    <input type="checkbox" checked={newAsTemplate}
+                      onChange={(e) => setNewAsTemplate(e.target.checked)}
+                      className="w-5 h-5 accent-blue-600" />
+                    템플릿으로도 추가
+                  </label>
+                  <label className="flex items-center gap-2 text-sm font-bold text-red-700">
+                    <input type="checkbox" checked={newCompanyWaiting}
+                      onChange={(e) => setNewCompanyWaiting(e.target.checked)}
+                      className="w-5 h-5 accent-red-600" />
+                    미등록
+                  </label>
+                  <label className="flex items-center gap-2 text-sm font-bold text-slate-700">
+                    <input type="checkbox" checked={newPrivate}
+                      onChange={(e) => setNewPrivate(e.target.checked)}
+                      className="w-5 h-5 accent-slate-700" />
+                    🔒 개인 카드 (나만 보기)
+                  </label>
+                  {newAsTemplate && (
+                    <select value={newCycle} onChange={(e) => setNewCycle(e.target.value as FacilityCycle)}
+                      aria-label="템플릿 주기" className="h-11 px-2 rounded-xl border border-slate-200 bg-white text-base font-bold">
+                      {(Object.keys(CYCLE_LABELS) as FacilityCycle[]).map((c) =>
+                        <option key={c} value={c}>{CYCLE_LABELS[c]}</option>)}
+                    </select>
+                  )}
+                  {newAsTemplate && newCycle !== 'none' && (
+                    <span className="text-xs text-slate-500">이 날짜 요일/날짜 기준으로 자동 생성됩니다</span>
+                  )}
+                </div>
+                <div className="flex gap-2">
+                  <select value={newCategory} onChange={(e) => setNewCategory(e.target.value as FacilityCategory)}
+                    aria-label="1차 분류" className="flex-1 min-w-0 h-12 px-2 rounded-xl border border-slate-200 bg-white text-base font-bold">
+                    {FACILITY_CATEGORIES.map((c) => <option key={c} value={c}>{CATEGORY_ICONS[c]} {c}</option>)}
+                  </select>
+                  <select value={newKind} onChange={(e) => setNewKind(e.target.value as FacilityKind)}
+                    aria-label="2차 분류" className="flex-1 min-w-0 h-12 px-2 rounded-xl border border-slate-200 bg-white text-base font-bold">
+                    {FACILITY_KINDS.map((k) => <option key={k} value={k}>{k}</option>)}
+                  </select>
+                  <button type="button" disabled={busy || !newTitle.trim()} onClick={() => void handleAddCard()}
+                    className="shrink-0 flex items-center gap-1.5 h-12 px-5 rounded-xl bg-blue-600 text-white text-base font-bold hover:bg-blue-700 disabled:opacity-50">
+                    {busy ? <Loader2 className="w-5 h-5 animate-spin" /> : <Plus className="w-5 h-5" />}
+                    카드 추가
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {dutyModalDate && (
+              <div className="p-4 space-y-3">
+                <p className="text-sm font-bold text-slate-500">
+                  {formatDateLabel(dutyModalDate)} · {dutyModalDate} · 기본 순환 {gunchimDutyFor(dutyModalDate)}
+                  {dutyOverrides[dutyModalDate] ? ` · 지금 ${dutyOverrides[dutyModalDate]}(으)로 교체됨` : ''}
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  {LEAVE_PEOPLE.slice(0, 4).map((name) => (
+                    <button key={name} type="button" onClick={() => setDutyWho(name)}
+                      className={`h-11 px-4 rounded-xl text-base font-extrabold ${dutyWho === name ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'}`}>
+                      {name}
+                    </button>
+                  ))}
+                </div>
+                <input value={dutyWho} onChange={(e) => setDutyWho(e.target.value)}
+                  aria-label="당직자 직접 입력" placeholder="이름 직접 입력"
+                  className="block w-full h-11 px-3 rounded-xl border border-slate-200 text-base font-bold text-slate-900" />
+                <button type="button" disabled={busy || !dutyWho.trim()}
+                  onClick={() => void saveDuty()}
+                  className="w-full h-12 rounded-2xl bg-slate-900 text-white text-base font-bold disabled:opacity-50">
+                  {busy ? '저장 중…' : '당직 교체 저장'}
+                </button>
+                {dutyOverrides[dutyModalDate] && (
+                  <button type="button" disabled={busy} onClick={() => void resetDuty()}
+                    className="w-full h-12 rounded-2xl bg-slate-100 text-slate-700 text-base font-bold disabled:opacity-50">
+                    기본 순환으로 되돌리기
+                  </button>
+                )}
+              </div>
+            )}
+
             {calAddDate && (
               <div className="p-4 space-y-3">
                 <label className="block text-sm font-bold text-slate-500">
@@ -2554,9 +2694,9 @@ export function FacilityView({
                 <input value={calAddTitle} onChange={(e) => setCalAddTitle(e.target.value)}
                   onKeyDown={(e) => { if (e.key === 'Enter') void handleCalAddCard(); }}
                   placeholder="새 카드 제목" autoFocus
-                  className="block w-full h-14 sm:h-16 px-4 rounded-2xl border-2 border-slate-200 text-xl sm:text-2xl font-bold text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/40" />
+                  className="block w-full h-11 px-3 rounded-xl border border-slate-200 text-base sm:text-lg font-bold text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/40" />
                 <MarkdownEditor value={calAddText} onChange={setCalAddText} showPreview
-                  maxLength={MAX_TEXT_LENGTH} rows={4} placeholder="내용 (선택)"
+                  maxLength={MAX_TEXT_LENGTH} rows={9} placeholder="내용 (선택)"
                   ariaLabel="새 카드 내용" />
                 <PhotoAttachPicker files={calAddFiles} onChange={setCalAddFiles} disabled={busy} />
                 <label className="flex items-center gap-2 text-sm font-bold text-slate-700">
@@ -2798,7 +2938,7 @@ function CardDetail({
       </div>
 
       <MarkdownEditor value={draft} onChange={handleText} readOnly={!canEdit}
-        maxLength={MAX_TEXT_LENGTH}
+        maxLength={MAX_TEXT_LENGTH} rows={8}
         placeholder="이 업무 내용을 입력하세요. [] 치면 체크, # 치면 제목이 됩니다."
         ariaLabel="카드 내용"
         className="rounded-xl border border-slate-200 px-3 py-2.5 focus-within:ring-2 focus-within:ring-blue-500/40" />
@@ -2918,6 +3058,8 @@ function FacilitySettingsForm({
   const [baseDate, setBaseDate] = useState(settings.dutyBaseDate);
   const [baseName, setBaseName] = useState(settings.dutyNames[settings.dutyBaseIndex] ?? '');
   const [saving, setSaving] = useState(false);
+  // 카드 템플릿(일일업무 양식) 내용은 평소 숨기고 버튼을 눌렀을 때만 팝업으로 연다 (v106M2)
+  const [showCardTemplate, setShowCardTemplate] = useState(false);
 
   useEffect(() => {
     setTemplate(settings.template);
@@ -2928,10 +3070,10 @@ function FacilitySettingsForm({
 
   const names = namesText.split(/[,\n]/).map((n) => n.trim()).filter(Boolean).slice(0, 12);
 
-  const handleSave = async () => {
+  const handleSave = async (): Promise<boolean> => {
     if (names.length === 0 || !parseDateKey(baseDate)) {
       onToast('당직 순서와 기준 날짜를 확인해 주세요.', 'error');
-      return;
+      return false;
     }
     setSaving(true);
     try {
@@ -2944,25 +3086,58 @@ function FacilitySettingsForm({
         updatedAt: serverTimestamp(),
       });
       onToast('템플릿 설정을 저장했습니다.');
+      return true;
     } catch {
       onToast('저장에 실패했습니다.', 'error');
+      return false;
     } finally { setSaving(false); }
+  };
+  // 팝업을 저장 없이 닫으면 고친 내용을 버리고 원래 내용으로 되돌린다.
+  const closeCardTemplate = () => {
+    setTemplate(settings.template);
+    setShowCardTemplate(false);
   };
 
   return (
     <section className="bg-white border border-slate-200 rounded-2xl p-4 space-y-4">
-      <div>
-        <h2 className="text-base sm:text-lg font-bold text-slate-900">카드 템플릿</h2>
-        <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
-          새 카드를 만들 때 글 칸에 미리 들어갑니다. {'{날짜}'} {'{요일}'} {'{당직}'} 자리는 자동으로 채워집니다.
-          주간 계획서를 NAS에 올려두면 Muse가 보고 날짜별 카드를 추가할 수 있습니다.
-        </p>
-        <div className="mt-2">
-          <MarkdownEditor value={template} onChange={setTemplate} readOnly={!canEdit}
-            maxLength={10000} rows={8} ariaLabel="카드 템플릿 내용"
-            className="w-full resize-y rounded-xl border border-slate-200 px-3 py-2.5 text-sm sm:text-base leading-relaxed text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/40 read-only:bg-slate-50" />
-        </div>
+      <div className="flex items-center gap-2">
+        <h2 className="flex-1 min-w-0 text-base sm:text-lg font-bold text-slate-900">카드 템플릿</h2>
+        <button type="button" onClick={() => setShowCardTemplate(true)}
+          className="shrink-0 flex items-center gap-1 h-10 px-3.5 rounded-lg bg-slate-900 text-white text-sm font-bold hover:bg-slate-700">
+          <LayoutTemplate className="w-4 h-4" /> 내용 {canEdit ? '보기·수정' : '보기'}
+        </button>
       </div>
+      {showCardTemplate && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-end sm:items-center justify-center sm:p-4"
+          onClick={closeCardTemplate} role="dialog" aria-modal="true" aria-label="카드 템플릿 내용">
+          <div className="bg-white w-full max-w-2xl max-h-[92vh] overflow-y-auto rounded-t-3xl sm:rounded-3xl shadow-xl"
+            onClick={(e) => e.stopPropagation()}>
+            <div className="sticky top-0 bg-white flex items-center gap-2 px-4 py-3 border-b border-slate-100 z-10">
+              <p className="flex-1 min-w-0 text-base sm:text-lg font-bold text-slate-900 truncate">카드 템플릿</p>
+              <button type="button" aria-label="팝업 닫기" onClick={closeCardTemplate}
+                className="shrink-0 w-9 h-9 rounded-full bg-slate-100 text-slate-600 hover:bg-slate-200 flex items-center justify-center">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="p-4 space-y-3">
+              <p className="text-xs sm:text-sm text-slate-500">
+                새 카드를 만들 때 글 칸에 미리 들어갑니다. {'{날짜}'} {'{요일}'} {'{당직}'} 자리는 자동으로 채워집니다.
+                주간 계획서를 NAS에 올려두면 Muse가 보고 날짜별 카드를 추가할 수 있습니다.
+              </p>
+              <MarkdownEditor value={template} onChange={setTemplate} readOnly={!canEdit}
+                maxLength={10000} rows={10} ariaLabel="카드 템플릿 내용"
+                className="w-full resize-y rounded-xl border border-slate-200 px-3 py-2.5 text-sm sm:text-base leading-relaxed text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/40 read-only:bg-slate-50" />
+              {canEdit && (
+                <button type="button" disabled={saving}
+                  onClick={() => void handleSave().then((ok) => { if (ok) setShowCardTemplate(false); })}
+                  className="flex items-center gap-1.5 h-11 px-4 rounded-lg bg-blue-600 text-white text-sm font-bold hover:bg-blue-700 disabled:opacity-50">
+                  {saving && <Loader2 className="w-3.5 h-3.5 animate-spin" />} 저장
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
       <TemplateManager workspaceId={workspaceId} nickname={nickname} canEdit={canEdit}
         settings={settings} templates={templates} onToast={onToast} />
       <div className="space-y-2">
@@ -3016,6 +3191,8 @@ function TemplateManager({
   const [openId, setOpenId] = useState<string | null>(null);
   const [templateFilter, setTemplateFilter] = useState<'all' | 'on' | 'off'>('all');
   const [templateCategoryFilter, setTemplateCategoryFilter] = useState<FacilityCategory | 'all'>('all');
+  // 템플릿 추가 화면은 평소 접어두고 옆 추가 버튼을 눌렀을 때만 연다 (v106M2)
+  const [showAddTemplate, setShowAddTemplate] = useState(false);
   const col = collection(db, 'workspaces', workspaceId, 'facilityTemplates');
   const stamp = { updatedBy: nickname || '팀원', updatedAt: serverTimestamp() };
 
@@ -3028,7 +3205,7 @@ function TemplateManager({
         enabled: cycle !== 'none' && enabled, order: templates.length, notionId: '',
         createdBy: nickname || '팀원', ...stamp, createdAt: serverTimestamp(),
       });
-      setTitle(''); setText('');
+      setTitle(''); setText(''); setShowAddTemplate(false);
       onToast('템플릿을 추가했습니다.');
     } catch { onToast('템플릿 추가에 실패했습니다.', 'error'); }
   };
@@ -3068,7 +3245,15 @@ function TemplateManager({
 
   return (
     <div className="space-y-2">
-      <h2 className="text-base sm:text-lg font-bold text-slate-900">템플릿 자동화 ({templates.filter((t) => !t.trashedAt).length}개)</h2>
+      <div className="flex items-center gap-2">
+        <h2 className="flex-1 min-w-0 text-base sm:text-lg font-bold text-slate-900">템플릿 자동화 ({templates.filter((t) => !t.trashedAt).length}개)</h2>
+        {canEdit && (
+          <button type="button" onClick={() => setShowAddTemplate((v) => !v)} aria-expanded={showAddTemplate}
+            className="shrink-0 flex items-center gap-1 h-10 px-3.5 rounded-lg bg-slate-900 text-white text-sm font-bold hover:bg-slate-700">
+            <Plus className="w-4 h-4" /> 템플릿 추가
+          </button>
+        )}
+      </div>
       <p className="text-xs sm:text-sm text-slate-500">
         켜 둔 템플릿은 오늘부터 2주 뒤까지 카드로 미리 자동 생성됩니다. 끄면 오늘 이후 미리 만든 카드는 휴지통으로 갑니다. 주간보고 카드는 자동으로 만들지 않습니다. 노션 템플릿 주기는
         실제 생성된 카드 날짜 패턴으로 추정해 확실한 것만 켜 두었으니, 다르면 여기서 고쳐 주세요.
@@ -3208,14 +3393,14 @@ function TemplateManager({
           ))}
         </div>
       )}
-      {canEdit && (
+      {canEdit && showAddTemplate && (
         <div className="border border-dashed border-slate-300 rounded-2xl p-3 space-y-2.5">
-          <p className="text-base sm:text-lg font-bold text-slate-800">빈 페이지에 템플릿 추가</p>
+          <p className="text-base sm:text-lg font-bold text-slate-800">템플릿 추가</p>
           <input value={title} onChange={(e) => setTitle(e.target.value)}
             placeholder="새 템플릿 제목" aria-label="새 템플릿 제목"
-            className="block w-full h-12 px-3 rounded-xl border border-slate-200 text-base sm:text-lg font-bold text-slate-900 placeholder:text-slate-400" />
+            className="block w-full h-11 px-3 rounded-xl border border-slate-200 text-base font-bold text-slate-900 placeholder:text-slate-400" />
           <MarkdownEditor value={text} onChange={setText}
-            maxLength={MAX_TEXT_LENGTH} rows={4} placeholder="템플릿 내용 (선택)"
+            maxLength={MAX_TEXT_LENGTH} rows={9} placeholder="템플릿 내용 (선택)"
             ariaLabel="새 템플릿 내용"
             className="block w-full resize-y rounded-xl border border-slate-200 px-3 py-2.5 text-base leading-relaxed text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/40" />
           <div className="flex gap-2 flex-wrap items-center">
@@ -3269,7 +3454,7 @@ function TemplateTextEditor({ template, canEdit, onSave }: {
   const timer = useRef<number | null>(null);
   useEffect(() => { setDraft(template.text); }, [template.id]); // eslint-disable-line react-hooks/exhaustive-deps
   return (
-    <MarkdownEditor value={draft} readOnly={!canEdit} rows={5} maxLength={MAX_TEXT_LENGTH}
+    <MarkdownEditor value={draft} readOnly={!canEdit} rows={8} maxLength={MAX_TEXT_LENGTH}
       placeholder="템플릿 내용" ariaLabel="템플릿 내용"
       onChange={(value) => {
         setDraft(value);
