@@ -86,6 +86,39 @@ export function searchRangeForMonths(months: number, today = todayKey()): { from
   return { from: addDaysKey(addMonthsKey(today, -months), 1), to: today };
 }
 
+/**
+ * 달력 읽기 줄이기 (v98): 달력은 처음에 이번 달만 읽고, 스크롤·이전 달 이동으로
+ * 다른 달이 필요해질 때 그 달만 추가로 읽는다. 이미 읽은 달은 다시 읽지 않는다.
+ * 달 키는 yyyy-mm 형식이다.
+ */
+export function calendarMonthKeys(year: number, monthIndex: number, count: number): string[] {
+  const keys: string[] = [];
+  for (let i = 0; i < Math.max(1, count); i++) {
+    const d = new Date(year, monthIndex + i, 1);
+    keys.push(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`);
+  }
+  return keys;
+}
+
+/**
+ * 한 달 카드 조회 범위. 연속 달력이라 앞뒤 이웃 달 날짜 칸도 보이므로
+ * 그 달 1일 앞 7일 ~ 다음 달 1일 뒤 6일까지 함께 읽는다 (endExclusive는 제외 경계).
+ */
+export function facilityMonthQueryRange(monthKey: string): { start: string; endExclusive: string } {
+  const first = `${monthKey}-01`;
+  const nextFirst = addMonthsKey(first, 1);
+  return { start: addDaysKey(first, -7), endExclusive: addDaysKey(nextFirst, 7) };
+}
+
+/** 달별로 나눠 읽은 카드를 하나로 합친다. 이웃 달과 겹치는 카드는 한 번만 남긴다. */
+export function mergeCardsById<T extends { id: string }>(groups: T[][]): T[] {
+  const byId = new Map<string, T>();
+  for (const group of groups) {
+    for (const card of group) byId.set(card.id, card);
+  }
+  return [...byId.values()];
+}
+
 /** '주간 보고' 카드인지 (공백 차이 허용) */
 export function isWeeklyReportTitle(title: string): boolean {
   const t = title.replace(/\s+/g, '').replace(/\.[a-z0-9]+$/i, '');

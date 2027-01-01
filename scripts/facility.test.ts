@@ -388,3 +388,23 @@ test('주간 목표 게이지: 사진 1개 → 작업 사진 2개 → 안전점�
     { date: '2027-01-07', title: '클린데이', kind: '클린데이' as const, hasPhoto: true },
   ], '2027-01-06').cleanDone, false);
 });
+
+import { calendarMonthKeys, facilityMonthQueryRange, mergeCardsById } from '../src/lib/facility.ts';
+test('달력 읽기 줄이기: 처음엔 이번 달만, 다른 달은 그 달만 추가 (v98)', () => {
+  // 처음 열 때 한 달만
+  assert.deepEqual(calendarMonthKeys(2027, 0, 1), ['2027-01']);
+  // 스크롤로 다음 달을 붙이면 그 달 키만 늘어난다 (해 넘김 포함)
+  assert.deepEqual(calendarMonthKeys(2026, 11, 3), ['2026-12', '2027-01', '2027-02']);
+  assert.deepEqual(calendarMonthKeys(2027, 0, 0), ['2027-01']);
+  // 한 달 조회 범위: 이웃 달 칸까지만, 옛날 카드 전체를 읽지 않는다
+  assert.deepEqual(facilityMonthQueryRange('2027-01'), { start: '2026-12-25', endExclusive: '2027-02-08' });
+  assert.deepEqual(facilityMonthQueryRange('2026-12'), { start: '2026-11-24', endExclusive: '2027-01-08' });
+  // 윤년 2월
+  assert.deepEqual(facilityMonthQueryRange('2028-02'), { start: '2028-01-25', endExclusive: '2028-03-08' });
+  // 이웃 달과 겹쳐 읽힌 카드는 한 번만, 최신 값으로 합친다
+  const merged = mergeCardsById([
+    [{ id: 'a', title: '옛 제목' }, { id: 'b', title: '둘' }],
+    [{ id: 'a', title: '새 제목' }, { id: 'c', title: '셋' }],
+  ]);
+  assert.deepEqual(merged.map((c) => `${c.id}:${c.title}`), ['a:새 제목', 'b:둘', 'c:셋']);
+});

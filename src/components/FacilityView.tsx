@@ -60,6 +60,9 @@ import {
   FACILITY_CATEGORIES,
   FACILITY_KINDS,
   addDaysKey,
+  calendarMonthKeys,
+  facilityMonthQueryRange,
+  mergeCardsById,
   continuousCalendarCells,
   isMondayKey,
   cardTitleFromFolder,
@@ -320,8 +323,9 @@ export function FacilityView({
   workspaceId, user, nickname, canEdit, githubConfig, nodes, onToast, onOpenFolder, tab, onTabChange,
 }: FacilityViewProps) {
   const [settings, setSettings] = useState<FacilitySettings>(DEFAULT_FACILITY_SETTINGS);
-  const [stored, setStored] = useState<FacilityCard[]>([]);
-  const [loaded, setLoaded] = useState(false);
+  // 선택 날짜 카드는 그 주(월~일) 조회에서 골라 쓴다. 같은 카드를 날짜·주 두 번 읽지 않는다 (v98).
+  const [weekCards, setWeekCards] = useState<FacilityCard[]>([]);
+  const [loadedWeekStart, setLoadedWeekStart] = useState('');
   const [loadError, setLoadError] = useState(false);
   const [selected, setSelected] = useState<string>(() => todayKey());
   const setTab = onTabChange;
@@ -331,7 +335,8 @@ export function FacilityView({
   });
   // 달력은 연속 스크롤: calCursor 달부터 calMonthCount 개월을 이어서 보여주고
   // 아래로 스크롤하면 다음 달을 계속 붙인다 (v88).
-  const [calMonthCount, setCalMonthCount] = useState(3);
+  // 읽기는 처음에 이번 달 한 달만 하고, 붙는 달은 그 달만 추가로 읽는다 (v98).
+  const [calMonthCount, setCalMonthCount] = useState(1);
   const [calVisible, setCalVisible] = useState(() => {
     const now = new Date();
     return { year: now.getFullYear(), month: now.getMonth() };
@@ -353,6 +358,9 @@ export function FacilityView({
   const [waitingCards, setWaitingCards] = useState<FacilityCard[]>([]);
   const [trashCards, setTrashCards] = useState<FacilityCard[]>([]);
   const [showTrash, setShowTrash] = useState(false);
+  // 휴지통은 열어볼 때만 읽는다. 시설관리를 열 때마다 휴지통 카드까지 읽지 않는다 (v98).
+  const [trashOpened, setTrashOpened] = useState(false);
+  const [trashLoaded, setTrashLoaded] = useState(false);
   const [showUnregistered, setShowUnregistered] = useState(false);
   const suppressChipClickRef = useRef(0);
   const [dragOverDate, setDragOverDate] = useState<string | null>(null);
@@ -374,8 +382,12 @@ export function FacilityView({
   const seededRef = useRef(false);
   const [seedDone, setSeedDone] = useState(false);
   const [leaves, setLeaves] = useState<Record<string, DutyLeave[]>>({});
-  const [monthCards, setMonthCards] = useState<FacilityCard[]>([]);
-  const [weekCards, setWeekCards] = useState<FacilityCard[]>([]);
+  // 달력 카드는 달별로 나눠 보관한다. 이미 읽은 달은 범위가 넓어져도 다시 읽지 않는다 (v98).
+  const [calCardsByMonth, setCalCardsByMonth] = useState<Record<string, FacilityCard[]>>({});
+  const monthCards = useMemo(
+    () => mergeCardsById(Object.values(calCardsByMonth)),
+    [calCardsByMonth],
+  );
   const [showWeekend, setShowWeekend] = useState<boolean>(() => { const v = localStorage.getItem('facility-show-weekend-v69'); return v === null ? window.innerWidth >= 640 : v === '1'; });
   const [privateOnly, setPrivateOnly] = useState(false);
   const [cardMenu, setCardMenu] = useState<{ card: FacilityCard; x: number; y: number } | null>(null);
@@ -472,21 +484,53 @@ export function FacilityView({
     }).catch(() => undefined);
     return () => { alive = false; };
   }, []);
-  // 달력용 그 달 카드 제목
+  // 달력 카드: 달별로 나눠 구독한다 (v98).
+  // 처음엔 이번 달만 읽고, 스크롤로 다음 달이 붙거나 이전 달로 넘기면
+  // 그 달만 새로 구독한다. 이미 구독한 달은 범위가 넓어져도 다시 읽지 않는다.
+  const calSubsRef = useRef<Map<string, () => void>>(new Map());
+  const calWorkspaceRef = useRef(workspaceId);
   useEffect(() => {
+    if (calWorkspaceRef.current !== workspaceId) {
+      calWorkspaceRef.current = workspaceId;
+      calSubsRef.current.forEach((unsub) => unsub());
+      calSubsRef.current.clear();
+      setCalCardsByMonth({});
+    }
     if (tab !== 'calendar') return;
-    // 월 경계 빈칸 없이 이웃 달 날짜까지 이어 붙이므로 조회 범위도 앞뒤로 넓힌다 (v90)
-    const start = addDaysKey(`${calCursor.year}-${String(calCursor.month + 1).padStart(2, '0')}-01`, -7);
-    const endDate = new Date(calCursor.year, calCursor.month + calMonthCount, 1);
-    const next = addDaysKey(`${endDate.getFullYear()}-${String(endDate.getMonth() + 1).padStart(2, '0')}-01`, 7);
-    const q = query(collection(db, 'workspaces', workspaceId, 'facilityCards'),
-      where('date', '>=', start), where('date', '<', next), limit(3000));
-    return onSnapshot(q, (snap) => {
-      const list: FacilityCard[] = [];
-      snap.forEach((d) => { const c = parseCard(d.id, d.data()); if (c && !c.trashedAt) list.push(c); });
-      setMonthCards(list);
-    }, () => undefined);
+    for (const monthKey of calendarMonthKeys(calCursor.year, calCursor.month, calMonthCount)) {
+      if (calSubsRef.current.has(monthKey)) continue;
+      // 월 경계 빈칸 없이 이웃 달 날짜까지 이어 붙이므로 조회 범위도 앞뒤로 넓힌다 (v90)
+      const { start, endExclusive } = facilityMonthQueryRange(monthKey);
+      const q = query(collection(db, 'workspaces', workspaceId, 'facilityCards'),
+        where('date', '>=', start), where('date', '<', endExclusive), limit(1000));
+      const unsub = onSnapshot(q, (snap) => {
+        const list: FacilityCard[] = [];
+        snap.forEach((d) => { const c = parseCard(d.id, d.data()); if (c && !c.trashedAt) list.push(c); });
+        setCalCardsByMonth((prev) => ({ ...prev, [monthKey]: list }));
+      }, () => undefined);
+      calSubsRef.current.set(monthKey, unsub);
+    }
+    // 너무 많은 달을 붙잡지 않게, 화면 밖 오래된 달 구독은 정리한다.
+    // 다시 그 달로 가면 그 달만 다시 읽는다.
+    if (calSubsRef.current.size > 24) {
+      const wanted = new Set(calendarMonthKeys(calCursor.year, calCursor.month, calMonthCount));
+      for (const [monthKey, unsub] of [...calSubsRef.current]) {
+        if (calSubsRef.current.size <= 24) break;
+        if (wanted.has(monthKey)) continue;
+        unsub();
+        calSubsRef.current.delete(monthKey);
+        setCalCardsByMonth((prev) => {
+          const next = { ...prev };
+          delete next[monthKey];
+          return next;
+        });
+      }
+    }
   }, [tab, calCursor, calMonthCount, workspaceId]);
+  useEffect(() => () => {
+    calSubsRef.current.forEach((unsub) => unsub());
+    calSubsRef.current.clear();
+  }, []);
   // 달력에서 특정 날짜가 속한 주로 스크롤 (토·일 숨김이면 같은 주 평일로)
   const scrollToCalDate = (date: string, behavior: ScrollBehavior = 'auto') => {
     const box = facilityScrollRef.current;
@@ -523,7 +567,7 @@ export function FacilityView({
   const enterCalendar = () => {
     const now = new Date();
     const cur = { year: now.getFullYear(), month: now.getMonth() };
-    setCalCursor(cur); setCalVisible(cur); setCalMonthCount(3);
+    setCalCursor(cur); setCalVisible(cur); setCalMonthCount(1);
     setSelected(todayKey());
     requestCalScroll(todayKey());
     setTab('calendar');
@@ -535,7 +579,7 @@ export function FacilityView({
     const startIdx = calCursor.year * 12 + calCursor.month;
     const targetIdx = cur.year * 12 + cur.month;
     if (targetIdx < startIdx || targetIdx >= startIdx + calMonthCount) {
-      setCalCursor(cur); setCalMonthCount(3);
+      setCalCursor(cur); setCalMonthCount(1);
     }
     setCalVisible(cur);
     requestCalScroll(date);
@@ -546,7 +590,7 @@ export function FacilityView({
   const jumpCalMonth = (delta: number) => {
     const d = new Date(calVisible.year, calVisible.month + delta, 1);
     const target = { year: d.getFullYear(), month: d.getMonth() };
-    setCalCursor(target); setCalVisible(target); setCalMonthCount(3);
+    setCalCursor(target); setCalVisible(target); setCalMonthCount(1);
     requestCalScroll(`${target.year}-${String(target.month + 1).padStart(2, '0')}-01`);
   };
   // 달력 진입·오늘 이동: 카드가 늦게 불러와져 칸 높이가 바뀌어도 이번 주에 머물게
@@ -613,41 +657,31 @@ export function FacilityView({
     }, () => undefined);
   }, [workspaceId]);
 
-  // 선택 날짜 카드 구독
-  useEffect(() => {
-    setLoaded(false);
-    const q = query(
-      collection(db, 'workspaces', workspaceId, 'facilityCards'),
-      where('date', '==', selected),
-      limit(200)
-    );
-    return onSnapshot(q, (snap) => {
-      const next: FacilityCard[] = [];
-      snap.forEach((d) => {
-        const c = parseCard(d.id, d.data());
-        if (c) next.push(c);
-      });
-      setStored(next);
-      setLoaded(true);
-      setLoadError(false);
-    }, () => { setLoaded(true); setLoadError(true); });
-  }, [workspaceId, selected]);
-
-  // 주간 목표 게이지: 선택 날짜가 속한 주(월~금) 카드를 항상 구독한다
+  // 선택 날짜가 속한 주(월~일) 카드만 구독한다 (v98).
+  // 오늘 업무 카드와 주간 목표 게이지가 이 한 번의 조회를 나눠 쓰고,
+  // 같은 주 안에서 날짜를 옮길 때는 다시 읽지 않는다.
   const selectedWeekStart = mondayOf(selected);
   useEffect(() => {
+    const weekStart = selectedWeekStart;
     const q = query(
       collection(db, 'workspaces', workspaceId, 'facilityCards'),
-      where('date', '>=', selectedWeekStart),
-      where('date', '<=', addDaysKey(selectedWeekStart, 4)),
+      where('date', '>=', weekStart),
+      where('date', '<=', addDaysKey(weekStart, 6)),
       limit(500),
     );
     return onSnapshot(q, (snap) => {
       const next: FacilityCard[] = [];
-      snap.forEach((d) => { const c = parseCard(d.id, d.data()); if (c && !c.trashedAt) next.push(c); });
+      snap.forEach((d) => { const c = parseCard(d.id, d.data()); if (c) next.push(c); });
       setWeekCards(next);
-    }, () => undefined);
+      setLoadedWeekStart(weekStart);
+      setLoadError(false);
+    }, () => { setLoadedWeekStart(weekStart); setLoadError(true); });
   }, [workspaceId, selectedWeekStart]);
+  const loaded = loadedWeekStart === selectedWeekStart;
+  const stored = useMemo(
+    () => weekCards.filter((c) => c.date === selected),
+    [weekCards, selected],
+  );
 
   useEffect(() => onSnapshot(
     query(collection(db, 'workspaces', workspaceId, 'facilityTemplates'), limit(300)),
@@ -667,15 +701,21 @@ export function FacilityView({
       setWaitingCards(next.sort((a, b) => a.date.localeCompare(b.date)));
     }, () => undefined), [workspaceId]);
 
-  // 휴지통 카드 (공유): 삭제한 카드는 지우지 않고 trashedAt만 채운다
-  useEffect(() => onSnapshot(
-    query(collection(db, 'workspaces', workspaceId, 'facilityCards'),
-      where('trashedAt', '>', ''), limit(500)),
-    (snap) => {
-      const next: FacilityCard[] = [];
-      snap.forEach((d) => { const c = parseCard(d.id, d.data()); if (c?.trashedAt) next.push(c); });
-      setTrashCards(next.sort((a, b) => (b.trashedAt ?? '').localeCompare(a.trashedAt ?? '')));
-    }, () => undefined), [workspaceId]);
+  // 휴지통 카드 (공유): 삭제한 카드는 지우지 않고 trashedAt만 채운다.
+  // 휴지통을 처음 열어볼 때만 구독한다 (v98). 개수 표시는 읽은 뒤에만 나온다.
+  useEffect(() => { setTrashCards([]); setTrashLoaded(false); }, [workspaceId]);
+  useEffect(() => {
+    if (!trashOpened) return;
+    return onSnapshot(
+      query(collection(db, 'workspaces', workspaceId, 'facilityCards'),
+        where('trashedAt', '>', ''), limit(500)),
+      (snap) => {
+        const next: FacilityCard[] = [];
+        snap.forEach((d) => { const c = parseCard(d.id, d.data()); if (c?.trashedAt) next.push(c); });
+        setTrashCards(next.sort((a, b) => (b.trashedAt ?? '').localeCompare(a.trashedAt ?? '')));
+        setTrashLoaded(true);
+      }, () => setTrashLoaded(true));
+  }, [workspaceId, trashOpened]);
 
   // 개인 카드: 본인 것만 구독 (규칙에서도 본인만 읽기 가능)
   const privateErrorShownRef = useRef(false);
@@ -722,6 +762,21 @@ export function FacilityView({
     seededRef.current = true;
     void (async () => {
       try {
+        // 이미 시드가 들어간 워크스페이스면 문서 몇 개만 확인하고 끝낸다 (v98).
+        // 새 기기·새 브라우저에서 카드 2,113개를 전부 읽어 시드 여부를
+        // 확인하던 것을 막는다. 옛 정리 작업(v72·v73)도 이미 끝난 것으로 본다.
+        const probes = await Promise.all([
+          getDoc(doc(db, 'workspaces', workspaceId, 'facilityCards', FACILITY_SEED.cards[0].id)),
+          getDoc(doc(db, 'workspaces', workspaceId, 'facilityTemplates', FACILITY_SEED.templates[0].id)),
+          getDoc(doc(db, 'workspaces', workspaceId, 'facilityExpenses', FACILITY_EXPENSE_SEED[0].id)),
+        ]);
+        if (probes.some((snap) => snap.exists())) {
+          localStorage.setItem(`facility-seed-v62-${workspaceId}`, '1');
+          localStorage.setItem(`facility-cleanup-v72-${workspaceId}`, '1');
+          localStorage.setItem(`facility-kind-v73-${workspaceId}`, '1');
+          setSeedDone(true);
+          return;
+        }
         const existingCards = new Set((await getDocs(collection(db, 'workspaces', workspaceId, 'facilityCards'))).docs.map((d) => d.id));
         const existingTemplates = new Set((await getDocs(collection(db, 'workspaces', workspaceId, 'facilityTemplates'))).docs.map((d) => d.id));
         const existingWater = new Set((await getDocs(collection(db, 'workspaces', workspaceId, 'facilityWater'))).docs.map((d) => d.id));
@@ -962,6 +1017,12 @@ export function FacilityView({
   const weeklyScanRef = useRef(false);
   useEffect(() => {
     if (!canEdit || weeklyScanRef.current || nodes.length === 0) return;
+    // 시설관리 메뉴를 오갈 때마다 최근 5주 카드를 다시 읽지 않게,
+    // 같은 브라우저 세션에서는 하루 한 번만 훑는다 (v98).
+    const scanKey = `facility-weekly-scan-${workspaceId}-${todayKey()}`;
+    try {
+      if (sessionStorage.getItem(scanKey)) return;
+    } catch { /* 저장소를 못 쓰면 기존처럼 훑는다 */ }
     weeklyScanRef.current = true;
     void (async () => {
       const today = todayKey();
@@ -1009,6 +1070,7 @@ export function FacilityView({
         });
         onToast(`다음 주 주간작업 카드(${nextDate})를 추가했습니다.`);
       }
+      try { sessionStorage.setItem(scanKey, '1'); } catch { /* 무시 */ }
     })().catch(() => { weeklyScanRef.current = false; onToast('주간작업 다음 주 카드를 만들지 못했습니다.', 'error'); });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [canEdit, workspaceId, nickname, nodes]);
@@ -1067,12 +1129,14 @@ export function FacilityView({
       n.parentId === folderId && !n.isTrashed && n.type === 'file'
       && ((n.mimeType ?? '').startsWith('image/')
         || /\.(png|jpe?g|gif|webp|svg|bmp|ico|heic|heif|avif)$/i.test(n.name)));
-    const list: WeeklyGoalCard[] = weekCards.map((c) => ({
+    // 주 조회에는 휴지통 카드도 섞여 오므로 게이지에서는 먼저 뺀다 (v98).
+    const activeWeekCards = weekCards.filter((c) => !c.trashedAt);
+    const list: WeeklyGoalCard[] = activeWeekCards.map((c) => ({
       date: c.date, title: c.title, kind: c.kind,
       hasPhoto: !!c.folderId && folderHasPhoto(c.folderId),
       trashedAt: c.trashedAt, isPrivate: c.isPrivate, companyStatus: c.companyStatus,
     }));
-    const linkedFolderIds = new Set(weekCards.map((c) => c.folderId).filter(Boolean));
+    const linkedFolderIds = new Set(activeWeekCards.map((c) => c.folderId).filter(Boolean));
     const dailyFolder = findDailyWorkFolder(nodes);
     if (dailyFolder) {
       for (let offset = 0; offset < 5; offset += 1) {
@@ -1851,15 +1915,17 @@ export function FacilityView({
                 .sort((a, b) => (b.trashedAt ?? '').localeCompare(a.trashedAt ?? ''));
               return (
                 <section className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
-                  <button type="button" onClick={() => setShowTrash((v) => !v)} aria-expanded={showTrash}
+                  <button type="button" onClick={() => { setTrashOpened(true); setShowTrash((v) => !v); }} aria-expanded={showTrash}
                     className="w-full flex items-center gap-2 px-4 h-12 text-left text-base font-bold text-slate-800">
                     <Trash2 className="w-5 h-5 text-slate-500" /> 휴지통
-                    <span className="text-sm font-bold text-slate-400">{allTrash.length}개</span>
+                    {trashLoaded && <span className="text-sm font-bold text-slate-400">{allTrash.length}개</span>}
                     <span className="ml-auto text-slate-400">{showTrash ? <ChevronUp className="w-5 h-5" /> : <ChevronDown className="w-5 h-5" />}</span>
                   </button>
                   {showTrash && (
                     <div className="border-t border-slate-100 divide-y divide-slate-100">
-                      {allTrash.length === 0 ? (
+                      {!trashLoaded ? (
+                        <p className="px-4 py-4 text-sm text-slate-500">휴지통을 불러오는 중입니다.</p>
+                      ) : allTrash.length === 0 ? (
                         <p className="px-4 py-4 text-sm text-slate-500">휴지통이 비어 있습니다. 삭제한 카드는 여기로 오고 복구할 수 있습니다.</p>
                       ) : allTrash.map((c) => (
                         <div key={`${c.isPrivate ? 'p' : 's'}-${c.id}`} className="flex items-center gap-2 px-4 py-3">
