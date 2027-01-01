@@ -24,6 +24,8 @@ import type { OneDriveQuota } from '../lib/onedriveStorage';
 import { formatBytes, getRoleLabel } from '../lib/validation';
 import { InstallAppButton } from './InstallAppButton';
 import { PushNotificationToggle } from './PushNotificationToggle';
+import { DAILY_READ_LIMIT } from '../lib/readQuota';
+import { useReadQuota } from '../lib/useReadQuota';
 
 interface SidebarProps {
   user: User;
@@ -89,6 +91,7 @@ export function Sidebar({
 }: SidebarProps) {
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const [facilityOpen, setFacilityOpen] = useState(true);
+  const readQuota = useReadQuota();
   const engineLabel =
     storageEngine === 'onedrive'
       ? 'Microsoft OneDrive'
@@ -379,6 +382,52 @@ export function Sidebar({
           )}
         </div>
       )}
+
+      {/* 오늘 읽기 한도 (추정) — Firestore 무료 한도 하루 50,000번 */}
+      <div
+        className={`px-4 py-3 border-t ${
+          readQuota.warning
+            ? 'border-red-200 bg-red-50'
+            : 'border-slate-200 bg-slate-50/70'
+        }`}
+        title="이 기기에서 오늘 읽은 문서 수로 추정한 값입니다. 다른 기기·다른 멤버가 읽은 것은 들어가지 않아 실제보다 적게 나올 수 있습니다. 한도는 미국 시간 자정(한국 시간 오후 4~5시쯤)에 초기화됩니다."
+      >
+        <div className="flex items-center justify-between text-xs mb-1.5">
+          <span className={`font-medium ${readQuota.warning ? 'text-red-800' : 'text-slate-700'}`}>
+            오늘 읽기 한도 (추정)
+          </span>
+          <span className="font-mono tabular-nums text-slate-600">
+            {readQuota.count.toLocaleString()} / {DAILY_READ_LIMIT.toLocaleString()} ·{' '}
+            {readQuota.percent >= 10
+              ? Math.floor(readQuota.percent)
+              : readQuota.percent.toFixed(1)}
+            %
+          </span>
+        </div>
+        <div className="h-1.5 w-full rounded-full bg-slate-200 overflow-hidden">
+          <div
+            className={`h-full rounded-full transition-all ${
+              readQuota.percent >= 100
+                ? 'bg-red-600'
+                : readQuota.warning
+                  ? 'bg-red-500'
+                  : readQuota.percent >= 50
+                    ? 'bg-amber-500'
+                    : 'bg-emerald-500'
+            }`}
+            style={{ width: `${Math.min(100, Math.max(readQuota.count > 0 ? 2 : 0, readQuota.percent))}%` }}
+          />
+        </div>
+        {readQuota.warning ? (
+          <p role="alert" className="mt-1.5 text-[11px] font-bold text-red-700">
+            ⚠ 한도 80%를 넘었어요. 검색과 새로고침을 줄여주세요.
+          </p>
+        ) : (
+          <p className="mt-1.5 text-[11px] text-slate-500">
+            이 기기에서 읽은 횟수 추정이에요
+          </p>
+        )}
+      </div>
 
       {/* User Account Footer */}
       <div className="p-3 border-t border-slate-200 flex items-center justify-between gap-1.5">

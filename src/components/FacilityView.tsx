@@ -5,10 +5,7 @@ import {
   collection,
   deleteDoc,
   doc,
-  getDoc,
-  getDocs,
   limit,
-  onSnapshot,
   orderBy,
   query,
   serverTimestamp,
@@ -18,6 +15,7 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
+import { getDoc, getDocs, onSnapshot } from '../lib/readQuota';
 import {
   CalendarDays,
   Check,

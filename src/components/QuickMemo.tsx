@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { doc, onSnapshot, serverTimestamp, setDoc, Timestamp } from 'firebase/firestore';
+import { doc, serverTimestamp, setDoc, Timestamp } from 'firebase/firestore';
+import { onSnapshot } from '../lib/readQuota';
 import { NotebookPen, Trash2, X } from 'lucide-react';
 import { db } from '../lib/firebase';
 

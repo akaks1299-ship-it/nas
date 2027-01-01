@@ -3,8 +3,6 @@ import {
   collection,
   deleteDoc,
   doc,
-  getDoc,
-  getDocs,
   increment,
   limit,
   query,
@@ -16,6 +14,7 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
+import { getDoc, getDocs, recordEstimatedReads } from './readQuota';
 import type {
   ActivityAction,
   GitHubStorageConfig,
@@ -486,6 +485,7 @@ export async function createFolder(
     try {
       const created = await runTransaction(db, async (tx) => {
         const snap = await tx.get(ref);
+        recordEstimatedReads(1); // 트랜잭션 읽기도 한도에 셉니다
         if (snap.exists()) {
           const data = snap.data() as NasNode;
           if (data.isTrashed) {

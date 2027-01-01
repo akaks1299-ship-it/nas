@@ -3,12 +3,12 @@ import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   collection,
   doc,
-  getDoc,
   limit,
-  onSnapshot,
   query,
   where,
 } from 'firebase/firestore';
+import { getDoc, onSnapshot } from './lib/readQuota';
+import { useReadQuota } from './lib/useReadQuota';
 import { Loader2, Menu, Zap } from 'lucide-react';
 import type {
   ActivityLog,
@@ -191,6 +191,9 @@ function NasWorkspaceApp() {
     typeof navigator === 'undefined' ? true : navigator.onLine
   );
   const [syncError, setSyncError] = useState<string | null>(null);
+  // 오늘 읽기 한도 추정 (80% 넘으면 경고 배너)
+  const readQuota = useReadQuota();
+  const [readQuotaBannerDismissed, setReadQuotaBannerDismissed] = useState(false);
 
   // Incoming URL share link (?ws=...&share=...)
   const [incomingShare, setIncomingShare] = useState<ShareLink | null>(null);
@@ -1400,6 +1403,25 @@ function NasWorkspaceApp() {
         {isOnline && syncError && (
           <div role="alert" className="px-4 py-2 bg-red-50 border-b border-red-200 text-xs font-medium text-red-800 shrink-0">
             실시간 동기화에 문제가 있습니다: {syncError}
+          </div>
+        )}
+        {readQuota.warning && !readQuotaBannerDismissed && (
+          <div
+            role="alert"
+            className="px-4 py-2 bg-red-50 border-b border-red-200 text-xs font-bold text-red-800 shrink-0 flex items-center justify-between gap-2"
+          >
+            <span>
+              ⚠ 오늘 읽기 한도 80%를 넘었어요 (추정 {Math.floor(readQuota.percent)}%).
+              검색과 새로고침을 줄여주세요.
+            </span>
+            <button
+              type="button"
+              onClick={() => setReadQuotaBannerDismissed(true)}
+              aria-label="한도 경고 닫기"
+              className="shrink-0 px-2 py-0.5 rounded-md border border-red-300 text-red-700 hover:bg-red-100"
+            >
+              닫기
+            </button>
           </div>
         )}
 

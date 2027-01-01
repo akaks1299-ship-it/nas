@@ -1,5 +1,6 @@
 import type { User } from 'firebase/auth';
-import { deleteDoc, doc, getDoc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
+import { deleteDoc, doc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
+import { getDoc } from './readQuota';
 import { auth, db } from './firebase';
 import { resolveOneDriveWorkerUrl } from './onedriveStorage';
 import type { GitHubStorageConfig, UploadNotifyKind } from '../types/nas';
