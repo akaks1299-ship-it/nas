@@ -392,12 +392,12 @@ export function Sidebar({
         }`}
         title="이 기기에서 오늘 읽은 문서 수로 추정한 값입니다. 다른 기기·다른 멤버가 읽은 것은 들어가지 않아 실제보다 적게 나올 수 있습니다. 한도는 미국 시간 자정(한국 시간 오후 4~5시쯤)에 초기화됩니다."
       >
-        <div className="flex items-center justify-between text-xs mb-1.5">
-          <span className={`font-medium ${readQuota.warning ? 'text-red-800' : 'text-slate-700'}`}>
-            오늘 읽기 한도 (추정)
+        <div className="flex items-center justify-between gap-2 text-xs mb-1.5 whitespace-nowrap">
+          <span className={`font-bold whitespace-nowrap ${readQuota.warning ? 'text-red-800' : 'text-slate-700'}`}>
+            오늘 한도
           </span>
-          <span className="font-mono tabular-nums text-slate-600">
-            {readQuota.count.toLocaleString()} / {DAILY_READ_LIMIT.toLocaleString()} ·{' '}
+          <span className="font-mono tabular-nums text-slate-600 whitespace-nowrap">
+            {readQuota.count.toLocaleString()}/{DAILY_READ_LIMIT.toLocaleString()} ·{' '}
             {readQuota.percent >= 10
               ? Math.floor(readQuota.percent)
               : readQuota.percent.toFixed(1)}
@@ -418,13 +418,9 @@ export function Sidebar({
             style={{ width: `${Math.min(100, Math.max(readQuota.count > 0 ? 2 : 0, readQuota.percent))}%` }}
           />
         </div>
-        {readQuota.warning ? (
-          <p role="alert" className="mt-1.5 text-[11px] font-bold text-red-700">
-            ⚠ 한도 80%를 넘었어요. 검색과 새로고침을 줄여주세요.
-          </p>
-        ) : (
-          <p className="mt-1.5 text-[11px] text-slate-500">
-            이 기기에서 읽은 횟수 추정이에요
+        {readQuota.warning && (
+          <p role="alert" className="mt-1.5 text-[11px] font-bold text-red-700 whitespace-nowrap">
+            ⚠ 한도 80% 넘음 · 검색·새로고침 줄이기
           </p>
         )}
       </div>

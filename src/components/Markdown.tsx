@@ -1,10 +1,11 @@
-import { Fragment, useRef, type ReactNode } from 'react';
+import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react';
 import {
-  insertMarkdown,
+  applyLineShortcut,
+  parseEditorLine,
   parseMarkdown,
-  toggleMarkdownCheckbox,
+  serializeEditorLine,
+  type EditorLine,
   type MarkdownBlock,
-  type MarkdownInsertKind,
 } from '../lib/markdown';
 
 /**
@@ -168,7 +169,7 @@ export function MarkdownText({
   );
 }
 
-const TOOLBAR: { kind: MarkdownInsertKind; label: string }[] = [
+const TOOLBAR: { kind: EditorLine['kind'] | 'bold' | 'link'; label: string }[] = [
   { kind: 'heading', label: '제목' },
   { kind: 'checkbox', label: '☑ 체크' },
   { kind: 'bullet', label: '• 글머리' },
@@ -177,13 +178,24 @@ const TOOLBAR: { kind: MarkdownInsertKind; label: string }[] = [
   { kind: 'link', label: '링크' },
 ];
 
-/** 편집 버튼이 붙은 내용 입력칸. 버튼을 누르면 커서 자리에 형식이 들어간다. */
-/** 마크다운 형식이 들어 있을 때만 실시간 미리보기를 보여준다 (일반 글 중복 방지). */
-const MARKDOWN_SYNTAX_RE = /(^|\n)\s*(#{1,6}\s|[-*+]\s+\[[ xX]\]|[-*+]\s|\d+[.)]\s|>\s|---+\s*$|\|.+\|)|\*\*[^*]+\*\*|~~[^~]+~~|`[^`]+`|\[[^\]]*\]\([^)\s]+\)/;
+const LINE_TEXT_CLASS: Record<EditorLine['kind'], string> = {
+  plain: 'text-base text-slate-900',
+  heading: 'text-xl sm:text-2xl font-extrabold text-slate-900',
+  checkbox: 'text-base text-slate-900',
+  bullet: 'text-base text-slate-900',
+  numbered: 'text-base text-slate-900',
+  quote: 'text-base text-slate-600',
+  divider: 'text-base text-slate-900',
+};
 
+/**
+ * 노션식 내용 편집기 (v105M2). 미리보기 없이 입력칸에서 바로 모습이 바뀐다.
+ * [] 치면 체크박스, # 치면 제목, - 글머리, 1. 번호, > 인용, --- 구분선.
+ * 엔터로 다음 줄, 빈 줄에서 백스페이스로 줄 삭제, 위/아래 화살표로 줄 이동.
+ * 저장 형식은 기존 마크다운 그대로다.
+ */
 export function MarkdownEditor({
-  value, onChange, rows = 4, placeholder, ariaLabel, readOnly = false, maxLength, className,
-  showPreview = false,
+  value, onChange, placeholder, ariaLabel, readOnly = false, maxLength, className,
 }: {
   value: string;
   onChange: (value: string) => void;
@@ -193,47 +205,196 @@ export function MarkdownEditor({
   readOnly?: boolean;
   maxLength?: number;
   className?: string;
-  /** 입력 중 저장 없이 마크다운 모습을 바로 보여준다 (카드 생성/수정). */
+  /** v105M2부터 미리보기 없음 (옛 호출 호환용) */
   showPreview?: boolean;
 }) {
-  const ref = useRef<HTMLTextAreaElement | null>(null);
+  const lines = (value ?? '').replace(/\r\n?/g, '\n').split('\n').map(parseEditorLine);
+  const refs = useRef<(HTMLTextAreaElement | null)[]>([]);
+  const [focusLine, setFocusLine] = useState(0);
+  const pendingFocus = useRef<{ line: number; caret: number } | null>(null);
 
-  const apply = (kind: MarkdownInsertKind) => {
-    const el = ref.current;
-    const start = el?.selectionStart ?? value.length;
-    const end = el?.selectionEnd ?? value.length;
-    const next = insertMarkdown(value, start, end, kind);
-    onChange(maxLength ? next.value.slice(0, maxLength) : next.value);
-    requestAnimationFrame(() => {
-      if (!ref.current) return;
-      ref.current.focus();
-      ref.current.setSelectionRange(next.start, next.end);
-    });
+  useEffect(() => {
+    const pending = pendingFocus.current;
+    if (!pending) return;
+    pendingFocus.current = null;
+    const el = refs.current[pending.line];
+    if (el) {
+      el.focus();
+      const pos = Math.min(pending.caret, el.value.length);
+      el.setSelectionRange(pos, pos);
+    }
+  });
+
+  if (readOnly) {
+    return value.trim()
+      ? <div className="rounded-xl border border-slate-100 bg-white px-3 py-2.5"><MarkdownText text={value} /></div>
+      : null;
+  }
+
+  const emit = (nextLines: EditorLine[]) => {
+    const next = nextLines.map(serializeEditorLine).join('\n');
+    if (maxLength && next.length > maxLength && next.length > value.length) return;
+    onChange(next);
+  };
+
+  const setLineText = (index: number, text: string) => {
+    const line = lines[index];
+    // 일반 줄 맨 앞 단축 표기는 바로 종류로 바꾼다 ([] 체크, # 제목 등)
+    if (line.kind === 'plain') {
+      const converted = applyLineShortcut(text);
+      if (converted) {
+        const next = [...lines];
+        next[index] = converted;
+        pendingFocus.current = { line: index, caret: 0 };
+        emit(next);
+        return;
+      }
+    }
+    const next = [...lines];
+    next[index] = { ...line, text };
+    emit(next);
+  };
+
+  const handleKeyDown = (index: number) => (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.nativeEvent.isComposing) return;
+    const el = e.currentTarget;
+    const line = lines[index];
+    const caret = el.selectionStart ?? 0;
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      // 빈 체크/글머리/번호 줄에서 엔터면 일반 줄로 빠져나온다 (노션 방식)
+      if (line.text.trim() === '' && line.kind !== 'plain' && line.kind !== 'heading') {
+        const next = [...lines];
+        next[index] = { ...line, kind: 'plain', checked: false, indent: 0 };
+        pendingFocus.current = { line: index, caret: 0 };
+        emit(next);
+        return;
+      }
+      const before = line.text.slice(0, caret);
+      const after = line.text.slice(el.selectionEnd ?? caret);
+      const next = [...lines];
+      next[index] = { ...line, text: before };
+      const newLine: EditorLine = line.kind === 'checkbox' || line.kind === 'bullet'
+        ? { ...line, text: after, checked: false }
+        : line.kind === 'numbered'
+          ? { ...line, text: after, num: line.num + 1 }
+          : { kind: 'plain', text: after, level: 1, checked: false, num: 1, indent: 0 };
+      next.splice(index + 1, 0, newLine);
+      pendingFocus.current = { line: index + 1, caret: 0 };
+      emit(next);
+    } else if (e.key === 'Backspace' && caret === 0 && (el.selectionEnd ?? 0) === 0) {
+      if (line.kind !== 'plain') {
+        // 종류 있는 줄 맨 앞 백스페이스: 일반 줄로 되돌린다
+        e.preventDefault();
+        const next = [...lines];
+        next[index] = { ...line, kind: 'plain', checked: false, indent: 0 };
+        pendingFocus.current = { line: index, caret: 0 };
+        emit(next);
+      } else if (index > 0) {
+        e.preventDefault();
+        const prev = lines[index - 1];
+        const next = [...lines];
+        next[index - 1] = { ...prev, text: prev.text + line.text };
+        next.splice(index, 1);
+        pendingFocus.current = { line: index - 1, caret: prev.text.length };
+        emit(next);
+      }
+    } else if (e.key === 'ArrowUp' && index > 0) {
+      e.preventDefault();
+      pendingFocus.current = { line: index - 1, caret };
+      const elPrev = refs.current[index - 1];
+      if (elPrev) { elPrev.focus(); const p = Math.min(caret, elPrev.value.length); elPrev.setSelectionRange(p, p); }
+    } else if (e.key === 'ArrowDown' && index < lines.length - 1) {
+      e.preventDefault();
+      const elNext = refs.current[index + 1];
+      if (elNext) { elNext.focus(); const p = Math.min(caret, elNext.value.length); elNext.setSelectionRange(p, p); }
+    }
+  };
+
+  const applyToolbar = (kind: EditorLine['kind'] | 'bold' | 'link') => {
+    const index = Math.min(focusLine, lines.length - 1);
+    const line = lines[index];
+    const el = refs.current[index];
+    const start = el?.selectionStart ?? line.text.length;
+    const end = el?.selectionEnd ?? line.text.length;
+    const next = [...lines];
+    if (kind === 'bold' || kind === 'link') {
+      const sel = line.text.slice(start, end);
+      const wrapped = kind === 'bold' ? `**${sel || '굵게'}**` : `[${sel || '링크'}](https://)`;
+      next[index] = { ...line, text: line.text.slice(0, start) + wrapped + line.text.slice(end) };
+      pendingFocus.current = { line: index, caret: start + wrapped.length };
+    } else if (line.kind === kind) {
+      next[index] = { ...line, kind: 'plain', checked: false, indent: 0 };
+      pendingFocus.current = { line: index, caret: start };
+    } else {
+      next[index] = { ...line, kind, level: 1, checked: false, num: 1 };
+      pendingFocus.current = { line: index, caret: start };
+    }
+    emit(next);
+  };
+
+  const autoGrow = (el: HTMLTextAreaElement | null) => {
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${el.scrollHeight}px`;
   };
 
   return (
     <div className="space-y-1.5">
-      {!readOnly && (
-        <div className="flex gap-1.5 flex-wrap" role="toolbar" aria-label="내용 형식">
-          {TOOLBAR.map(({ kind, label }) => (
-            <button key={kind} type="button" onClick={() => apply(kind)}
-              className={`h-9 px-3 rounded-lg bg-slate-100 text-slate-700 text-sm hover:bg-blue-100 hover:text-blue-700 ${kind === 'bold' ? 'font-extrabold' : 'font-bold'}`}>
-              {label}
-            </button>
-          ))}
-        </div>
-      )}
-      <textarea ref={ref} value={value} readOnly={readOnly} rows={rows}
-        maxLength={maxLength} placeholder={placeholder} aria-label={ariaLabel}
-        onChange={(e) => onChange(e.target.value)}
-        className={className ?? 'block w-full resize-y rounded-2xl border border-slate-200 px-4 py-3 text-base leading-relaxed text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/40 read-only:bg-slate-50'} />
-      {showPreview && !readOnly && value.trim() && MARKDOWN_SYNTAX_RE.test(value) && (
-        <div className="rounded-xl border border-blue-100 bg-blue-50/50 px-3 py-2.5" aria-label="내용 미리보기">
-          <p className="text-xs font-bold text-blue-500 mb-1">미리보기</p>
-          <MarkdownText text={value} canEdit
-            onToggleCheckbox={(line) => onChange(toggleMarkdownCheckbox(value, line))} />
-        </div>
-      )}
+      <div className="flex gap-1.5 flex-wrap" role="toolbar" aria-label="내용 형식">
+        {TOOLBAR.map(({ kind, label }) => (
+          <button key={kind} type="button" onClick={() => applyToolbar(kind)}
+            className={`h-9 px-3 rounded-lg bg-slate-100 text-slate-700 text-sm hover:bg-blue-100 hover:text-blue-700 ${kind === 'bold' ? 'font-extrabold' : 'font-bold'}`}>
+            {label}
+          </button>
+        ))}
+      </div>
+      <div role="group" aria-label={ariaLabel}
+        className={className ?? 'rounded-2xl border border-slate-200 px-3 py-2 focus-within:ring-2 focus-within:ring-blue-500/40'}>
+        {lines.map((line, index) => (
+          <div key={index} className="flex items-start gap-2"
+            style={{ paddingLeft: `${Math.min(line.indent, 4) * 20}px` }}>
+            {line.kind === 'checkbox' && (
+              <input type="checkbox" checked={line.checked} aria-label="체크"
+                onChange={() => {
+                  const next = [...lines];
+                  next[index] = { ...line, checked: !line.checked };
+                  emit(next);
+                }}
+                className="mt-1.5 w-5 h-5 shrink-0 accent-blue-600" />
+            )}
+            {line.kind === 'bullet' && <span className="mt-0.5 shrink-0 text-slate-400" aria-hidden="true">•</span>}
+            {line.kind === 'numbered' && (
+              <span className="mt-0.5 shrink-0 font-bold text-slate-500" aria-hidden="true">{line.num}.</span>
+            )}
+            {line.kind === 'quote' && <span className="self-stretch w-1 shrink-0 rounded bg-slate-300" aria-hidden="true" />}
+            {line.kind === 'divider' ? (
+              <div className="flex-1 flex items-center gap-2 py-2">
+                <hr className="flex-1 border-slate-300" />
+                <button type="button" aria-label="구분선 삭제"
+                  onClick={() => {
+                    const next = [...lines];
+                    next[index] = { ...line, kind: 'plain', text: '' };
+                    pendingFocus.current = { line: index, caret: 0 };
+                    emit(next);
+                  }}
+                  className="text-xs font-bold text-slate-400 hover:text-red-600">✕</button>
+              </div>
+            ) : (
+              <textarea
+                ref={(el) => { refs.current[index] = el; autoGrow(el); }}
+                value={line.text} rows={1}
+                placeholder={index === 0 && lines.length === 1 ? placeholder : undefined}
+                aria-label={index === 0 ? ariaLabel : undefined}
+                onFocus={() => setFocusLine(index)}
+                onChange={(e) => { setLineText(index, e.target.value); autoGrow(e.currentTarget); }}
+                onKeyDown={handleKeyDown(index)}
+                className={`flex-1 min-w-0 resize-none overflow-hidden bg-transparent py-0.5 leading-relaxed placeholder:text-slate-400 focus:outline-none ${LINE_TEXT_CLASS[line.kind]} ${line.kind === 'checkbox' && line.checked ? 'text-slate-400 line-through' : ''} ${line.kind === 'heading' && line.level >= 2 ? '!text-lg sm:!text-xl' : ''}`}
+              />
+            )}
+          </div>
+        ))}
+      </div>
     </div>
   );
 }

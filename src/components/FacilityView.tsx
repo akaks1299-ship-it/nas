@@ -136,8 +136,7 @@ import {
 } from '../lib/facility';
 import { NodeThumbnail } from './NodeThumbnail';
 import type { ToastOptions } from './ToastNotification';
-import { MarkdownEditor, MarkdownText } from './Markdown';
-import { toggleMarkdownCheckbox } from '../lib/markdown';
+import { MarkdownEditor } from './Markdown';
 
 /**
  * 시설관리 카드 (v52)
@@ -1997,12 +1996,12 @@ export function FacilityView({
                       {open && (
                         <CardDetail
                           card={card} kids={kids} canEdit={canEdit}
-                          workspaceId={workspaceId} user={user} githubConfig={githubConfig}
+                          workspaceId={workspaceId} user={user} nickname={nickname} githubConfig={githubConfig}
                           nodeById={nodeById} onToast={onToast}
                           onSaveText={(text) => void patchCard(card, { text })}
                           onPatch={(patch) => void patchCard(card, patch)}
-                          onEdit={() => openEditCard(card)}
                           onDelete={() => void deleteCard(card)}
+                          onTogglePrivate={() => void togglePrivateCard(card)}
                           onAttachPhotos={(files) => attachPhotosToCard(card, files)}
                           folders={nodes.filter((n) => n.type === 'folder' && !n.isTrashed)}
                           onCreateWorkFolder={() => createAndLinkWorkFolder(card)}
@@ -2383,12 +2382,12 @@ export function FacilityView({
                   card={modalCard}
                   kids={modalCard.folderId ? childrenOf(modalCard.folderId) : []}
                   canEdit={canEdit}
-                  workspaceId={workspaceId} user={user} githubConfig={githubConfig}
+                  workspaceId={workspaceId} user={user} nickname={nickname} githubConfig={githubConfig}
                   nodeById={nodeById} onToast={onToast}
                   onSaveText={(text) => void patchCard(modalCard, { text })}
                   onPatch={(patch) => { setModalCard({ ...modalCard, ...patch }); void patchCard(modalCard, patch); }}
-                  onEdit={() => openEditCard(modalCard)}
                   onDelete={() => void deleteCard(modalCard)}
+                  onTogglePrivate={() => void togglePrivateCard(modalCard)}
                   onAttachPhotos={(files) => attachPhotosToCard(modalCard, files)}
                   folders={nodes.filter((n) => n.type === 'folder' && !n.isTrashed)}
                   onCreateWorkFolder={() => createAndLinkWorkFolder(modalCard)}
@@ -2645,40 +2644,63 @@ export function FacilityView({
 }
 
 function CardDetail({
-  card, kids, canEdit, workspaceId, githubConfig, nodeById, onToast, onSaveText, onPatch, onEdit, onDelete, onAttachPhotos, folders, onCreateWorkFolder, onOpenFolder,
+  card, kids, canEdit, workspaceId, user, nickname, githubConfig, nodeById, onToast, onSaveText, onPatch, onDelete, onTogglePrivate, onAttachPhotos, folders, onCreateWorkFolder, onOpenFolder,
 }: {
   card: FacilityCard;
   kids: NasNode[];
   canEdit: boolean;
   workspaceId: string;
   user: User;
+  nickname: string;
   githubConfig: GitHubStorageConfig | null;
   nodeById: Map<string, NasNode>;
   onToast: (message: string, kind?: 'default' | 'error', options?: ToastOptions) => void;
   onSaveText: (text: string) => void;
   onPatch: (patch: Partial<FacilityCard>) => void;
-  onEdit: () => void;
   onDelete: () => void;
+  onTogglePrivate: () => void;
   onAttachPhotos: (files: File[]) => Promise<PhotoUploadResult>;
   folders: NasNode[];
   onCreateWorkFolder: () => Promise<void>;
   onOpenFolder?: (folderId: string) => void;
 }) {
   const [draft, setDraft] = useState(card.text);
-  const [editingText, setEditingText] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
   const [folderQuery, setFolderQuery] = useState('');
   const [creatingFolder, setCreatingFolder] = useState(false);
   const timerRef = useRef<number | null>(null);
 
-  useEffect(() => { setDraft(card.text); setEditingText(false); setFolderQuery(''); }, [card.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  const pendingTextRef = useRef<string | null>(null);
+  const saveTextRef = useRef(onSaveText);
+  saveTextRef.current = onSaveText;
+
+  useEffect(() => {
+    setDraft(card.text); setFolderQuery(''); pendingTextRef.current = null;
+  }, [card.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // 다른 기기에서 바뀐 내용은 내가 편집 중이 아닐 때만 받아온다.
+  // (v105M2: 한 글자 치면 저장되며 보기 모드로 넘어가 수정이 막히던 버그 수정)
+  useEffect(() => {
+    if (pendingTextRef.current === null && card.text !== draft) setDraft(card.text);
+  }, [card.text]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // 카드를 닫을 때 아직 저장 안 된 내용이 있으면 마저 저장한다.
+  useEffect(() => () => {
+    if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+    if (pendingTextRef.current !== null) saveTextRef.current(pendingTextRef.current);
+  }, []);
 
   const handleText = (value: string) => {
     setDraft(value);
     if (!canEdit) return;
+    pendingTextRef.current = value;
     if (timerRef.current !== null) window.clearTimeout(timerRef.current);
-    timerRef.current = window.setTimeout(() => { timerRef.current = null; onSaveText(value); }, 700);
+    timerRef.current = window.setTimeout(() => {
+      timerRef.current = null;
+      pendingTextRef.current = null;
+      onSaveText(value);
+    }, 700);
   };
 
   const handleUpload = async () => {
@@ -2754,49 +2776,32 @@ function CardDetail({
         </p>
       )}
 
-      <label className="flex items-center gap-2 text-base font-bold text-red-700">
-        <input type="checkbox" disabled={!canEdit} checked={isCompanyWaiting(card)}
-          onChange={(e) => {
-            // 미등록 해제는 다시 묻고 해제한다 (v104M2)
-            if (!e.target.checked && !window.confirm(`'${card.title}' 미등록을 해제할까요?`)) return;
-            onPatch({ companyStatus: e.target.checked ? 'waiting' : '' });
-          }}
-          className="w-5 h-5 accent-red-600" />
-        미등록
-      </label>
+      <div className="flex items-center gap-5 flex-wrap">
+        <label className="flex items-center gap-2 text-base font-bold text-red-700">
+          <input type="checkbox" disabled={!canEdit} checked={isCompanyWaiting(card)}
+            onChange={(e) => {
+              // 미등록 해제는 다시 묻고 해제한다 (v104M2)
+              if (!e.target.checked && !window.confirm(`'${card.title}' 미등록을 해제할까요?`)) return;
+              onPatch({ companyStatus: e.target.checked ? 'waiting' : '' });
+            }}
+            className="w-5 h-5 accent-red-600" />
+          미등록
+        </label>
+        <label className={`flex items-center gap-2 text-base font-bold ${canMakeCardPrivate(card, user.uid, nickname) ? 'text-slate-800' : 'text-slate-400'}`}
+          title={canMakeCardPrivate(card, user.uid, nickname) ? '나만 보는 개인 카드로 바꿉니다' : '본인이 작성한 카드만 개인 카드로 바꿀 수 있습니다'}>
+          <input type="checkbox" disabled={!canEdit || !canMakeCardPrivate(card, user.uid, nickname)}
+            checked={!!card.isPrivate}
+            onChange={() => onTogglePrivate()}
+            className="w-5 h-5 accent-slate-700" />
+          🔒 개인 카드
+        </label>
+      </div>
 
-      {draft.trim() && !editingText ? (
-        <div className="space-y-2">
-          <div className="rounded-xl border border-slate-100 bg-white px-3 py-2.5">
-            <MarkdownText text={draft} canEdit={canEdit}
-              onToggleCheckbox={(line) => {
-                const next = toggleMarkdownCheckbox(draft, line);
-                setDraft(next);
-                if (canEdit) onSaveText(next);
-              }} />
-          </div>
-          {canEdit && (
-            <button type="button" onClick={() => setEditingText(true)}
-              className="flex items-center gap-1.5 h-10 px-3.5 rounded-lg bg-slate-100 text-slate-700 text-sm font-bold hover:bg-blue-100 hover:text-blue-700">
-              <Pencil className="w-4 h-4" /> 내용 수정
-            </button>
-          )}
-        </div>
-      ) : (
-        <div className="space-y-2">
-          <MarkdownEditor value={draft} onChange={handleText} readOnly={!canEdit} showPreview
-            maxLength={MAX_TEXT_LENGTH} rows={5}
-            placeholder="이 업무 내용을 입력하세요. 입력하면 자동 저장됩니다."
-            ariaLabel="카드 내용"
-            className="w-full resize-y rounded-xl border border-slate-200 px-3 py-2.5 text-base leading-relaxed text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/40 read-only:bg-slate-50" />
-          {draft.trim() && (
-            <button type="button" onClick={() => setEditingText(false)}
-              className="h-10 px-3.5 rounded-lg bg-slate-100 text-slate-700 text-sm font-bold hover:bg-blue-100 hover:text-blue-700">
-              보기
-            </button>
-          )}
-        </div>
-      )}
+      <MarkdownEditor value={draft} onChange={handleText} readOnly={!canEdit}
+        maxLength={MAX_TEXT_LENGTH}
+        placeholder="이 업무 내용을 입력하세요. [] 치면 체크, # 치면 제목이 됩니다."
+        ariaLabel="카드 내용"
+        className="rounded-xl border border-slate-200 px-3 py-2.5 focus-within:ring-2 focus-within:ring-blue-500/40" />
 
       {canEdit && (
         <div className="flex gap-2 flex-wrap items-center">
@@ -2881,10 +2886,6 @@ function CardDetail({
         )}
         {canEdit && (
           <div className="ml-auto flex gap-2">
-            <button type="button" onClick={onEdit}
-              className="flex items-center gap-1.5 h-10 px-3.5 rounded-lg bg-slate-100 text-slate-700 text-sm font-bold hover:bg-blue-100 hover:text-blue-700">
-              <Pencil className="w-4 h-4" /> 카드 수정
-            </button>
             <button type="button" onClick={onDelete}
               className="flex items-center gap-1.5 h-10 px-3.5 rounded-lg bg-red-50 text-red-700 text-sm font-bold hover:bg-red-100">
               카드 삭제

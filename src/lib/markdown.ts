@@ -177,3 +177,90 @@ export function insertMarkdown(
   const next = value.slice(0, lineStart) + prefix + currentLine + value.slice(lineEnd);
   return { value: next, start: start + prefix.length, end: end + prefix.length };
 }
+
+/**
+ * 노션식 줄 편집기 (v105M2)
+ * 내용 한 줄을 종류(제목/체크/글머리/번호/인용/구분선/일반)로 나눠
+ * 입력칸에서 바로 그 모습으로 편집하고, 저장할 때는 마크다운으로 되돌린다.
+ */
+export type EditorLineKind = 'plain' | 'heading' | 'checkbox' | 'bullet' | 'numbered' | 'quote' | 'divider';
+
+export interface EditorLine {
+  kind: EditorLineKind;
+  text: string;
+  level: number;
+  checked: boolean;
+  num: number;
+  indent: number;
+}
+
+const plainLine = (text: string): EditorLine =>
+  ({ kind: 'plain', text, level: 1, checked: false, num: 1, indent: 0 });
+
+export function parseEditorLine(raw: string): EditorLine {
+  const line = (raw ?? '').replace(/\r$/, '');
+  const heading = line.match(/^(#{1,6})\s+(.*)$/);
+  if (heading) return { ...plainLine(heading[2]), kind: 'heading', level: heading[1].length };
+  if (DIVIDER_RE.test(line)) return { ...plainLine(''), kind: 'divider' };
+  const checkbox = line.match(CHECKBOX_RE);
+  if (checkbox) {
+    return {
+      ...plainLine(checkbox[3]), kind: 'checkbox',
+      checked: checkbox[2].toLowerCase() === 'x',
+      indent: Math.floor(checkbox[1].length / 2),
+    };
+  }
+  const bullet = line.match(BULLET_RE);
+  if (bullet) return { ...plainLine(bullet[2]), kind: 'bullet', indent: Math.floor(bullet[1].length / 2) };
+  const numbered = line.match(NUMBERED_RE);
+  if (numbered) {
+    return {
+      ...plainLine(numbered[3]), kind: 'numbered',
+      num: Number(numbered[2]) || 1, indent: Math.floor(numbered[1].length / 2),
+    };
+  }
+  const quote = line.match(/^>\s?(.*)$/);
+  if (quote) return { ...plainLine(quote[1]), kind: 'quote' };
+  return plainLine(line);
+}
+
+export function serializeEditorLine(line: EditorLine): string {
+  const pad = '  '.repeat(Math.min(line.indent, 4));
+  switch (line.kind) {
+    case 'heading': return `${'#'.repeat(Math.min(Math.max(line.level, 1), 6))} ${line.text.trimStart()}`;
+    case 'checkbox': return `${pad}- [${line.checked ? 'x' : ' '}] ${line.text}`;
+    case 'bullet': return `${pad}- ${line.text}`;
+    case 'numbered': return `${pad}${line.num}. ${line.text}`;
+    case 'quote': return `> ${line.text}`;
+    case 'divider': return '---';
+    default: return line.text;
+  }
+}
+
+/**
+ * 일반 줄 맨 앞에서 입력한 단축 표기를 바로 종류로 바꾼다 (노션 방식).
+ * [] → 체크박스, # → 제목, - → 글머리, 1. → 번호, > → 인용, --- → 구분선.
+ * 바꿀 표기가 없으면 null.
+ */
+export function applyLineShortcut(text: string): EditorLine | null {
+  let m = text.match(/^\[( |x|X)?\]\s?(.*)$/);
+  if (m && (text.startsWith('[]') || /^\[[ xX]\]/.test(text))) {
+    return { ...plainLine(m[2]), kind: 'checkbox', checked: (m[1] ?? '').toLowerCase() === 'x' };
+  }
+  m = text.match(/^(#{1,6})(\s(.*))?$/);
+  if (m && (m[2] !== undefined || text === '#')) {
+    return { ...plainLine(m[3] ?? ''), kind: 'heading', level: m[1].length };
+  }
+  if (/^-{3,}$/.test(text)) return { ...plainLine(''), kind: 'divider' };
+  m = text.match(/^[-*+]\s+(.*)$/);
+  if (m) {
+    const inner = applyLineShortcut(m[1]);
+    if (inner?.kind === 'checkbox') return inner;
+    return { ...plainLine(m[1]), kind: 'bullet' };
+  }
+  m = text.match(/^(\d+)[.)]\s+(.*)$/);
+  if (m) return { ...plainLine(m[2]), kind: 'numbered', num: Number(m[1]) || 1 };
+  m = text.match(/^>\s(.*)$/);
+  if (m) return { ...plainLine(m[1]), kind: 'quote' };
+  return null;
+}

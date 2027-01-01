@@ -38,3 +38,28 @@ test('편집 버튼 삽입: 제목·체크·굵게·링크, 다시 누르면 떼
   assert.equal(insertMarkdown('', 0, 0, 'link').value, '[링크](https://)');
   assert.equal(insertMarkdown('첫 줄\n둘째 줄', 4, 4, 'bullet').value, '첫 줄\n- 둘째 줄');
 });
+
+import { applyLineShortcut, parseEditorLine, serializeEditorLine } from '../src/lib/markdown.ts';
+
+test('노션식 단축 표기: [] 체크, # 제목, - 글머리, 1. 번호 (v105M2)', () => {
+  assert.deepEqual(
+    (({ kind, checked, text }) => ({ kind, checked, text }))(applyLineShortcut('[]')!),
+    { kind: 'checkbox', checked: false, text: '' });
+  assert.equal(applyLineShortcut('[] 할 일')?.kind, 'checkbox');
+  assert.equal(applyLineShortcut('[] 할 일')?.text, '할 일');
+  assert.equal(applyLineShortcut('[x] 끝난 일')?.checked, true);
+  assert.equal(applyLineShortcut('#')?.kind, 'heading');
+  assert.equal(applyLineShortcut('# 제목')?.text, '제목');
+  assert.equal(applyLineShortcut('- 글머리')?.kind, 'bullet');
+  assert.equal(applyLineShortcut('- [] 할 일')?.kind, 'checkbox');
+  assert.equal(applyLineShortcut('2. 둘째')?.num, 2);
+  assert.equal(applyLineShortcut('> 인용')?.kind, 'quote');
+  assert.equal(applyLineShortcut('---')?.kind, 'divider');
+  assert.equal(applyLineShortcut('그냥 글'), null);
+  assert.equal(applyLineShortcut('[링크](https://example.com)'), null);
+});
+
+test('줄 편집기 왕복: 마크다운 → 줄 → 마크다운 (v105M2)', () => {
+  const text = '# 제목\n- [ ] 할 일\n- [x] 끝난 일\n- 글머리\n3. 셋째\n> 인용\n---\n본문';
+  assert.equal(text.split('\n').map((l) => serializeEditorLine(parseEditorLine(l))).join('\n'), text);
+});
