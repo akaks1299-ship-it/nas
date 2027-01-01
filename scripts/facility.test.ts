@@ -543,3 +543,50 @@ test('꺼진 템플릿의 미리 만든 오늘 이후 카드 정리 (v103M2)', (
       .map((c) => c.id),
     ['today', 'future', 'orphan']);
 });
+
+
+import { mergeFacilityLeaves, canMakeCardPrivate } from '../src/lib/facility.ts';
+
+test('연차 합치기: NAS 추가·검침앱 삭제 기록·변경 (v104M2)', () => {
+  const gunchim = {
+    '2027-01-05': [{ who: '진과장', note: '연차' }, { who: '장과장', note: '연차(오전)' }],
+    '2027-01-06': [{ who: '차주임', note: '공가' }],
+  };
+  const records = [
+    // 진과장 1/5 삭제 기록 -> 가려짐
+    { id: 'del1', date: '2027-01-05', who: '진과장', note: '연차', trashedAt: '2027-01-01T00:00:00Z' },
+    // 장과장 1/5를 1/7 오후로 변경: 삭제 기록 + 새 NAS 기록
+    { id: 'del2', date: '2027-01-05', who: '장과장', note: '연차(오전)', trashedAt: '2027-01-01T00:00:00Z' },
+    { id: 'nas1', date: '2027-01-07', who: '장과장', note: '연차(오후)' },
+    // 다른 사람 연차 대신 추가
+    { id: 'nas2', date: '2027-01-06', who: '장주임', note: '연차' },
+  ];
+  const merged = mergeFacilityLeaves(gunchim, records);
+  assert.deepEqual(merged['2027-01-05'] ?? [], []);
+  assert.deepEqual(merged['2027-01-06'].map((l) => [l.who, l.note, l.source]),
+    [['장주임', '연차', 'nas'], ['차주임', '공가', 'gunchim']]);
+  assert.deepEqual(merged['2027-01-07'].map((l) => [l.id, l.who, l.note]),
+    [['nas1', '장과장', '연차(오후)']]);
+  // NAS 기록과 같은 검침앱 연차는 NAS 쪽만 보인다
+  const dup = mergeFacilityLeaves(
+    { '2027-01-08': [{ who: '소장', note: '연차' }] },
+    [{ id: 'nas3', date: '2027-01-08', who: '소장', note: '연차' }]);
+  assert.deepEqual(dup['2027-01-08'].map((l) => l.source), ['nas']);
+});
+
+test('개인 카드 전환은 본인이 작성한 카드만 (v104M2)', () => {
+  const mine = { source: 'manual' as const, ownerUid: 'u1', createdBy: '차주임' };
+  assert.equal(canMakeCardPrivate(mine, 'u1', '차주임'), true);
+  assert.equal(canMakeCardPrivate(mine, 'u2', '진과장'), false);
+  // 옛 카드: ownerUid 없으면 작성자 호칭으로 판단
+  assert.equal(canMakeCardPrivate({ source: 'manual', createdBy: '차주임' }, 'u1', '차주임'), true);
+  assert.equal(canMakeCardPrivate({ source: 'manual', createdBy: '진과장' }, 'u1', '차주임'), false);
+  assert.equal(canMakeCardPrivate({ source: 'manual', createdBy: '' }, 'u1', '차주임'), false);
+  // 템플릿·노션·폴더 자동 카드는 본인이 눌러 만든 것이라도 전환 불가
+  assert.equal(canMakeCardPrivate({ source: 'template', ownerUid: 'u1', createdBy: '차주임' }, 'u1', '차주임'), false);
+  assert.equal(canMakeCardPrivate({ source: 'notion', createdBy: '차주임' }, 'u1', '차주임'), false);
+  assert.equal(canMakeCardPrivate({ source: 'manual', auto: true, createdBy: '차주임' }, 'u1', '차주임'), false);
+  // 개인 카드 해제는 소유자만
+  assert.equal(canMakeCardPrivate({ source: 'manual', isPrivate: true, ownerUid: 'u1' }, 'u1', '차주임'), true);
+  assert.equal(canMakeCardPrivate({ source: 'manual', isPrivate: true, ownerUid: 'u1' }, 'u2', '진과장'), false);
+});

@@ -72,6 +72,13 @@ import {
   holidayFor,
   NOTION_TEMPLATE_CYCLES,
   type DutyLeave,
+  LEAVE_RECORD_TEMPLATE_ID,
+  LEAVE_PEOPLE,
+  LEAVE_NOTES,
+  mergeFacilityLeaves,
+  canMakeCardPrivate,
+  type FacilityLeave,
+  type LeaveRecord,
   formatDateLabel,
   isWorkFolderForDate,
   normalizeCategory,
@@ -128,6 +135,7 @@ import {
   type FacilityExpense,
 } from '../lib/facility';
 import { NodeThumbnail } from './NodeThumbnail';
+import type { ToastOptions } from './ToastNotification';
 import { MarkdownEditor, MarkdownText } from './Markdown';
 import { toggleMarkdownCheckbox } from '../lib/markdown';
 
@@ -234,7 +242,7 @@ interface FacilityViewProps {
   canEdit: boolean;
   githubConfig: GitHubStorageConfig | null;
   nodes: NasNode[];
-  onToast: (message: string, kind?: 'default' | 'error') => void;
+  onToast: (message: string, kind?: 'default' | 'error', options?: ToastOptions) => void;
   onOpenFolder?: (folderId: string) => void;
   tab: FacilityTab;
   onTabChange: (tab: FacilityTab) => void;
@@ -244,6 +252,8 @@ const MAX_TEXT_LENGTH = 20000;
 
 function parseCard(id: string, data: Record<string, unknown>, isPrivate = false): FacilityCard | null {
   if (typeof data.date !== 'string' || typeof data.title !== 'string') return null;
+  // 연차 기록(v104M2)은 카드가 아니므로 카드 목록·달력·검색·휴지통에 안 뜬다.
+  if (data.templateId === LEAVE_RECORD_TEMPLATE_ID) return null;
   return {
     id,
     date: data.date,
@@ -266,6 +276,7 @@ function parseCard(id: string, data: Record<string, unknown>, isPrivate = false)
     ownerUid: typeof data.ownerUid === 'string' ? data.ownerUid : '',
     trashedAt: typeof data.trashedAt === 'string' ? data.trashedAt : '',
     trashedBy: typeof data.trashedBy === 'string' ? data.trashedBy : '',
+    createdBy: typeof data.createdBy === 'string' ? data.createdBy : '',
   };
 }
 
@@ -385,11 +396,30 @@ export function FacilityView({
   const [editDate, setEditDate] = useState('');
   const [editCategory, setEditCategory] = useState<FacilityCategory>('기타');
   const [editKind, setEditKind] = useState<FacilityKind>('추가');
+  const [editPrivate, setEditPrivate] = useState(false);
   const [templates, setTemplates] = useState<FacilityTemplate[]>([]);
   const [busy, setBusy] = useState(false);
   const seededRef = useRef(false);
   const [seedDone, setSeedDone] = useState(false);
-  const [leaves, setLeaves] = useState<Record<string, DutyLeave[]>>({});
+  const [gunchimLeaves, setGunchimLeaves] = useState<Record<string, DutyLeave[]>>({});
+  const [leaveRecords, setLeaveRecords] = useState<LeaveRecord[]>([]);
+  const leaves = useMemo(
+    () => mergeFacilityLeaves(gunchimLeaves, leaveRecords),
+    [gunchimLeaves, leaveRecords],
+  );
+  // 연차 추가/수정 팝업 (v104M2). leaveEdit이 있으면 수정, 없으면 추가.
+  const [leaveModal, setLeaveModal] = useState<{ date: string; edit: FacilityLeave | null } | null>(null);
+  const [leaveWho, setLeaveWho] = useState(LEAVE_PEOPLE[0]);
+  const [leaveNote, setLeaveNote] = useState('연차');
+  const [leaveDate, setLeaveDate] = useState(todayKey());
+  const openLeaveAdd = (date: string) => {
+    setLeaveWho(LEAVE_PEOPLE[0]); setLeaveNote('연차'); setLeaveDate(date);
+    setLeaveModal({ date, edit: null });
+  };
+  const openLeaveEdit = (leave: FacilityLeave) => {
+    setLeaveWho(leave.who); setLeaveNote(leave.note || '연차'); setLeaveDate(leave.date);
+    setLeaveModal({ date: leave.date, edit: leave });
+  };
   // 달력 카드는 달별로 나눠 보관한다. 이미 읽은 달은 범위가 넓어져도 다시 읽지 않는다 (v98).
   const [calCardsByMonth, setCalCardsByMonth] = useState<Record<string, FacilityCard[]>>({});
   const monthCards = useMemo(
@@ -411,8 +441,8 @@ export function FacilityView({
   const [calAddText, setCalAddText] = useState('');
   const [calAddFiles, setCalAddFiles] = useState<File[]>([]);
   useEffect(() => { localStorage.setItem('facility-show-weekend-v69', showWeekend ? '1' : '0'); }, [showWeekend]);
-  const closeModal = () => { setModalCard(null); setModalWaterDate(null); setDayListDate(null); setCalAddDate(null); setCalAddFiles([]); setEditCard(null); };
-  const openEditCard = (card: FacilityCard) => { setEditCard(card); setEditTitle(card.title); setEditDate(card.date); setEditCategory(card.category ?? '기타'); setEditKind(card.kind ?? '기타'); };
+  const closeModal = () => { setModalCard(null); setModalWaterDate(null); setDayListDate(null); setCalAddDate(null); setCalAddFiles([]); setEditCard(null); setLeaveModal(null); };
+  const openEditCard = (card: FacilityCard) => { setEditCard(card); setEditTitle(card.title); setEditDate(card.date); setEditCategory(card.category ?? '기타'); setEditKind(card.kind ?? '기타'); setEditPrivate(card.isPrivate === true); };
   const saveEditCard = async () => {
     if (!editCard || !editTitle.trim() || !parseDateKey(editDate) || busy) return;
     const title = editTitle.trim();
@@ -462,6 +492,11 @@ export function FacilityView({
       }
       if (modalCard?.id === editCard.id) setModalCard({ ...modalCard, ...patch });
       setEditCard(null);
+      // 작성 후 개인 카드 체크 변경 (v104M2): 본인 카드만 가능
+      if (editPrivate !== (editCard.isPrivate === true)) {
+        await togglePrivateCard({ ...editCard, ...patch }, true);
+        return;
+      }
       onToast(renamedFolder ? '카드 제목과 연결 폴더 이름을 함께 수정했습니다.' : '카드를 수정했습니다.');
     } catch (err) {
       console.error('saveEditCard folder rename failed', err);
@@ -475,7 +510,7 @@ export function FacilityView({
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, []);
-  // 검침 앱 휴가 읽기 연동 (읽기 전용, 실패하면 표시만 생략)
+  // 검침 앱 휴가 읽기 연동 (원본은 읽기 전용, NAS 수정은 연차 기록으로 덮는다 v104M2)
   useEffect(() => {
     let alive = true;
     fetch(GUNCHIM_DUTY_LEAVES_URL).then((r) => (r.ok ? r.json() : null)).then((data) => {
@@ -488,7 +523,7 @@ export function FacilityView({
             .map((it) => ({ who: it.who, note: typeof it.note === 'string' ? it.note : '' }));
         }
       }
-      setLeaves(map);
+      setGunchimLeaves(map);
     }).catch(() => undefined);
     return () => { alive = false; };
   }, []);
@@ -698,6 +733,25 @@ export function FacilityView({
       const next: FacilityTemplate[] = [];
       snap.forEach((d) => { const t = parseTemplate(d.id, d.data()); if (t) next.push(t); });
       setTemplates(next.sort((a, b) => a.order - b.order || a.title.localeCompare(b.title, 'ko')));
+    }, () => undefined), [workspaceId]);
+
+  // NAS 연차 기록 구독 (v104M2): 연차 기록만 읽는다.
+  useEffect(() => onSnapshot(
+    query(collection(db, 'workspaces', workspaceId, 'facilityCards'),
+      where('templateId', '==', LEAVE_RECORD_TEMPLATE_ID), limit(1000)),
+    (snap) => {
+      const next: LeaveRecord[] = [];
+      snap.forEach((d) => {
+        const data = d.data();
+        if (typeof data.date === 'string' && typeof data.title === 'string') {
+          next.push({
+            id: d.id, date: data.date, who: data.title,
+            note: typeof data.text === 'string' ? data.text : '',
+            trashedAt: typeof data.trashedAt === 'string' ? data.trashedAt : '',
+          });
+        }
+      });
+      setLeaveRecords(next);
     }, () => undefined), [workspaceId]);
 
   // 회사 올리기 대기 목록: 날짜와 상관없이 항상 보이게 구독
@@ -1137,7 +1191,7 @@ export function FacilityView({
       materialDone: card.materialDone === true,
       paymentDone: card.paymentDone === true,
       companyUploadedDate: str(card.companyUploadedDate, '', 10),
-      ...(card.isPrivate ? { ownerUid: str(existing?.ownerUid, user.uid, 128) } : {}),
+      ownerUid: str(existing?.ownerUid, card.ownerUid || user.uid, 128),
       trashedAt, trashedBy: trashedBy.slice(0, 50),
       createdBy: str(existing?.createdBy, nickname || '팀원', 50),
       updatedBy: (nickname || '팀원').slice(0, 50),
@@ -1310,10 +1364,12 @@ export function FacilityView({
       if (openId === card.id) setOpenId(null);
       if (modalCard?.id === card.id) setModalCard(null);
       setSearchResults((prev) => prev?.filter((c) => c.id !== card.id) ?? prev);
+      // 삭제하면 아래쪽 글에 복원 버튼이 함께 뜨고 잠시 뒤 사라진다 (v104M2)
       onToast(recorded
-        ? `'${card.title}' 카드를 휴지통으로 보냈습니다. 오늘 업무 맨 아래 휴지통에서 복구할 수 있습니다.`
+        ? `'${card.title}' 카드를 휴지통으로 보냈습니다.`
         : `'${card.title}' 카드를 휴지통으로 보냈지만 삭제 기록을 남기지 못해 다시 생길 수 있습니다.`,
-      recorded ? 'default' : 'error');
+      recorded ? 'default' : 'error',
+      { action: { label: '복원', onClick: () => restoreCard({ ...real, trashedAt, trashedBy }) } });
     } catch (err) {
       console.error('deleteCard failed', err);
       onToast('카드를 휴지통으로 보내지 못했습니다. 새로고침 후 다시 해보세요.', 'error');
@@ -1357,8 +1413,8 @@ export function FacilityView({
     notionId: '', templateId: '',
     companyStatus: card.companyStatus ?? '', materialDone: card.materialDone ?? false,
     paymentDone: card.paymentDone ?? false, companyUploadedDate: card.companyUploadedDate ?? '',
-    ...(isPrivate ? { ownerUid: user.uid } : {}),
-    createdBy: nickname || '팀원', updatedBy: nickname || '팀원',
+    ownerUid: isPrivate ? user.uid : (card.ownerUid || user.uid),
+    createdBy: card.createdBy || nickname || '팀원', updatedBy: nickname || '팀원',
     createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
   });
 
@@ -1369,7 +1425,7 @@ export function FacilityView({
       const title = `${card.title} (복제)`.slice(0, 200);
       const ref = await addDoc(collection(db, 'workspaces', workspaceId,
         isPrivate ? 'facilityPrivateCards' : 'facilityCards'), {
-        ...cardPayload({ ...card, title, folderId: '', done: false }, isPrivate),
+        ...cardPayload({ ...card, title, folderId: '', done: false, createdBy: nickname || '팀원', ownerUid: user.uid }, isPrivate),
         order: card.order + 0.5,
       });
       if (isPrivate) {
@@ -1397,13 +1453,18 @@ export function FacilityView({
   };
 
   /** 공유 카드 ↔ 개인 카드 전환. 새 저장소에 복사한 뒤 옛 문서를 지운다. */
-  const togglePrivateCard = async (card: FacilityCard) => {
+  const togglePrivateCard = async (card: FacilityCard, skipConfirm = false) => {
     if (!canEdit) return;
+    // 본인이 작성한 카드만 개인으로 바꿀 수 있다 (v104M2)
+    if (!canMakeCardPrivate(card, user.uid, nickname)) {
+      onToast('본인이 작성한 카드만 개인 카드로 바꿀 수 있습니다.', 'error');
+      return;
+    }
     const toPrivate = !card.isPrivate;
     const msg = toPrivate
       ? `'${card.title}' 카드를 개인 카드로 바꿀까요? 다른 사람은 볼 수 없게 됩니다.`
       : `'${card.title}' 개인 카드를 해제할까요? 다른 사람도 볼 수 있게 됩니다.`;
-    if (!window.confirm(msg)) return;
+    if (!skipConfirm && !window.confirm(msg)) return;
     let createdRef: ReturnType<typeof doc> | null = null;
     try {
       createdRef = doc(collection(db, 'workspaces', workspaceId,
@@ -1414,7 +1475,7 @@ export function FacilityView({
           card.isPrivate ? 'facilityPrivateCards' : 'facilityCards', card.id));
       }
       const moved: FacilityCard = { ...card, id: createdRef.id, isPrivate: toPrivate, auto: false,
-        ownerUid: toPrivate ? user.uid : '' };
+        ownerUid: user.uid, createdBy: card.createdBy || nickname || '팀원' };
       setPrivateCards((prev) => {
         const without = prev.filter((c) => c.id !== card.id && c.id !== moved.id);
         return toPrivate ? [...without, moved] : without;
@@ -1426,6 +1487,88 @@ export function FacilityView({
     } catch {
       if (createdRef) { try { await deleteDoc(createdRef); } catch { /* 복사본 정리 실패 시 중복 가능 */ } }
       onToast('개인 카드 변경에 실패했습니다.', 'error');
+    }
+  };
+
+  /**
+   * 연차 추가·변경·삭제·이동 (v104M2). 다른 사람 연차도 대신 수정할 수 있다.
+   * 검침 앱 연차는 원본을 못 바꾸므로, 변경하면 NAS 기록을 새로 만들고
+   * 옛 검침 앱 연차는 삭제 기록으로 가린다. 날짜를 바꾸면 달력에서 옮겨진다.
+   */
+  const leaveRecordPayload = (date: string, who: string, note: string, trashedAt = '') => ({
+    date, title: who.slice(0, 200), folderId: '', text: note.slice(0, 200),
+    done: false, order: 0, source: 'manual' as const,
+    category: '기타' as const, kind: '기타' as const,
+    notionId: '', templateId: LEAVE_RECORD_TEMPLATE_ID,
+    companyStatus: '', materialDone: false, paymentDone: false, companyUploadedDate: '',
+    trashedAt, trashedBy: trashedAt ? (nickname || '팀원').slice(0, 50) : '',
+    createdBy: (nickname || '팀원').slice(0, 50), updatedBy: (nickname || '팀원').slice(0, 50),
+    createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+  });
+  const suppressGunchimLeave = async (leave: FacilityLeave) => {
+    await addDoc(collection(db, 'workspaces', workspaceId, 'facilityCards'),
+      leaveRecordPayload(leave.date, leave.who, leave.note, new Date().toISOString()));
+  };
+  const saveLeave = async () => {
+    if (!canEdit || !leaveModal || busy) return;
+    const who = leaveWho.trim();
+    const note = leaveNote.trim() || '연차';
+    if (!who || !parseDateKey(leaveDate)) { onToast('사람과 날짜를 확인해 주세요.', 'error'); return; }
+    setBusy(true);
+    try {
+      const edit = leaveModal.edit;
+      if (edit?.source === 'nas' && edit.id) {
+        await updateDoc(doc(db, 'workspaces', workspaceId, 'facilityCards', edit.id), {
+          date: leaveDate, title: who.slice(0, 200), text: note.slice(0, 200),
+          updatedBy: (nickname || '팀원').slice(0, 50), updatedAt: serverTimestamp(),
+        });
+      } else {
+        if (edit?.source === 'gunchim') await suppressGunchimLeave(edit);
+        await addDoc(collection(db, 'workspaces', workspaceId, 'facilityCards'),
+          leaveRecordPayload(leaveDate, who, note));
+      }
+      setSelected(leaveDate);
+      setLeaveModal(null);
+      onToast(edit ? `${who} ${note}로 수정했습니다.` : `${who} ${note}를 추가했습니다.`);
+    } catch (err) {
+      console.error('saveLeave failed', err);
+      onToast('연차를 저장하지 못했습니다.', 'error');
+    } finally { setBusy(false); }
+  };
+  const deleteLeave = async (leave: FacilityLeave) => {
+    if (!canEdit || busy) return;
+    setBusy(true);
+    try {
+      if (leave.source === 'nas' && leave.id) {
+        await deleteDoc(doc(db, 'workspaces', workspaceId, 'facilityCards', leave.id));
+      } else {
+        await suppressGunchimLeave(leave);
+      }
+      setLeaveModal(null);
+      onToast(`${leave.who} ${leave.note || '휴가'}를 삭제했습니다.`);
+    } catch (err) {
+      console.error('deleteLeave failed', err);
+      onToast('연차를 삭제하지 못했습니다.', 'error');
+    } finally { setBusy(false); }
+  };
+  /** 달력에서 연차를 끌어서 다른 날짜로 옮긴다 (v104M2) */
+  const moveLeave = async (leave: FacilityLeave, target: string) => {
+    if (!canEdit || leave.date === target) return;
+    try {
+      if (leave.source === 'nas' && leave.id) {
+        await updateDoc(doc(db, 'workspaces', workspaceId, 'facilityCards', leave.id), {
+          date: target, updatedBy: (nickname || '팀원').slice(0, 50), updatedAt: serverTimestamp(),
+        });
+      } else {
+        await suppressGunchimLeave(leave);
+        await addDoc(collection(db, 'workspaces', workspaceId, 'facilityCards'),
+          leaveRecordPayload(target, leave.who, leave.note));
+      }
+      setSelected(target);
+      onToast(`${leave.who} ${leave.note || '휴가'}를 ${target}로 옮겼습니다.`);
+    } catch (err) {
+      console.error('moveLeave failed', err);
+      onToast('연차를 옮기지 못했습니다.', 'error');
     }
   };
 
@@ -1483,7 +1626,7 @@ export function FacilityView({
         category: inferred.category, kind: inferred.kind, notionId: '', templateId: '',
         companyStatus: companyWaiting ? 'waiting' : '', materialDone: false,
         paymentDone: false, companyUploadedDate: '',
-        ...(isPrivate ? { ownerUid: user.uid } : {}),
+        ownerUid: user.uid,
         createdBy: nickname || '팀원', updatedBy: nickname || '팀원',
         createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
       });
@@ -1494,7 +1637,7 @@ export function FacilityView({
           done: false, order, source: 'manual', category: inferred.category, kind: inferred.kind,
           notionId: '', templateId: '', companyStatus: companyWaiting ? 'waiting' : '',
           materialDone: false, paymentDone: false, companyUploadedDate: '',
-          isPrivate: true, ownerUid: user.uid,
+          isPrivate: true, ownerUid: user.uid, createdBy: nickname || '팀원',
         };
         setPrivateCards((prev) => prev.some((c) => c.id === mine.id) ? prev : [...prev, mine]);
       }
@@ -1680,10 +1823,19 @@ export function FacilityView({
                       {selected} · 당직 <span className={`px-1.5 py-0.5 rounded font-bold ${dutyColorClass(gunchimDutyFor(selected))}`}>{gunchimDutyFor(selected)}</span>
                       {holidayFor(selected) && <span className="text-red-600 font-bold"> · {holidayFor(selected)}</span>}
                       {(leaves[selected] ?? []).map((l) => (
-                        <span key={`${l.who}-${l.note}`} className="ml-1 px-1 rounded bg-rose-100 text-rose-800 font-bold">
+                        <button key={`${l.source}-${l.id}-${l.who}-${l.note}`} type="button" disabled={!canEdit}
+                          title="연차 수정"
+                          onClick={() => openLeaveEdit(l)}
+                          className="ml-1 px-1 rounded bg-rose-100 text-rose-800 font-bold">
                           {l.who} {l.note || '휴가'}
-                        </span>
+                        </button>
                       ))}
+                      {canEdit && (
+                        <button type="button" onClick={() => openLeaveAdd(selected)}
+                          className="ml-1 px-1.5 py-0.5 rounded bg-rose-50 text-rose-700 font-bold hover:bg-rose-100">
+                          + 연차
+                        </button>
+                      )}
                     </p>
                 </div>
                 <button type="button" aria-label="다음날"
@@ -1725,7 +1877,11 @@ export function FacilityView({
                         </button>
                         <label className="flex items-center gap-1.5 text-sm font-bold text-red-700 shrink-0">
                           <input type="checkbox" disabled={!canEdit} checked
-                            onChange={() => void patchCard(c, { companyStatus: '' })}
+                            onChange={() => {
+                              if (window.confirm(`'${c.title}' 미등록을 해제할까요?`)) {
+                                void patchCard(c, { companyStatus: '' });
+                              }
+                            }}
                             className="w-5 h-5 accent-red-600" /> 미등록
                         </label>
                       </div>
@@ -2000,6 +2156,12 @@ export function FacilityView({
               <ToggleSwitch label="🔒 개인카드만" checked={privateOnly} onChange={setPrivateOnly} />
               <ToggleSwitch label="토·일 표시" checked={showWeekend} onChange={setShowWeekend} />
               {canEdit && (
+                <button type="button" onClick={() => openLeaveAdd(selected)}
+                  className="flex items-center gap-1 h-10 px-3.5 rounded-lg bg-rose-50 text-rose-700 text-sm font-bold hover:bg-rose-100">
+                  <Plus className="w-4 h-4" /> 연차 추가
+                </button>
+              )}
+              {canEdit && (
                 <button type="button" onClick={() => { setCalAddDate(selected); setCalAddTitle(''); setCalAddText(''); }}
                   className="flex items-center gap-1 h-10 px-3.5 rounded-lg bg-slate-900 text-white text-sm font-bold hover:bg-slate-700">
                   <Plus className="w-4 h-4" /> 카드 추가
@@ -2079,10 +2241,34 @@ export function FacilityView({
                       </button>
                     )}
                     {(leaves[key] ?? []).map((l) => (
-                      <span key={`${l.who}-${l.note}`}
-                        className="block text-xs sm:text-sm font-extrabold text-slate-900 bg-pink-50 border-l-4 border-pink-500 rounded px-2 py-1 truncate mt-1.5">
+                      <button key={`${l.source}-${l.id}-${l.who}-${l.note}`} type="button"
+                        title="눌러서 연차 수정, 끌어서 다른 날짜로 이동"
+                        onClick={(e) => { e.stopPropagation(); if (Date.now() - suppressChipClickRef.current < 400) return; setSelected(key); if (canEdit) openLeaveEdit(l); }}
+                        onPointerDown={(e) => {
+                          if (e.pointerType === 'touch' || !canEdit) return;
+                          const startX = e.clientX; const startY = e.clientY; let moved = false;
+                          const move = (ev: PointerEvent) => {
+                            if (Math.abs(ev.clientX - startX) + Math.abs(ev.clientY - startY) > 12) moved = true;
+                            if (!moved) return;
+                            const el = document.elementFromPoint(ev.clientX, ev.clientY)?.closest('[data-cal-date]');
+                            setDragOverDate(el?.getAttribute('data-cal-date') ?? null);
+                          };
+                          const up = (ev: PointerEvent) => {
+                            window.removeEventListener('pointermove', move);
+                            window.removeEventListener('pointerup', up);
+                            setDragOverDate(null);
+                            if (!moved) return;
+                            suppressChipClickRef.current = Date.now();
+                            const el = document.elementFromPoint(ev.clientX, ev.clientY)?.closest('[data-cal-date]');
+                            const target = el?.getAttribute('data-cal-date');
+                            if (target && target !== key) void moveLeave(l, target);
+                          };
+                          window.addEventListener('pointermove', move);
+                          window.addEventListener('pointerup', up);
+                        }}
+                        className="block w-full text-left text-xs sm:text-sm font-extrabold text-slate-900 bg-pink-50 border-l-4 border-pink-500 rounded px-2 py-1 truncate mt-1.5 cursor-grab active:cursor-grabbing">
                         {l.who} {l.note || '휴가'}
-                      </span>
+                      </button>
                     ))}
                     {/* 모바일: 당직·휴가자만 표시하고 나머지는 개수만, 누르면 팝업 */}
                     {(dayCards.length + (monday ? 1 : 0)) > 0 && (
@@ -2153,14 +2339,15 @@ export function FacilityView({
 
       </div>
 
-      {(modalCard || modalWaterDate || dayListDate || calAddDate || editCard) && (
+      {(modalCard || modalWaterDate || dayListDate || calAddDate || editCard || leaveModal) && (
         <div className="fixed inset-0 z-50 bg-black/50 flex items-end sm:items-center justify-center sm:p-4"
           onClick={closeModal} role="dialog" aria-modal="true">
           <div className="bg-white w-full max-w-2xl max-h-[92vh] overflow-y-auto rounded-t-3xl sm:rounded-3xl shadow-xl"
             onClick={(e) => e.stopPropagation()}>
             <div className="sticky top-0 bg-white flex items-center gap-2 px-4 py-3 border-b border-slate-100 z-10">
               <p className="flex-1 min-w-0 text-base sm:text-lg font-bold text-slate-900 truncate">
-                {editCard ? '카드 수정'
+                {leaveModal ? (leaveModal.edit ? '연차 수정' : '연차 추가')
+                  : editCard ? '카드 수정'
                   : modalCard
                   ? `${CATEGORY_ICONS[modalCard.category ?? '기타']} ${modalCard.title}`
                   : modalWaterDate ? '💧 물 입고'
@@ -2217,8 +2404,22 @@ export function FacilityView({
               </div>
             )}
 
-            {dayListDate && !modalCard && !modalWaterDate && (
+            {dayListDate && !modalCard && !modalWaterDate && !leaveModal && (
               <div className="p-4 space-y-3">
+                {(leaves[dayListDate] ?? []).map((l) => (
+                  <button key={`${l.source}-${l.id}-${l.who}-${l.note}`} type="button" disabled={!canEdit}
+                    onClick={() => openLeaveEdit(l)}
+                    className="w-full text-left bg-pink-50 border-l-4 border-pink-500 rounded px-4 py-3">
+                    <span className="text-base sm:text-lg font-bold text-slate-900">{l.who} {l.note || '휴가'}</span>
+                    <span className="block text-xs sm:text-sm text-slate-500 mt-0.5">눌러서 수정·삭제·날짜 이동</span>
+                  </button>
+                ))}
+                {canEdit && (
+                  <button type="button" onClick={() => openLeaveAdd(dayListDate)}
+                    className="w-full h-12 rounded-2xl bg-rose-50 text-rose-700 text-base font-bold hover:bg-rose-100">
+                    + 이 날짜에 연차 추가
+                  </button>
+                )}
                 {isMondayKey(dayListDate) && (
                   <button type="button" onClick={() => { setModalWaterDate(dayListDate); setDayListDate(null); }}
                     className="w-full text-left bg-white border-l-4 border-sky-500 rounded px-4 py-3">
@@ -2248,13 +2449,59 @@ export function FacilityView({
                   )}
                   </div>
                 ))}
-                {monthCards.filter((c) => c.date === dayListDate).length === 0 && !isMondayKey(dayListDate) && (
+                {monthCards.filter((c) => c.date === dayListDate).length === 0 && !isMondayKey(dayListDate) && (leaves[dayListDate] ?? []).length === 0 && (
                   <p className="text-sm text-slate-500">이 날짜 카드가 없습니다.</p>
                 )}
                 {canEdit && (
                   <button type="button" onClick={() => { setCalAddDate(dayListDate); setDayListDate(null); setCalAddTitle(''); setCalAddText(''); }}
                     className="w-full h-12 rounded-2xl bg-slate-900 text-white text-base font-bold">
                     + 이 날짜에 카드 추가
+                  </button>
+                )}
+              </div>
+            )}
+
+            {leaveModal && (
+              <div className="p-4 space-y-3">
+                <label className="block text-sm font-bold text-slate-500">날짜 (바꾸면 달력에서 옮겨집니다)
+                  <input type="date" value={leaveDate} onChange={(e) => setLeaveDate(e.target.value)}
+                    className="mt-1 block w-full h-12 px-3 rounded-xl border border-slate-200 text-base text-slate-900" />
+                </label>
+                <div>
+                  <p className="text-sm font-bold text-slate-500 mb-1.5">사람 (다른 사람 연차도 대신 수정할 수 있습니다)</p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {LEAVE_PEOPLE.map((name) => (
+                      <button key={name} type="button" onClick={() => setLeaveWho(name)}
+                        className={`h-11 px-4 rounded-xl text-base font-extrabold ${leaveWho === name ? 'bg-rose-600 text-white' : 'bg-slate-100 text-slate-700 hover:bg-rose-50'}`}>
+                        {name}
+                      </button>
+                    ))}
+                  </div>
+                  <input value={leaveWho} onChange={(e) => setLeaveWho(e.target.value)}
+                    aria-label="연차 사람 직접 입력" placeholder="이름 직접 입력"
+                    className="mt-2 block w-full h-12 px-3 rounded-xl border border-slate-200 text-base font-bold text-slate-900" />
+                </div>
+                <div>
+                  <p className="text-sm font-bold text-slate-500 mb-1.5">구분</p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {LEAVE_NOTES.map((note) => (
+                      <button key={note} type="button" onClick={() => setLeaveNote(note)}
+                        className={`h-11 px-3.5 rounded-xl text-base font-extrabold ${leaveNote === note ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'}`}>
+                        {note}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <button type="button" disabled={busy || !leaveWho.trim() || !parseDateKey(leaveDate)}
+                  onClick={() => void saveLeave()}
+                  className="w-full h-12 rounded-2xl bg-rose-600 text-white text-base font-bold disabled:opacity-50">
+                  {busy ? '저장 중…' : leaveModal.edit ? '연차 수정 저장' : '연차 추가'}
+                </button>
+                {leaveModal.edit && (
+                  <button type="button" disabled={busy}
+                    onClick={() => { const l = leaveModal.edit; if (l) void deleteLeave(l); }}
+                    className="w-full h-12 rounded-2xl bg-red-50 text-red-700 text-base font-bold disabled:opacity-50">
+                    연차 삭제
                   </button>
                 )}
               </div>
@@ -2280,6 +2527,16 @@ export function FacilityView({
                     {FACILITY_KINDS.map((k) => <option key={k} value={k}>{k}</option>)}
                   </select>
                 </div>
+                <label className="flex items-center gap-2 text-sm font-bold text-slate-700">
+                  <input type="checkbox" checked={editPrivate}
+                    disabled={!canMakeCardPrivate(editCard, user.uid, nickname)}
+                    onChange={(e) => setEditPrivate(e.target.checked)}
+                    className="w-5 h-5 accent-slate-700 disabled:opacity-40" />
+                  🔒 개인 카드 (나만 보기)
+                  {!canMakeCardPrivate(editCard, user.uid, nickname) && (
+                    <span className="text-xs font-bold text-slate-400">본인이 작성한 카드만 바꿀 수 있습니다</span>
+                  )}
+                </label>
                 <button type="button" disabled={busy || !editTitle.trim() || !parseDateKey(editDate)} onClick={() => void saveEditCard()}
                   className="w-full h-12 rounded-2xl bg-blue-600 text-white text-base font-bold disabled:opacity-50">
                   {busy ? '저장 중…' : '수정 저장'}
@@ -2359,13 +2616,19 @@ export function FacilityView({
                   {canEdit && item(c.done ? '완료 취소' : '완료 체크', Check,
                     () => void patchCard(c, { done: !c.done }))}
                   {canEdit && item(isCompanyWaiting(c) ? '미등록 해제' : '미등록 체크', ClipboardList,
-                    () => void patchCard(c, { companyStatus: isCompanyWaiting(c) ? '' : 'waiting' }))}
+                    () => {
+                      if (isCompanyWaiting(c) && !window.confirm(`'${c.title}' 미등록을 해제할까요?`)) return;
+                      void patchCard(c, { companyStatus: isCompanyWaiting(c) ? '' : 'waiting' });
+                    })}
                   {canEdit && item('날짜 옮기기', CalendarClock, () => {
                     setModalCard(null); setDayListDate(null);
                     if (tab === 'calendar') setMoveModeCard(c); else openEditCard(c);
                   })}
-                  {canEdit && item(c.isPrivate ? '개인 카드 해제' : '개인 카드로 변경',
-                    c.isPrivate ? LockOpen : Lock, () => void togglePrivateCard(c))}
+                  {canEdit && item(
+                    c.isPrivate ? '개인 카드 해제'
+                      : canMakeCardPrivate(c, user.uid, nickname) ? '개인 카드로 변경' : '개인 카드로 변경 (본인 카드만)',
+                    c.isPrivate ? LockOpen : Lock, () => void togglePrivateCard(c),
+                    false, !canMakeCardPrivate(c, user.uid, nickname))}
                   {canEdit && item('템플릿으로 추가', LayoutTemplate, () => void addCardAsTemplate(c))}
                   {c.folderId && onOpenFolder && item('NAS 폴더에서 열기', FolderOpen,
                     () => onOpenFolder(c.folderId))}
@@ -2391,7 +2654,7 @@ function CardDetail({
   user: User;
   githubConfig: GitHubStorageConfig | null;
   nodeById: Map<string, NasNode>;
-  onToast: (message: string, kind?: 'default' | 'error') => void;
+  onToast: (message: string, kind?: 'default' | 'error', options?: ToastOptions) => void;
   onSaveText: (text: string) => void;
   onPatch: (patch: Partial<FacilityCard>) => void;
   onEdit: () => void;
@@ -2493,7 +2756,11 @@ function CardDetail({
 
       <label className="flex items-center gap-2 text-base font-bold text-red-700">
         <input type="checkbox" disabled={!canEdit} checked={isCompanyWaiting(card)}
-          onChange={(e) => onPatch({ companyStatus: e.target.checked ? 'waiting' : '' })}
+          onChange={(e) => {
+            // 미등록 해제는 다시 묻고 해제한다 (v104M2)
+            if (!e.target.checked && !window.confirm(`'${card.title}' 미등록을 해제할까요?`)) return;
+            onPatch({ companyStatus: e.target.checked ? 'waiting' : '' });
+          }}
           className="w-5 h-5 accent-red-600" />
         미등록
       </label>
@@ -2643,7 +2910,7 @@ function FacilitySettingsForm({
   canEdit: boolean;
   settings: FacilitySettings;
   templates: FacilityTemplate[];
-  onToast: (message: string, kind?: 'default' | 'error') => void;
+  onToast: (message: string, kind?: 'default' | 'error', options?: ToastOptions) => void;
 }) {
   const [template, setTemplate] = useState(settings.template);
   const [namesText, setNamesText] = useState(settings.dutyNames.join(', '));
@@ -2735,7 +3002,7 @@ function TemplateManager({
   workspaceId: string; nickname: string; canEdit: boolean;
   settings: FacilitySettings;
   templates: FacilityTemplate[];
-  onToast: (message: string, kind?: 'default' | 'error') => void;
+  onToast: (message: string, kind?: 'default' | 'error', options?: ToastOptions) => void;
 }) {
   const [title, setTitle] = useState('');
   const [text, setText] = useState('');
@@ -2860,7 +3127,8 @@ function TemplateManager({
               <button type="button" aria-label={`'${t.title}' 템플릿 삭제`}
                 title="열지 않고 바로 삭제 (휴지통으로)"
                 onClick={() => void patch(t, { trashedAt: new Date().toISOString(), trashedBy: nickname || '팀원', enabled: false })
-                  .then(() => onToast(`'${t.title}' 템플릿을 휴지통으로 보냈습니다. 아래 휴지통에서 복구할 수 있습니다.`))}
+                  .then(() => onToast(`'${t.title}' 템플릿을 휴지통으로 보냈습니다.`, 'default',
+                    { action: { label: '복원', onClick: async () => { await patch(t, { trashedAt: '', trashedBy: '' }); onToast(`'${t.title}' 템플릿을 복원했습니다. 켜기/끄기는 꺼진 상태입니다.`); } } }))}
                 className="shrink-0 h-10 px-2.5 rounded-lg bg-red-50 text-red-700 text-sm font-bold flex items-center gap-1 hover:bg-red-100">
                 <Trash2 className="w-4 h-4" /> 삭제
               </button>
@@ -2905,7 +3173,8 @@ function TemplateManager({
                     className="h-10 w-16 px-2 rounded-lg border border-slate-200 text-sm" />
                 )}
                 {canEdit && (
-                  <button type="button" onClick={() => void patch(t, { trashedAt: new Date().toISOString(), trashedBy: nickname || '팀원', enabled: false }).then(() => onToast(`'${t.title}' 템플릿을 휴지통으로 보냈습니다. 아래 휴지통에서 복구할 수 있습니다.`))}
+                  <button type="button" onClick={() => void patch(t, { trashedAt: new Date().toISOString(), trashedBy: nickname || '팀원', enabled: false }).then(() => onToast(`'${t.title}' 템플릿을 휴지통으로 보냈습니다.`, 'default',
+                    { action: { label: '복원', onClick: async () => { await patch(t, { trashedAt: '', trashedBy: '' }); onToast(`'${t.title}' 템플릿을 복원했습니다. 켜기/끄기는 꺼진 상태입니다.`); } } }))}
                     className="h-10 px-3.5 rounded-lg bg-red-50 text-red-700 text-sm font-bold">삭제</button>
                 )}
               </div>
@@ -3013,7 +3282,7 @@ function TemplateTextEditor({ template, canEdit, onSave }: {
 
 function WaterCard({ workspaceId, nickname, canEdit, selected, onToast, defaultOpen = false }: {
   workspaceId: string; nickname: string; canEdit: boolean; selected: string;
-  onToast: (m: string, k?: 'default' | 'error') => void;
+  onToast: (m: string, k?: 'default' | 'error', options?: ToastOptions) => void;
   defaultOpen?: boolean;
 }) {
   const [rows, setRows] = useState<WaterRow[]>([]);
@@ -3180,7 +3449,7 @@ function SuggestInput({ label, value, onChange, suggestions, onPick, placeholder
 
 function ExpenseView({ workspaceId, nickname, canEdit, onToast }: {
   workspaceId: string; nickname: string; canEdit: boolean;
-  onToast: (m: string, k?: 'default' | 'error') => void;
+  onToast: (m: string, k?: 'default' | 'error', options?: ToastOptions) => void;
 }) {
   const [rows, setRows] = useState<FacilityExpense[]>([]);
   const [loadedRows, setLoadedRows] = useState(false);
@@ -3298,7 +3567,8 @@ function ExpenseView({ workspaceId, nickname, canEdit, onToast }: {
         updatedBy: nickname || '팀원', updatedAt: serverTimestamp(),
       });
       if (editId === r.id) resetForm();
-      onToast(`${r.date} ${r.vendor} 지출을 휴지통으로 보냈습니다. 아래 휴지통에서 복구할 수 있습니다.`);
+      onToast(`${r.date} ${r.vendor} 지출을 휴지통으로 보냈습니다.`, 'default',
+        { action: { label: '복원', onClick: () => restoreExpense(r) } });
     } catch { onToast('삭제에 실패했습니다.', 'error'); }
   };
   const restoreExpense = async (r: FacilityExpense) => {

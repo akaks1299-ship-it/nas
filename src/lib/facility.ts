@@ -356,6 +356,26 @@ export interface FacilityCard {
   /** 휴지통(v84): 삭제하면 지우지 않고 이 값을 채운다. 비우면 복구. */
   trashedAt?: string;
   trashedBy?: string;
+  /** 작성자 호칭. 개인 카드 전환 가능 여부 판단에 쓴다 (v104M2) */
+  createdBy?: string;
+}
+
+/**
+ * 작성 후 개인 카드로 바꿀 수 있는지 (v104M2).
+ * 본인이 직접 작성한(manual) 카드만 가능하다. 템플릿·노션·폴더 자동 카드는
+ * 작성자가 특정되지 않아 바꿀 수 없다. 옛 카드는 ownerUid가 없어
+ * 작성자 호칭이 본인 호칭과 같을 때만 허용한다.
+ */
+export function canMakeCardPrivate(
+  card: Pick<FacilityCard, 'source' | 'auto' | 'isPrivate' | 'ownerUid' | 'createdBy'>,
+  uid: string,
+  nickname: string,
+): boolean {
+  if (card.auto) return false;
+  if (card.isPrivate) return !!uid && card.ownerUid === uid;
+  if (card.source !== 'manual') return false;
+  if (card.ownerUid) return !!uid && card.ownerUid === uid;
+  return !!nickname && (card.createdBy ?? '') === nickname;
 }
 
 export function sortCards<T extends Pick<FacilityCard, 'done' | 'order' | 'title' | 'kind'>>(cards: T[]): T[] {
@@ -745,6 +765,69 @@ export function gunchimDutyFor(dateKey: string): string {
   return GUNCHIM_DUTY_CYCLE[((diff % 4) + 4) % 4];
 }
 export interface DutyLeave { who: string; note: string }
+
+/**
+ * 연차(휴가) 수정 (v104M2).
+ * 검침 앱 연차는 읽기 전용이라, NAS에서 추가·변경·삭제한 연차는
+ * facilityCards에 templateId='__leave__' 기록으로 따로 저장한다
+ * (삭제 기록과 같은 방식이라 카드 목록·달력 카드·검색에는 안 뜬다).
+ * - title=사람, text=구분(연차/공가 등), date=날짜
+ * - trashedAt이 채워진 기록은 검침 앱 연차를 가리는 삭제 기록이다.
+ * 다른 사람 연차도 대신 수정할 수 있다. 검침 앱 쪽 원본은 바뀌지 않는다.
+ */
+export const LEAVE_RECORD_TEMPLATE_ID = '__leave__';
+export interface FacilityLeave {
+  /** NAS 기록 id. 검침 앱 연차는 '' */
+  id: string;
+  date: string;
+  who: string;
+  note: string;
+  source: 'gunchim' | 'nas';
+}
+export interface LeaveRecord {
+  id: string;
+  date: string;
+  who: string;
+  note: string;
+  trashedAt?: string;
+}
+export const LEAVE_PEOPLE = ['차주임', '진과장', '장과장', '장주임', '소장'];
+export const LEAVE_NOTES = ['연차', '연차(오전)', '연차(오후)', '공가', '공가(오전)', '공가(오후)', '휴가'];
+
+/** 검침 앱 연차 + NAS 연차 기록을 날짜별로 합친다. */
+export function mergeFacilityLeaves(
+  gunchim: Record<string, DutyLeave[]>,
+  records: LeaveRecord[],
+): Record<string, FacilityLeave[]> {
+  const keyOf = (date: string, who: string, note: string) => `${date}|${who}|${note}`;
+  const suppressed = new Map<string, number>();
+  for (const r of records) {
+    if (!r.trashedAt) continue;
+    const k = keyOf(r.date, r.who, r.note);
+    suppressed.set(k, (suppressed.get(k) ?? 0) + 1);
+  }
+  const out: Record<string, FacilityLeave[]> = {};
+  const push = (leave: FacilityLeave) => { (out[leave.date] ??= []).push(leave); };
+  const nasActive = records.filter((r) => !r.trashedAt);
+  const nasKeys = new Set(nasActive.map((r) => keyOf(r.date, r.who, r.note)));
+  for (const [date, items] of Object.entries(gunchim)) {
+    for (const it of items) {
+      const k = keyOf(date, it.who, it.note);
+      const left = suppressed.get(k) ?? 0;
+      if (left > 0) { suppressed.set(k, left - 1); continue; }
+      // NAS 기록과 같은 연차는 NAS 쪽(수정 가능)만 보여준다
+      if (nasKeys.has(k)) continue;
+      push({ id: '', date, who: it.who, note: it.note, source: 'gunchim' });
+    }
+  }
+  for (const r of nasActive) {
+    push({ id: r.id, date: r.date, who: r.who, note: r.note, source: 'nas' });
+  }
+  for (const list of Object.values(out)) {
+    list.sort((a, b) => a.who.localeCompare(b.who, 'ko') || a.note.localeCompare(b.note, 'ko'));
+  }
+  return out;
+}
 export const GUNCHIM_DUTY_LEAVES_URL =
   'https://gumnamgunchim-default-rtdb.firebaseio.com/gumchim_workspaces/gumchim-2026/dutyLeaves.json';
 export const KOREA_HOLIDAYS: Record<string,string> = {
