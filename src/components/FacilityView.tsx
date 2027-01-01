@@ -1962,7 +1962,7 @@ export function FacilityView({
                   onKeyDown={(e) => { if (e.key === 'Enter') void handleAddCard(); }}
                   placeholder="새 카드 제목"
                   className="block w-full h-14 sm:h-16 px-4 rounded-2xl border-2 border-slate-200 bg-white text-xl sm:text-2xl font-bold text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/40" />
-                <MarkdownEditor value={newText} onChange={setNewText}
+                <MarkdownEditor value={newText} onChange={setNewText} showPreview
                   maxLength={MAX_TEXT_LENGTH} rows={4} placeholder="내용 (선택)"
                   ariaLabel="새 카드 내용" />
                 <PhotoAttachPicker files={newFiles} onChange={setNewFiles} disabled={busy} />
@@ -2396,7 +2396,7 @@ export function FacilityView({
                   onKeyDown={(e) => { if (e.key === 'Enter') void handleCalAddCard(); }}
                   placeholder="새 카드 제목" autoFocus
                   className="block w-full h-14 sm:h-16 px-4 rounded-2xl border-2 border-slate-200 text-xl sm:text-2xl font-bold text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/40" />
-                <MarkdownEditor value={calAddText} onChange={setCalAddText}
+                <MarkdownEditor value={calAddText} onChange={setCalAddText} showPreview
                   maxLength={MAX_TEXT_LENGTH} rows={4} placeholder="내용 (선택)"
                   ariaLabel="새 카드 내용" />
                 <PhotoAttachPicker files={calAddFiles} onChange={setCalAddFiles} disabled={busy} />
@@ -2614,7 +2614,7 @@ function CardDetail({
         </div>
       ) : (
         <div className="space-y-2">
-          <MarkdownEditor value={draft} onChange={handleText} readOnly={!canEdit}
+          <MarkdownEditor value={draft} onChange={handleText} readOnly={!canEdit} showPreview
             maxLength={MAX_TEXT_LENGTH} rows={5}
             placeholder="이 업무 내용을 입력하세요. 입력하면 자동 저장됩니다."
             ariaLabel="카드 내용"
@@ -2844,6 +2844,7 @@ function TemplateManager({
   const [enabled, setEnabled] = useState(true);
   const [openId, setOpenId] = useState<string | null>(null);
   const [templateFilter, setTemplateFilter] = useState<'all' | 'on' | 'off'>('all');
+  const [templateCategoryFilter, setTemplateCategoryFilter] = useState<FacilityCategory | 'all'>('all');
   const col = collection(db, 'workspaces', workspaceId, 'facilityTemplates');
   const stamp = { updatedBy: nickname || '팀원', updatedAt: serverTimestamp() };
 
@@ -2895,18 +2896,32 @@ function TemplateManager({
         켜 둔 템플릿은 오늘부터 2주 뒤까지 카드로 미리 자동 생성됩니다. 끄면 미리 만든 미래 카드는 휴지통으로 갑니다. 노션 템플릿 주기는
         실제 생성된 카드 날짜 패턴으로 추정해 확실한 것만 켜 두었으니, 다르면 여기서 고쳐 주세요.
       </p>
-      <div className="flex gap-1.5 flex-wrap" role="group" aria-label="템플릿 켜짐/꺼짐 골라 보기">
-        {([['all', '전체'], ['on', '켜짐'], ['off', '꺼짐']] as const).map(([value, label]) => (
-          <button key={value} type="button" onClick={() => setTemplateFilter(value)}
-            aria-pressed={templateFilter === value}
-            className={`h-9 px-3.5 rounded-full text-sm font-bold ${templateFilter === value
-              ? 'bg-blue-600 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`}>
-            {label} {templates.filter((t) => !t.trashedAt
-              && (value === 'all' || (value === 'on' ? t.enabled : !t.enabled))).length}
-          </button>
-        ))}
+      <div className="space-y-1.5">
+        <div className="flex gap-1.5 flex-wrap" role="group" aria-label="템플릿 켜짐/꺼짐 골라 보기">
+          {([['all', '전체'], ['on', '켜짐'], ['off', '꺼짐']] as const).map(([value, label]) => (
+            <button key={value} type="button" onClick={() => setTemplateFilter(value)}
+              aria-pressed={templateFilter === value}
+              className={`h-9 px-3.5 rounded-full text-sm font-bold ${templateFilter === value
+                ? 'bg-blue-600 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`}>
+              {label} {templates.filter((t) => !t.trashedAt
+                && (value === 'all' || (value === 'on' ? t.enabled : !t.enabled))).length}
+            </button>
+          ))}
+        </div>
+        <div className="grid grid-cols-6 gap-1.5 sm:flex sm:flex-wrap" role="group" aria-label="템플릿 분류 골라 보기">
+          {(['all', ...FACILITY_CATEGORIES] as const).map((value) => (
+            <button key={value} type="button" onClick={() => setTemplateCategoryFilter(value)}
+              aria-pressed={templateCategoryFilter === value}
+              className={`h-9 px-1 sm:px-3.5 rounded-full text-[13px] sm:text-sm font-bold whitespace-nowrap ${templateCategoryFilter === value
+                ? 'bg-blue-600 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`}>
+              {value === 'all' ? '분류' : value} {templates.filter((t) => !t.trashedAt
+                && (templateFilter === 'all' || (templateFilter === 'on' ? t.enabled : !t.enabled))
+                && (value === 'all' || t.category === value)).length}
+            </button>
+          ))}
+        </div>
       </div>
-      {groupTemplatesByCategory(templates, templateFilter).map((group) => (
+      {groupTemplatesByCategory(templates, templateFilter, templateCategoryFilter).map((group) => (
         <div key={group.category} className="space-y-1.5">
           <p className="text-sm sm:text-base font-extrabold text-slate-700 pt-1">
             {CATEGORY_ICONS[group.category]} {group.category} {group.templates.length}개

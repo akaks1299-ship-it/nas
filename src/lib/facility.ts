@@ -658,14 +658,17 @@ export function futureTemplateCardsToTrash<T extends {
 
 /**
  * 템플릿 목록을 1차 분류(기계·소방·전기·영선·기타)로 묶는다 (v101M2).
- * 휴지통 템플릿은 빼고, 켜짐/꺼짐으로 골라 볼 수 있다. 빈 분류는 보여주지 않는다.
+ * 휴지통 템플릿은 빼고, 켜짐/꺼짐과 1차 분류로 함께 골라 볼 수 있다 (v102M2).
+ * 빈 분류는 보여주지 않는다.
  */
 export function groupTemplatesByCategory(
   templates: ReadonlyArray<FacilityTemplate>,
-  filter: 'all' | 'on' | 'off' = 'all'
+  filter: 'all' | 'on' | 'off' = 'all',
+  categoryFilter: FacilityCategory | 'all' = 'all'
 ): Array<{ category: FacilityCategory; templates: FacilityTemplate[] }> {
   const visible = templates.filter((t) => !t.trashedAt
-    && (filter === 'all' || (filter === 'on' ? t.enabled : !t.enabled)));
+    && (filter === 'all' || (filter === 'on' ? t.enabled : !t.enabled))
+    && (categoryFilter === 'all' || t.category === categoryFilter));
   return FACILITY_CATEGORIES
     .map((category) => ({ category, templates: visible.filter((t) => t.category === category) }))
     .filter((group) => group.templates.length > 0);

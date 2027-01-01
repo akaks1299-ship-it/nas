@@ -2,6 +2,7 @@ import { Fragment, useRef, type ReactNode } from 'react';
 import {
   insertMarkdown,
   parseMarkdown,
+  toggleMarkdownCheckbox,
   type MarkdownBlock,
   type MarkdownInsertKind,
 } from '../lib/markdown';
@@ -177,8 +178,12 @@ const TOOLBAR: { kind: MarkdownInsertKind; label: string }[] = [
 ];
 
 /** 편집 버튼이 붙은 내용 입력칸. 버튼을 누르면 커서 자리에 형식이 들어간다. */
+/** 마크다운 형식이 들어 있을 때만 실시간 미리보기를 보여준다 (일반 글 중복 방지). */
+const MARKDOWN_SYNTAX_RE = /(^|\n)\s*(#{1,6}\s|[-*+]\s+\[[ xX]\]|[-*+]\s|\d+[.)]\s|>\s|---+\s*$|\|.+\|)|\*\*[^*]+\*\*|~~[^~]+~~|`[^`]+`|\[[^\]]*\]\([^)\s]+\)/;
+
 export function MarkdownEditor({
   value, onChange, rows = 4, placeholder, ariaLabel, readOnly = false, maxLength, className,
+  showPreview = false,
 }: {
   value: string;
   onChange: (value: string) => void;
@@ -188,6 +193,8 @@ export function MarkdownEditor({
   readOnly?: boolean;
   maxLength?: number;
   className?: string;
+  /** 입력 중 저장 없이 마크다운 모습을 바로 보여준다 (카드 생성/수정). */
+  showPreview?: boolean;
 }) {
   const ref = useRef<HTMLTextAreaElement | null>(null);
 
@@ -220,6 +227,13 @@ export function MarkdownEditor({
         maxLength={maxLength} placeholder={placeholder} aria-label={ariaLabel}
         onChange={(e) => onChange(e.target.value)}
         className={className ?? 'block w-full resize-y rounded-2xl border border-slate-200 px-4 py-3 text-base leading-relaxed text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/40 read-only:bg-slate-50'} />
+      {showPreview && !readOnly && value.trim() && MARKDOWN_SYNTAX_RE.test(value) && (
+        <div className="rounded-xl border border-blue-100 bg-blue-50/50 px-3 py-2.5" aria-label="내용 미리보기">
+          <p className="text-xs font-bold text-blue-500 mb-1">미리보기</p>
+          <MarkdownText text={value} canEdit
+            onToggleCheckbox={(line) => onChange(toggleMarkdownCheckbox(value, line))} />
+        </div>
+      )}
     </div>
   );
 }
