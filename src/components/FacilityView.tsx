@@ -29,6 +29,7 @@ import {
   LockOpen,
   Trash2,
   CalendarClock,
+  FileDown,
   FileUp,
   FolderOpen,
   LayoutTemplate,
@@ -41,7 +42,13 @@ import {
 } from 'lucide-react';
 import type { FacilityTab, GitHubStorageConfig, NasNode } from '../types/nas';
 import { db } from '../lib/firebase';
-import { createFolder, trashOrRestoreNode, updateNasNodeMeta, uploadNasFile } from '../lib/nasService';
+import { createFolder, fetchNasNodeBlob, trashOrRestoreNode, updateNasNodeMeta, uploadNasFile } from '../lib/nasService';
+import {
+  buildCompanyExpenseWorkbook,
+  companyExpenseFileName,
+  findLatestCompanyExpenseNode,
+  splitExpenseRowsForExcel,
+} from '../lib/expenseExcel';
 import { compressImageForUpload, isCompressibleImage } from '../lib/imageCompression';
 import {
   DAILY_WORK_FOLDER_DEFAULT,
@@ -389,7 +396,7 @@ export function FacilityView({
   const [moveModeCard, setMoveModeCard] = useState<FacilityCard | null>(null);
   const [newCycle, setNewCycle] = useState<FacilityCycle>('weekly');
   const [showTemplates, setShowTemplates] = useState(false);
-  // 오늘 업무 카드 추가는 상단 버튼을 눌렀을 때만 팝업으로 연다 (v106M2)
+  // 오늘 업무 카드 추가는 하단 고정 버튼을 눌렀을 때만 팝업으로 연다 (v106M2 팝업, v107M2 하단 이동)
   const [addCardOpen, setAddCardOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [search, setSearch] = useState('');
@@ -1857,12 +1864,6 @@ export function FacilityView({
           {tabButton('calendar', '달력', CalendarDays)}
           {tabButton('expense', '지출', Wallet)}
           {tabButton('trash', '휴지통', Trash2)}
-          {canEdit && tab === 'cards' && (
-            <button type="button" onClick={() => setAddCardOpen(true)}
-              className="ml-auto shrink-0 flex items-center gap-1.5 h-10 px-2.5 sm:px-3.5 rounded-lg bg-slate-900 text-white text-sm font-bold hover:bg-slate-700">
-              <Plus className="w-4 h-4" /> 카드 추가
-            </button>
-          )}
         </div>
       </div>
       <div className={`${tab === 'calendar' || tab === 'expense' ? 'max-w-none px-1 sm:px-3' : 'max-w-3xl px-3 sm:px-4'} mx-auto py-4 space-y-3`}>
@@ -2046,7 +2047,7 @@ export function FacilityView({
               </p>
             ) : displayCards.length === 0 ? (
               <p className="text-sm sm:text-base text-slate-500 bg-white border border-slate-200 rounded-2xl px-4 py-6">
-                이 날짜 카드가 없습니다. 위 카드 추가 버튼을 누르거나 작업사진을 올리면 폴더 이름으로 카드가 생깁니다.
+                이 날짜 카드가 없습니다. 아래 카드 추가 버튼을 누르거나 작업사진을 올리면 폴더 이름으로 카드가 생깁니다.
               </p>
             ) : (
               <div className="space-y-2">
@@ -2126,6 +2127,18 @@ export function FacilityView({
               )}
             </section>
 
+            {canEdit && (
+              <>
+                {/* 마지막 카드·템플릿이 하단 고정 버튼에 가려지지 않게 여백을 둔다 (v107M2) */}
+                <div aria-hidden="true" className="h-14" />
+                <div className="sticky bottom-3 z-30">
+                  <button type="button" onClick={() => setAddCardOpen(true)}
+                    className="w-full h-14 rounded-2xl bg-slate-900 text-white text-base sm:text-lg font-extrabold shadow-lg flex items-center justify-center gap-1.5 hover:bg-slate-700">
+                    <Plus className="w-5 h-5" /> 카드 추가
+                  </button>
+                </div>
+              </>
+            )}
           </>
         )}
 
@@ -2332,7 +2345,8 @@ export function FacilityView({
         )}
 
         {tab === 'expense' && (
-          <ExpenseView workspaceId={workspaceId} nickname={nickname} canEdit={canEdit} onToast={onToast} />
+          <ExpenseView workspaceId={workspaceId} nickname={nickname} canEdit={canEdit} onToast={onToast}
+            nodes={nodes} githubConfig={githubConfig} />
         )}
 
         {tab === 'trash' && (
@@ -3633,9 +3647,10 @@ function SuggestInput({ label, value, onChange, suggestions, onPick, placeholder
   );
 }
 
-function ExpenseView({ workspaceId, nickname, canEdit, onToast }: {
+function ExpenseView({ workspaceId, nickname, canEdit, onToast, nodes, githubConfig }: {
   workspaceId: string; nickname: string; canEdit: boolean;
   onToast: (m: string, k?: 'default' | 'error', options?: ToastOptions) => void;
+  nodes: NasNode[]; githubConfig: GitHubStorageConfig | null;
 }) {
   const [rows, setRows] = useState<FacilityExpense[]>([]);
   const [loadedRows, setLoadedRows] = useState(false);
@@ -3654,6 +3669,7 @@ function ExpenseView({ workspaceId, nickname, canEdit, onToast }: {
   const [showStats, setShowStats] = useState(false);
   const [editId, setEditId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [excelBusy, setExcelBusy] = useState(false);
   const autoRef = useRef<Set<string>>(new Set());
   const ym = `${cursor.year}-${String(cursor.month + 1).padStart(2, '0')}`;
 
@@ -3777,6 +3793,40 @@ function ExpenseView({ workspaceId, nickname, canEdit, onToast }: {
     warnedRef.current.add(ym);
     window.alert(`⚠️ 이월금액이 마이너스입니다 (${totals.carryover.toLocaleString()}원).\n전달까지 팀운영비를 초과해 쓴 것인지 확인해 보세요.`);
   }, [loadedRows, totals.carryover, ym]);
+  // 회사 엑셀 만들기 (v107M2): NAS의 가장 최근 실제 월별 파일을 그대로 복사해
+  // 제목 연월·내역·전월 이월만 바꿔 내려받는다 (결재란 이름·사인 그대로).
+  // 기준 파일을 못 찾으면 멋대로 새 양식을 만들지 않고 알린다.
+  const makeCompanyExcel = async () => {
+    if (excelBusy) return;
+    const baseNode = findLatestCompanyExpenseNode(nodes);
+    if (!baseNode) {
+      onToast('NAS에서 기준 파일(경남회관 법인카드 사용내역서(YYYY.MM).xlsx)을 찾지 못했습니다. 경남지출결의서 폴더에 월별 파일이 있는지 확인해 주세요.', 'error');
+      return;
+    }
+    setExcelBusy(true);
+    try {
+      const blob = await fetchNasNodeBlob(workspaceId, baseNode, githubConfig);
+      const bytes = await buildCompanyExpenseWorkbook(await blob.arrayBuffer(), {
+        ym, rows: activeRows, carryover: totals.carryover,
+      });
+      const split = splitExpenseRowsForExcel(activeRows, ym);
+      const url = URL.createObjectURL(new Blob([bytes.buffer as ArrayBuffer], {
+        type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      }));
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = companyExpenseFileName(ym);
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 10000);
+      onToast(`${cursor.year}년 ${cursor.month + 1}월 회사 엑셀을 만들었습니다. 운영비 ${split.team.length}건 · 기타 ${split.other.length}건`);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : '회사 엑셀 만들기에 실패했습니다.', 'error');
+    } finally {
+      setExcelBusy(false);
+    }
+  };
   const moveMonth = (delta: number) =>
     setCursor((p) => { const d = new Date(p.year, p.month + delta, 1); return { year: d.getFullYear(), month: d.getMonth() }; });
 
@@ -3791,6 +3841,11 @@ function ExpenseView({ workspaceId, nickname, canEdit, onToast }: {
         <button type="button"
           onClick={() => { const t = new Date(); setCursor({ year: t.getFullYear(), month: t.getMonth() }); }}
           className="ml-auto h-10 px-3.5 rounded-lg text-sm font-bold bg-slate-100 text-slate-700 hover:bg-slate-200">이번 달로</button>
+        <button type="button" disabled={excelBusy || !loadedRows} onClick={() => void makeCompanyExcel()}
+          className="h-10 px-3.5 rounded-lg text-sm font-bold bg-slate-900 text-white hover:bg-slate-700 disabled:opacity-50 flex items-center gap-1.5">
+          {excelBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <FileDown className="w-4 h-4" />}
+          회사 엑셀 만들기
+        </button>
       </div>
       <div className="grid sm:grid-cols-2 gap-2">
         <p className="text-sm sm:text-base text-slate-700 bg-blue-50 rounded-xl px-3 py-2.5">
@@ -4000,7 +4055,8 @@ function ExpenseView({ workspaceId, nickname, canEdit, onToast }: {
         </div>
       )}
       <p className="text-xs sm:text-sm text-slate-400">
-        월말에 Muse에게 말하면 회사 엑셀 양식(지출결의안 운영비사용내역)으로 만들어 드립니다.
+        회사 엑셀 만들기를 누르면 NAS의 가장 최근 월별 파일을 그대로 복사해 보고 있는 달 내역으로 바꿉니다.
+        결재란 이름·사인은 그대로 들어가고, 운영비와 기타(명절 식비 포함)는 시트가 따로 나뉩니다.
       </p>
     </section>
   );

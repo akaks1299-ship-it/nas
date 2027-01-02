@@ -179,7 +179,7 @@ export function SpreadsheetPreview({ blob, fileName }: SpreadsheetPreviewProps) 
               const relTarget = new Map<string, string>();
               for (const m of (relsXml ?? '').matchAll(/<Relationship[^>]*Id="([^"]+)"[^>]*Target="([^"]+)"/g)) relTarget.set(m[1], m[2]);
               const direct: SheetData[] = [];
-              for (const m of (wbXml ?? '').matchAll(/<sheet[^>]*name="([^"]*)"[^>]*?(?:state="([^"]*)")?[^>]*r:id="([^"]+)"/g)) {
+              for (const m of (wbXml ?? '').matchAll(/<(?:[A-Za-z0-9]+:)?sheet[^>]*name="([^"]*)"[^>]*?(?:state="([^"]*)")?[^>]*r:id="([^"]+)"/g)) {
                 const target = (relTarget.get(m[3]) ?? '').replace(/^\//, '').replace(/^xl\//, '');
                 const file = zip.file('xl/' + target) ?? zip.file(target);
                 if (!file) continue;
@@ -222,7 +222,7 @@ export function SpreadsheetPreview({ blob, fileName }: SpreadsheetPreviewProps) 
               const relsXml = await zip.file('xl/_rels/workbook.xml.rels')?.async('string');
               const relTarget = new Map<string, string>();
               for (const m of (relsXml ?? '').matchAll(/<Relationship[^>]*Id="([^"]+)"[^>]*Target="([^"]+)"/g)) relTarget.set(m[1], m[2]);
-              for (const m of (wbXml ?? '').matchAll(/<sheet[^>]*name="([^"]*)"[^>]*?(?:state="([^"]*)")?[^>]*r:id="([^"]+)"/g)) {
+              for (const m of (wbXml ?? '').matchAll(/<(?:[A-Za-z0-9]+:)?sheet[^>]*name="([^"]*)"[^>]*?(?:state="([^"]*)")?[^>]*r:id="([^"]+)"/g)) {
                 const target = (relTarget.get(m[3]) ?? '').replace(/^\//, '').replace(/^xl\//, '');
                 const file = zip.file('xl/' + target) ?? zip.file(target);
                 const sheetData = parsed.find((sh) => sh.name === m[1]);
@@ -233,7 +233,7 @@ export function SpreadsheetPreview({ blob, fileName }: SpreadsheetPreviewProps) 
                 const theme = themeXml ? parseThemeColors(themeXml) : [];
                 const styles = stylesXml ? parseStylesXml(stylesXml, theme) : [];
                 const sharedRich = sharedFile ? parseSharedRichStrings(await sharedFile.async('string'), theme) : undefined;
-                const date1904 = /<workbookPr[^>]*date1904="(?:1|true)"/.test(wbXml ?? '');
+                const date1904 = /<(?:[A-Za-z0-9]+:)?workbookPr[^>]*date1904="(?:1|true)"/.test(wbXml ?? '');
                 const styled = parseWorksheetStyled(await file.async('string'), shared, styles, (r, c) => {
                   const cell = wsObj?.[XLSX.utils.encode_cell({ r, c })];
                   if (!cell) return undefined;

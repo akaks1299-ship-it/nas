@@ -86,3 +86,17 @@ test('styled sheet applies numFmt and font-size based col width',()=>{
  assert.equal(sh.colWidthsPx[0],125); // 10pt 기본 글꼴 MDW 6: 20*6+5
  assert.ok((sh.colWidthsPx[1]??0)<70); // customWidth=0이면 기본 너비
 });
+
+test('한컴(x: 접두사) 미리보기 파싱: 공유문자열·셀·서식·병합 (v107M2)',()=>{
+ const shared=parseSharedStrings('<x:sst count="2"><x:si><x:t>운영비 사용내역서</x:t></x:si><x:si><x:r><x:t>세현</x:t></x:r><x:r><x:t>유통</x:t></x:r></x:si></x:sst>');
+ assert.deepEqual(shared,['운영비 사용내역서','세현유통']);
+ const styles=parseStylesXml('<x:styleSheet><x:fonts count="1"><x:font><x:sz val="11"/><x:name val="맑은 고딕"/></x:font></x:fonts><x:fills count="1"><x:fill><x:patternFill patternType="none"/></x:fill></x:fills><x:borders count="1"><x:border/></x:borders><x:cellXfs count="1"><x:xf fontId="0" fillId="0" borderId="0"/></x:cellXfs></x:styleSheet>');
+ assert.equal(styles[0].fontName,'맑은 고딕');
+ const xml='<x:worksheet><x:sheetFormatPr defaultColWidth="9"/><x:cols><x:col min="1" max="1" width="20" customWidth="1"/></x:cols><x:sheetData><x:row r="1" ht="20"><x:c r="A1" s="0" t="s"><x:v>0</x:v></x:c></x:row><x:row r="2"><x:c r="A2" s="0" t="s"><x:v>1</x:v></x:c><x:c r="B2" s="0"><x:v>39250</x:v></x:c></x:row></x:sheetData><x:mergeCells count="1"><x:mergeCell ref="A1:B1"/></x:mergeCells></x:worksheet>';
+ assert.deepEqual(parseWorksheetXml(xml,shared),[['운영비 사용내역서',''],['세현유통','39250']]);
+ const sh=parseWorksheetStyled(xml,shared,styles);
+ assert.equal(sh.cells[0][0].text,'운영비 사용내역서');
+ assert.equal(sh.cells[0][0].colSpan,2);
+ assert.equal(sh.cells[1][0].text,'세현유통');
+ assert.ok((sh.colWidthsPx[0]??0)>0);
+});

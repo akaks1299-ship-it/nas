@@ -119,28 +119,28 @@ function allTextNodes(xml: string, tag: string): string {
 /** xlsx xl/sharedStrings.xml → 문자열 배열. */
 export function parseSharedStrings(xml: string): string[] {
   const out: string[] = [];
-  for (const m of xml.matchAll(/<si(?:\s[^>]*)?>([\s\S]*?)<\/si>/g)) out.push(allTextNodes(m[1], 't'));
+  for (const m of xml.matchAll(/<(?:[A-Za-z0-9]+:)?si(?:\s[^>]*)?>([\s\S]*?)<\/(?:[A-Za-z0-9]+:)?si>/g)) out.push(allTextNodes(m[1], 't'));
   return out;
 }
 
 /** 공유문자열의 서식 있는 조각(rPr)까지 파싱 */
 export function parseSharedRichStrings(xml: string, theme: string[] = []): RichRun[][] {
   const out: RichRun[][] = [];
-  for (const m of xml.matchAll(/<si(?:\s[^>]*)?>([\s\S]*?)<\/si>/g)) {
+  for (const m of xml.matchAll(/<(?:[A-Za-z0-9]+:)?si(?:\s[^>]*)?>([\s\S]*?)<\/(?:[A-Za-z0-9]+:)?si>/g)) {
     const runs: RichRun[] = [];
-    const parts = [...m[1].matchAll(/<r>([\s\S]*?)<\/r>/g)];
+    const parts = [...m[1].matchAll(/<(?:[A-Za-z0-9]+:)?r>([\s\S]*?)<\/(?:[A-Za-z0-9]+:)?r>/g)];
     if (!parts.length) { const t = allTextNodes(m[1], 't'); if (t) runs.push({ text: t }); }
     for (const r of parts) {
       const t = allTextNodes(r[1], 't'); if (!t) continue;
-      const rPr = /<rPr>([\s\S]*?)<\/rPr>/.exec(r[1])?.[1] ?? '';
-      const colorAttrs = /<color(\s[^>]*?)\/>/.exec(rPr)?.[1] ?? '';
+      const rPr = /<(?:[A-Za-z0-9]+:)?rPr>([\s\S]*?)<\/(?:[A-Za-z0-9]+:)?rPr>/.exec(r[1])?.[1] ?? '';
+      const colorAttrs = /<(?:[A-Za-z0-9]+:)?color(\s[^>]*?)\/>/.exec(rPr)?.[1] ?? '';
       runs.push({ text: t, style: {
-        bold: /<b(?:\s[^>]*)?\/>/.test(rPr) && !/<b[^>]*val="(?:0|false)"/.test(rPr),
-        italic: /<i(?:\s[^>]*)?\/>/.test(rPr) && !/<i[^>]*val="(?:0|false)"/.test(rPr),
-        underline: /<u(?:\s[^>]*)?\/>/.test(rPr) && !/<u[^>]*val="none"/.test(rPr),
-        strike: /<strike(?:\s[^>]*)?\/>/.test(rPr),
-        fontSizePt: parseFloat(/<sz[^>]*val="([0-9.]+)"/.exec(rPr)?.[1] ?? '') || undefined,
-        fontName: /<rFont[^>]*val="([^"]+)"/.exec(rPr)?.[1],
+        bold: /<(?:[A-Za-z0-9]+:)?b(?:\s[^>]*)?\/>/.test(rPr) && !/<(?:[A-Za-z0-9]+:)?b[^>]*val="(?:0|false)"/.test(rPr),
+        italic: /<(?:[A-Za-z0-9]+:)?i(?:\s[^>]*)?\/>/.test(rPr) && !/<(?:[A-Za-z0-9]+:)?i[^>]*val="(?:0|false)"/.test(rPr),
+        underline: /<(?:[A-Za-z0-9]+:)?u(?:\s[^>]*)?\/>/.test(rPr) && !/<(?:[A-Za-z0-9]+:)?u[^>]*val="none"/.test(rPr),
+        strike: /<(?:[A-Za-z0-9]+:)?strike(?:\s[^>]*)?\/>/.test(rPr),
+        fontSizePt: parseFloat(/<(?:[A-Za-z0-9]+:)?sz[^>]*val="([0-9.]+)"/.exec(rPr)?.[1] ?? '') || undefined,
+        fontName: /<(?:[A-Za-z0-9]+:)?rFont[^>]*val="([^"]+)"/.exec(rPr)?.[1],
         fontColor: colorAttrs ? colorFromAttrs(colorAttrs, theme) : undefined,
       }});
     }
@@ -156,7 +156,7 @@ export function parseSharedRichStrings(xml: string, theme: string[] = []): RichR
 export function parseWorksheetXml(xml: string, shared: string[]): string[][] {
   const parsed: Array<{ r: number; c: number; text: string }> = [];
   let maxR = -1, maxC = -1;
-  for (const m of xml.matchAll(/<c\s([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g)) {
+  for (const m of xml.matchAll(/<(?:[A-Za-z0-9]+:)?c\s([^>]*?)(?:\/>|>([\s\S]*?)<\/(?:[A-Za-z0-9]+:)?c>)/g)) {
     const attrs = m[1], inner = m[2] ?? '';
     const ref = /\br="\$?([A-Za-z]+)\$?([0-9]+)"/.exec(attrs);
     if (!ref) continue;
@@ -164,8 +164,8 @@ export function parseWorksheetXml(xml: string, shared: string[]): string[][] {
     c -= 1; const r = parseInt(ref[2], 10) - 1;
     if (r < 0 || c < 0 || r > 20000 || c > 500) continue;
     const type = /\bt="([^"]+)"/.exec(attrs)?.[1] ?? '';
-    const v = /<v(?:\s[^>]*)?>([\s\S]*?)<\/v>/.exec(inner)?.[1];
-    const f = /<f(?:\s[^>]*)?>([\s\S]*?)<\/f>/.exec(inner)?.[1];
+    const v = /<(?:[A-Za-z0-9]+:)?v(?:\s[^>]*)?>([\s\S]*?)<\/(?:[A-Za-z0-9]+:)?v>/.exec(inner)?.[1];
+    const f = /<(?:[A-Za-z0-9]+:)?f(?:\s[^>]*)?>([\s\S]*?)<\/(?:[A-Za-z0-9]+:)?f>/.exec(inner)?.[1];
     let text = '';
     if (type === 's' && v != null) text = shared[parseInt(v, 10)] ?? '';
     else if (type === 'inlineStr') text = allTextNodes(inner, 't');
@@ -273,10 +273,10 @@ export function parseThemeColors(xml: string): string[] {
 }
 
 function sectionItems(xml: string, section: string, item: string): string[] {
-  const sec = new RegExp(`<${section}(?:\\s[^>]*)?>([\\s\\S]*?)</${section}>`).exec(xml)?.[1];
+  const sec = new RegExp(`<(?:[A-Za-z0-9]+:)?${section}(?:\\s[^>]*)?>([\\s\\S]*?)</(?:[A-Za-z0-9]+:)?${section}>`).exec(xml)?.[1];
   if (sec == null) return [];
   const out: string[] = [];
-  for (const m of sec.matchAll(new RegExp(`<${item}(\\s[^>]*?)?(?:/>|>([\\s\\S]*?)</${item}>)`, 'g'))) {
+  for (const m of sec.matchAll(new RegExp(`<(?:[A-Za-z0-9]+:)?${item}(\\s[^>]*?)?(?:/>|>([\\s\\S]*?)</(?:[A-Za-z0-9]+:)?${item}>)`, 'g'))) {
     out.push((m[1] ?? '') + '\u0001' + (m[2] ?? ''));
   }
   return out;
@@ -399,26 +399,26 @@ export function formatExcelNumber(value: number, fmt?: string, date1904 = false)
 export function parseStylesXml(xml: string, theme: string[] = []): CellStyleInfo[] {
   const fonts = sectionItems(xml, 'fonts', 'font').map((raw) => {
     const inner = raw.split('\u0001')[1] ?? '';
-    const colorAttrs = /<color(\s[^>]*?)\/>/.exec(inner)?.[1] ?? '';
+    const colorAttrs = /<(?:[A-Za-z0-9]+:)?color(\s[^>]*?)\/>/.exec(inner)?.[1] ?? '';
     return {
-      bold: /<b(?:\s[^>]*)?\/>|<b(?:\s[^>]*)?>/.test(inner) && !/<b[^>]*val="(?:0|false)"/.test(inner),
-      italic: /<i(?:\s[^>]*)?\/>/.test(inner) && !/<i[^>]*val="(?:0|false)"/.test(inner),
-      underline: /<u(?:\s[^>]*)?\/>/.test(inner) && !/<u[^>]*val="none"/.test(inner),
-      strike: /<strike(?:\s[^>]*)?\/>/.test(inner),
-      fontSizePt: parseFloat(/<sz[^>]*val="([0-9.]+)"/.exec(inner)?.[1] ?? '') || undefined,
-      fontName: /<name[^>]*val="([^"]+)"/.exec(inner)?.[1],
+      bold: /<(?:[A-Za-z0-9]+:)?b(?:\s[^>]*)?\/>|<(?:[A-Za-z0-9]+:)?b(?:\s[^>]*)?>/.test(inner) && !/<(?:[A-Za-z0-9]+:)?b[^>]*val="(?:0|false)"/.test(inner),
+      italic: /<(?:[A-Za-z0-9]+:)?i(?:\s[^>]*)?\/>/.test(inner) && !/<(?:[A-Za-z0-9]+:)?i[^>]*val="(?:0|false)"/.test(inner),
+      underline: /<(?:[A-Za-z0-9]+:)?u(?:\s[^>]*)?\/>/.test(inner) && !/<(?:[A-Za-z0-9]+:)?u[^>]*val="none"/.test(inner),
+      strike: /<(?:[A-Za-z0-9]+:)?strike(?:\s[^>]*)?\/>/.test(inner),
+      fontSizePt: parseFloat(/<(?:[A-Za-z0-9]+:)?sz[^>]*val="([0-9.]+)"/.exec(inner)?.[1] ?? '') || undefined,
+      fontName: /<(?:[A-Za-z0-9]+:)?name[^>]*val="([^"]+)"/.exec(inner)?.[1],
       fontColor: colorAttrs ? colorFromAttrs(colorAttrs, theme) : undefined,
     };
   });
   const fills = sectionItems(xml, 'fills', 'fill').map((raw) => {
     const inner = raw.split('\u0001')[1] ?? '';
-    const gradColors = [...inner.matchAll(/<stop[^>]*>[\s\S]*?<color(\s[^>]*?)\/>/g)]
+    const gradColors = [...inner.matchAll(/<(?:[A-Za-z0-9]+:)?stop[^>]*>[\s\S]*?<(?:[A-Za-z0-9]+:)?color(\s[^>]*?)\/>/g)]
       .map((m) => colorFromAttrs(m[1], theme)).filter(Boolean) as string[];
     if (gradColors.length) return { fillColor: gradColors[0], fillBgColor: gradColors[gradColors.length - 1], fillPattern: 'gradient' };
-    const pattern = /<patternFill[^>]*patternType="([^"]+)"/.exec(inner)?.[1] ?? '';
+    const pattern = /<(?:[A-Za-z0-9]+:)?patternFill[^>]*patternType="([^"]+)"/.exec(inner)?.[1] ?? '';
     if (!pattern || pattern === 'none') return undefined;
-    const fg = /<fgColor(\s[^>]*?)\/>/.exec(inner)?.[1] ?? '';
-    const bg = /<bgColor(\s[^>]*?)\/>/.exec(inner)?.[1] ?? '';
+    const fg = /<(?:[A-Za-z0-9]+:)?fgColor(\s[^>]*?)\/>/.exec(inner)?.[1] ?? '';
+    const bg = /<(?:[A-Za-z0-9]+:)?bgColor(\s[^>]*?)\/>/.exec(inner)?.[1] ?? '';
     const fgC = colorFromAttrs(fg, theme), bgC = colorFromAttrs(bg, theme);
     if (pattern === 'solid') return fgC ? { fillColor: fgC } : undefined;
     return { fillColor: bgC ?? fgC, fillBgColor: fgC, fillPattern: pattern };
@@ -426,11 +426,11 @@ export function parseStylesXml(xml: string, theme: string[] = []): CellStyleInfo
   const borders = sectionItems(xml, 'borders', 'border').map((raw) => {
     const inner = raw.split('\u0001')[1] ?? '';
     const side = (name: string): CellBorderSide | undefined => {
-      const m = new RegExp(`<${name}(\\s[^>]*?)?(?:/>|>([\\s\\S]*?)</${name}>)`).exec(inner);
+      const m = new RegExp(`<(?:[A-Za-z0-9]+:)?${name}(\\s[^>]*?)?(?:/>|>([\\s\\S]*?)</(?:[A-Za-z0-9]+:)?${name}>)`).exec(inner);
       if (!m) return undefined;
       const style = /\bstyle="([^"]+)"/.exec(m[1] ?? '')?.[1];
       if (!style || style === 'none') return undefined;
-      const colorAttrs = /<color(\s[^>]*?)\/>/.exec(m[2] ?? '')?.[1] ?? '';
+      const colorAttrs = /<(?:[A-Za-z0-9]+:)?color(\s[^>]*?)\/>/.exec(m[2] ?? '')?.[1] ?? '';
       return { style, color: colorAttrs ? colorFromAttrs(colorAttrs, theme) : undefined };
     };
     const borderAttrs = raw.split('\u0001')[0] ?? '';
@@ -450,7 +450,7 @@ export function parseStylesXml(xml: string, theme: string[] = []): CellStyleInfo
     const font = fonts[parseInt(/\bfontId="([0-9]+)"/.exec(attrs)?.[1] ?? '0', 10)] ?? {};
     const fill = fills[parseInt(/\bfillId="([0-9]+)"/.exec(attrs)?.[1] ?? '0', 10)];
     const border = borders[parseInt(/\bborderId="([0-9]+)"/.exec(attrs)?.[1] ?? '0', 10)];
-    const alignAttrs = /<alignment(\s[^>]*?)\/>/.exec(inner ?? '')?.[1] ?? '';
+    const alignAttrs = /<(?:[A-Za-z0-9]+:)?alignment(\s[^>]*?)\/>/.exec(inner ?? '')?.[1] ?? '';
     return {
       ...font,
       ...(fill ?? {}),
@@ -479,7 +479,7 @@ export function parseWorksheetStyled(
   opts?: { date1904?: boolean },
 ): StyledSheet {
   const num = (s?: string) => parseFloat((s ?? '').replace(',', '.'));
-  const fmtAttrs = /<sheetFormatPr(\s[^>]*?)\/>/.exec(xml)?.[1] ?? '';
+  const fmtAttrs = /<(?:[A-Za-z0-9]+:)?sheetFormatPr(\s[^>]*?)\/>/.exec(xml)?.[1] ?? '';
   const defaultColW = num(/\bdefaultColWidth="([0-9.,]+)"/.exec(fmtAttrs)?.[1]);
   const baseColW = num(/\bbaseColWidth="([0-9.,]+)"/.exec(fmtAttrs)?.[1]);
   const defaultRowH = num(/\bdefaultRowHeight="([0-9.,]+)"/.exec(fmtAttrs)?.[1]);
@@ -490,7 +490,7 @@ export function parseWorksheetStyled(
   const widthToPx = (w: number) => Math.round(w * mdw + 5);
   const colWidthsPx: Array<number | null> = [];
   const hiddenCols: boolean[] = [];
-  for (const m of xml.matchAll(/<col\s([^>]*?)(?:\/>|>)/g)) {
+  for (const m of xml.matchAll(/<(?:[A-Za-z0-9]+:)?col\s([^>]*?)(?:\/>|>)/g)) {
     const min = parseInt(/\bmin="([0-9]+)"/.exec(m[1])?.[1] ?? '0', 10) - 1;
     const max = parseInt(/\bmax="([0-9]+)"/.exec(m[1])?.[1] ?? '0', 10) - 1;
     const width = num(/\bwidth="([0-9.,]+)"/.exec(m[1])?.[1]);
@@ -504,7 +504,7 @@ export function parseWorksheetStyled(
   }
   const rowHeightsPx: Array<number | null> = [];
   const hiddenRows: boolean[] = [];
-  for (const m of xml.matchAll(/<row\s([^>]*?)(?:\/>|>)/g)) {
+  for (const m of xml.matchAll(/<(?:[A-Za-z0-9]+:)?row\s([^>]*?)(?:\/>|>)/g)) {
     const r = parseInt(/\br="([0-9]+)"/.exec(m[1])?.[1] ?? '0', 10) - 1;
     if (r < 0 || r >= maxRows) continue;
     const ht = parseFloat(/\bht="([0-9.]+)"/.exec(m[1])?.[1] ?? '');
@@ -513,15 +513,15 @@ export function parseWorksheetStyled(
   }
   const grid = new Map<string, StyledCell>();
   let maxR = -1, maxC = -1;
-  for (const m of xml.matchAll(/<c\s([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g)) {
+  for (const m of xml.matchAll(/<(?:[A-Za-z0-9]+:)?c\s([^>]*?)(?:\/>|>([\s\S]*?)<\/(?:[A-Za-z0-9]+:)?c>)/g)) {
     const attrs = m[1], inner = m[2] ?? '';
     const ref = /\br="\$?([A-Za-z]+)\$?([0-9]+)"/.exec(attrs);
     if (!ref) continue;
     const c = colIndex(ref[1]), r = parseInt(ref[2], 10) - 1;
     if (r < 0 || c < 0 || r >= maxRows || c >= maxCols) continue;
     const type = /\bt="([^"]+)"/.exec(attrs)?.[1] ?? '';
-    const v = /<v(?:\s[^>]*)?>([\s\S]*?)<\/v>/.exec(inner)?.[1];
-    const f = /<f(?:\s[^>]*)?>([\s\S]*?)<\/f>/.exec(inner)?.[1];
+    const v = /<(?:[A-Za-z0-9]+:)?v(?:\s[^>]*)?>([\s\S]*?)<\/(?:[A-Za-z0-9]+:)?v>/.exec(inner)?.[1];
+    const f = /<(?:[A-Za-z0-9]+:)?f(?:\s[^>]*)?>([\s\S]*?)<\/(?:[A-Za-z0-9]+:)?f>/.exec(inner)?.[1];
     let text = '';
     if (type === 's' && v != null) text = shared[parseInt(v, 10)] ?? '';
     else if (type === 'inlineStr') text = allTextNodes(inner, 't');
@@ -544,7 +544,7 @@ export function parseWorksheetStyled(
     if (text.trim() !== '' || style?.fillColor || style?.border) { maxR = Math.max(maxR, r); maxC = Math.max(maxC, c); }
   }
   // 병합
-  for (const m of xml.matchAll(/<mergeCell[^>]*ref="\$?([A-Za-z]+)\$?([0-9]+):\$?([A-Za-z]+)\$?([0-9]+)"/g)) {
+  for (const m of xml.matchAll(/<(?:[A-Za-z0-9]+:)?mergeCell[^>]*ref="\$?([A-Za-z]+)\$?([0-9]+):\$?([A-Za-z]+)\$?([0-9]+)"/g)) {
     const c1 = colIndex(m[1]), r1 = parseInt(m[2], 10) - 1, c2 = colIndex(m[3]), r2 = parseInt(m[4], 10) - 1;
     if (r1 < 0 || c1 < 0 || r1 >= maxRows || c1 >= maxCols) continue;
     const top = grid.get(r1 + ',' + c1) ?? { text: '' };
